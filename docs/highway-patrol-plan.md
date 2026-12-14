@@ -1,6 +1,6 @@
 # Space Truckers 2 — Highway Patrol and the persistent colony economy
 
-**Expansion plan · 14 December 2026** · [Delivery sequence](#delivery-sequence) · [Acceptance runs](#acceptance-runs)
+**Expansion plan · 14 December 2026** · [Live tracker #44](https://github.com/jdwd40/space-truckers-2/issues/44) · [Delivery sequence](#delivery-sequence) · [Acceptance runs](#acceptance-runs)
 
 A driver opens the map, sees that a food producer needs water and takes a paying job from Glacier Outpost. A second driver brings ore from Vesta to Glacier. The first shipment relieves the shortage, so the next offer pays less. AI hauliers keep these routes working between player visits. A patrol officer on the same road can clear a breakdown, check a suspicious truck or respond to a call for backup.
 
@@ -114,64 +114,64 @@ The ten phases group related work. The linked tracker defines actual dependencie
 
 ### 1. Persistent universe
 
-- HP-01 Reconcile the multiplayer design and corridor branch with the persistent world
-- HP-02 Extract a headless driving simulation and keep solo playable
-- HP-03 Persist accounts, separate careers and one-time transactions
-- HP-04 Connect two drivers to one authoritative world
-- HP-05 Keep the world alive through empty periods, reconnects and restarts
+- [HP-01 · #45](https://github.com/jdwd40/space-truckers-2/issues/45) Reconcile the multiplayer design and corridor branch with the persistent world
+- [HP-02 · #46](https://github.com/jdwd40/space-truckers-2/issues/46) Extract a headless driving simulation and keep solo playable
+- [HP-03 · #47](https://github.com/jdwd40/space-truckers-2/issues/47) Persist accounts, separate careers and one-time transactions
+- [HP-04 · #48](https://github.com/jdwd40/space-truckers-2/issues/48) Connect two drivers to one authoritative world
+- [HP-05 · #49](https://github.com/jdwd40/space-truckers-2/issues/49) Keep the world alive through empty periods, reconnects and restarts
 
 ### 2. Colony network
 
-- HP-06 Connect eight or more trading colonies and retain the original seven stations
+- [HP-06 · #50](https://github.com/jdwd40/space-truckers-2/issues/50) Connect eight or more trading colonies and retain the original seven stations
 
 ### 3. Super-spaceways
 
-- HP-07 Model ten running lanes each way, single emergency lanes and separate shoulders
-- HP-08 Build super-spaceway interchanges and narrower shortcuts
-- HP-09 Scale shared traffic across wide roads and multiple players
+- [HP-07 · #51](https://github.com/jdwd40/space-truckers-2/issues/51) Model ten running lanes each way, single emergency lanes and separate shoulders
+- [HP-08 · #52](https://github.com/jdwd40/space-truckers-2/issues/52) Build super-spaceway interchanges and narrower shortcuts
+- [HP-09 · #53](https://github.com/jdwd40/space-truckers-2/issues/53) Scale shared traffic across wide roads and multiple players
 
 ### 4. Navigation
 
-- HP-10 Guide drivers across ten lanes with readable signs, camera and sat-nav
-- HP-11 Plan intercolony trips on a live sector map
+- [HP-10 · #54](https://github.com/jdwd40/space-truckers-2/issues/54) Guide drivers across ten lanes with readable signs, camera and sat-nav
+- [HP-11 · #55](https://github.com/jdwd40/space-truckers-2/issues/55) Plan intercolony trips on a live sector map
 
 ### 5. Colony economy
 
-- HP-12 Simulate production, consumption and shortages for four commodities
-- HP-13 Reserve, load and settle colony freight contracts exactly once
-- HP-14 Expose colony output, shortages and jobs on the map and at the docks
+- [HP-12 · #56](https://github.com/jdwd40/space-truckers-2/issues/56) Simulate production, consumption and shortages for four commodities
+- [HP-13 · #57](https://github.com/jdwd40/space-truckers-2/issues/57) Reserve, load and settle colony freight contracts exactly once
+- [HP-14 · #58](https://github.com/jdwd40/space-truckers-2/issues/58) Expose colony output, shortages and jobs on the map and at the docks
 
 ### 6. AI freight
 
-- HP-15 Have AI hauliers deliver real freight in active and quiet periods
+- [HP-15 · #59](https://github.com/jdwd40/space-truckers-2/issues/59) Have AI hauliers deliver real freight in active and quiet periods
 
 ### 7. Highway Patrol
 
-- HP-16 Switch careers at Police HQ and check out departmental vehicles
-- HP-17 Drive a patrol car with emergency priority and traffic yielding
-- HP-18 Run independent AI patrols and callable backup
+- [HP-16 · #60](https://github.com/jdwd40/space-truckers-2/issues/60) Switch careers at Police HQ and check out departmental vehicles
+- [HP-17 · #61](https://github.com/jdwd40/space-truckers-2/issues/61) Drive a patrol car with emergency priority and traffic yielding
+- [HP-18 · #62](https://github.com/jdwd40/space-truckers-2/issues/62) Run independent AI patrols and callable backup
 
 ### 8. Smuggling and inspections
 
-- HP-19 Offer illegal jobs, black markets and reputation-gated contacts
-- HP-20 Vary AI crime by sector and give drivers distinct responses
-- HP-21 Investigate sightings, registrations and partial intelligence
-- HP-22 Order any nearby vehicle to pull over or follow the patrol car
-- HP-23 Inspect paperwork, cargo and concealment in stages
-- HP-24 Resolve releases, arrests and competing delivery claims
+- [HP-19 · #63](https://github.com/jdwd40/space-truckers-2/issues/63) Offer illegal jobs, black markets and reputation-gated contacts
+- [HP-20 · #64](https://github.com/jdwd40/space-truckers-2/issues/64) Vary AI crime by sector and give drivers distinct responses
+- [HP-21 · #65](https://github.com/jdwd40/space-truckers-2/issues/65) Investigate sightings, registrations and partial intelligence
+- [HP-22 · #66](https://github.com/jdwd40/space-truckers-2/issues/66) Order any nearby vehicle to pull over or follow the patrol car
+- [HP-23 · #67](https://github.com/jdwd40/space-truckers-2/issues/67) Inspect paperwork, cargo and concealment in stages
+- [HP-24 · #68](https://github.com/jdwd40/space-truckers-2/issues/68) Resolve releases, arrests and competing delivery claims
 
 ### 9. Pursuits and dispatch
 
-- HP-25 Escalate refusals and let drivers escape the search area
-- HP-26 Coordinate pursuit support and gate specialist equipment
-- HP-27 Dispatch officers to accidents, stranded motorists and traffic incidents
+- [HP-25 · #69](https://github.com/jdwd40/space-truckers-2/issues/69) Escalate refusals and let drivers escape the search area
+- [HP-26 · #70](https://github.com/jdwd40/space-truckers-2/issues/70) Coordinate pursuit support and gate specialist equipment
+- [HP-27 · #71](https://github.com/jdwd40/space-truckers-2/issues/71) Dispatch officers to accidents, stranded motorists and traffic incidents
 
 ### 10. Careers and release
 
-- HP-28 Account for duty pay, criminal bonuses and misconduct
-- HP-29 Promote officers and unlock specialist fleet access
-- HP-30 Measure capacity and rehearse deployment, backup and recovery
-- HP-31 Playtest the integrated expansion and record release evidence
+- [HP-28 · #72](https://github.com/jdwd40/space-truckers-2/issues/72) Account for duty pay, criminal bonuses and misconduct
+- [HP-29 · #73](https://github.com/jdwd40/space-truckers-2/issues/73) Promote officers and unlock specialist fleet access
+- [HP-30 · #74](https://github.com/jdwd40/space-truckers-2/issues/74) Measure capacity and rehearse deployment, backup and recovery
+- [HP-31 · #75](https://github.com/jdwd40/space-truckers-2/issues/75) Playtest the integrated expansion and record release evidence
 
 ## Acceptance runs
 
