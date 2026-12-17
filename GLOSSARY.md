@@ -1,6 +1,6 @@
 # Space Truckers 2
 
-A driving game on a shared network of space highways. Truckers haul contracts between stations; later, patrol officers police the same roads.
+A driving game on a shared network of space highways. Truckers haul contracts between colonies and patrol officers police the same roads. Some terms describe planned features; see `docs/highway-patrol-plan.md`.
 
 ## Network
 
@@ -14,7 +14,11 @@ _Avoid_: Side, lane
 
 **Station**:
 A named landmark with docking gates at the ends of its roads, where contracts are loaded and delivered.
-_Avoid_: Base, port, hub
+_Avoid_: Base, port, hub, colony (when meaning the dock)
+
+**Colony**:
+A trading community that produces and consumes commodities and holds stock. Its station is the dock where its cargo is loaded and delivered. Police HQ, facilities and lay-bys are not colonies.
+_Avoid_: Station (when meaning the community and its economy)
 
 **Pass-through**:
 Docking at a station that is neither the pickup nor the delivery point, then departing towards the next goal.
@@ -39,7 +43,7 @@ A facility where a driver is quoted for and authorises work on their vehicle.
 _Avoid_: Garage, workshop
 
 **Police HQ**:
-The facility where patrol officers start and buy their cars.
+The facility where a player changes role in person, and where a patrol shift starts and ends with a departmental vehicle that is issued, never bought.
 
 **Camera**:
 A fixed speed check on one carriageway that records vehicles crossing it above the posted limit.
@@ -68,6 +72,88 @@ _Avoid_: Origin, yard
 **Deadline**:
 The time by which a contract must be delivered to count as early. Delivering exactly on the deadline counts as early.
 _Avoid_: Target, time limit
+
+## Players and the world
+
+**Persistent world**:
+The one shared multiplayer world of a deployment. It outlives every connection and server restart.
+_Avoid_: Session, room, lobby, match, server
+
+**Connection**:
+One authenticated link from a client to the persistent world. Ending a connection ends nothing else.
+_Avoid_: Session (a login cookie's lifetime is a login session)
+
+**Account**:
+A player's identity on the game server, needed only for multiplayer.
+_Avoid_: User, profile, login
+
+**Career**:
+An account's lasting progress in one role. Each account has a trucker career (money, legitimate and underworld reputation, owned vehicles) and an officer career (pay, professional reputation, rank).
+_Avoid_: Save, progress, character
+
+**Solo save**:
+Single-player progress kept on the player's device (and in cloud saves), separate from any career.
+_Avoid_: Career, offline career
+
+**Role**:
+What a player is doing in the world: trucker or officer. A new account is a trucker; the role changes only at Police HQ.
+_Avoid_: Class, side, team
+
+**Authority**:
+The single place a world is simulated and its rules are decided. In multiplayer that is the game server; in solo it is the player's own browser.
+_Avoid_: Host, master, server (when meaning the rules owner)
+
+**Admission capacity**:
+The most players who may be connected or in a grace period at once.
+_Avoid_: Session size, player limit
+
+**Grace period**:
+The time after a lost connection during which the player's place among the admission capacity is kept.
+_Avoid_: Timeout, rejoin window
+
+**Obligation**:
+Anything a career still owes or is owed that must be settled: an accepted contract, cargo, a stop order, an inspection, a pursuit or a dispatch assignment.
+_Avoid_: Job state, pending action
+
+**Held vehicle**:
+A vehicle the authority keeps stationary in the world for an absent driver because of an open encounter.
+_Avoid_: Ghost, abandoned truck
+
+**World time**:
+The persistent world's own clock. It runs while the authority runs, with or without players, and drives every deadline and timer.
+_Avoid_: Real time, wall-clock time
+
+**Quiet simulation**:
+The low-cost periodic advance of the world while no player is connected.
+_Avoid_: Paused, asleep, offline
+
+**Downtime**:
+A period when the authority is not running.
+_Avoid_: Quiet period
+
+## Patrol
+
+**Sighting**:
+A record that a camera or officer saw a truck: place, time, speed and look, never who is driving.
+_Avoid_: Warrant, alert
+
+**Stop order**:
+An officer's instruction to one truck to stop at a stopping place or to follow the patrol car.
+_Avoid_: Pull-over (as a noun for the order)
+
+**Stopping place**:
+The safe, reachable spot where an ordered truck is to stop.
+
+**Inspection**:
+An officer's staged check of a stopped truck's registration, manifest and cargo.
+_Avoid_: Search, scan
+
+**Carrier**:
+Whoever is driving a truck, revealed to the officer by inspection.
+
+**Arrest**:
+The outcome of an inspection, on valid evidence, that confiscates illegal cargo, fails the contract and returns the trucker to the depot.
+_Avoid_: Bust, impound
 
 ## Navigation
 
