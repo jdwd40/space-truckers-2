@@ -23,5 +23,6 @@ function decoders() {
 }
 
 export default defineConfig({ base: "./", plugins: [decoders()], build: { target: "es2022", sourcemap: false },
-  // agent worktrees live under .claude/ and hold full copies of the test suite
-  test: { exclude: [...configDefaults.exclude, ".claude/**"] } });
+  // agent worktrees live under .claude/ and hold full copies of the test suite;
+  // server/ needs Node 26 and runs separately with `npm run test:server`
+  test: { exclude: [...configDefaults.exclude, ".claude/**", "server/**"] } });

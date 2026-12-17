@@ -7,7 +7,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:server": "vitest run --config server/vitest.config.ts",
+    "typecheck:server": "tsc --noEmit -p server"
   },
   "dependencies": {
     "@dimforge/rapier2d-compat": "0.20.0",
@@ -17,6 +19,7 @@
     "three.quarks": "0.17.1"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "@types/three": "0.185.4",
     "typescript": "^5.9.2",
     "vite": "^7.1.5",
