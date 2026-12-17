@@ -1,74 +1,55 @@
 import Phaser from 'phaser';
-import { Network, Seg, Trans, Services, Station, Stop, LW, Route, Layby, Road, Goal, PASS_THROUGH_DWELL, type RouteOption } from './network';
-import { Traffic, Veh, PlayerCtl, HITCH } from './traffic';
+import { Network, Seg, Trans, Services, Station, LW, Layby, Road, Goal } from './network';
+import { Traffic, Veh, HITCH } from './traffic';
 import { Cullable, DEPTH, BAKE, strokeRoute, markRouteEnd, drawWorld, drawStation, edgeS, makeTextures, planetTex, trailerTex, STRUCT_VARIANTS, STRUCT_SIZE } from './render';
 import { Baker } from './bake';
 import { GlowLayer, makeGlowTextures } from './glow';
 import { angDiff, clamp, pick, rand, Pt } from './geom';
-import { G, SPEEDS, CLASSES, Job, bus, toast, hint, rankOf, RANKS, save, FUEL_PRICE, money, tankMult, cabSpeed, cabAccel, PAX_MAX, PAX_PAY } from './state';
+import { G, Job, bus, toast, hint, save } from './state';
 import { sfx } from './audio';
-import { Incidents, Incident } from './incidents';
+import { Incidents } from './incidents';
 import { Roadworks } from './roadworks';
 import { Outposts } from './outposts';
 import { Landmarks } from './scenery';
 import { Favours } from './favours';
 import { ZoneDef, ZoneId, ZONE_BY_ID, ZoneLook, zoneAt, lookOf, lerpLook } from './zones';
 import { SetPieces, PieceKind } from './setpieces';
-import { calculateHandling, calculateServiceBrake } from './handling';
 import { advanceCameraOverview, calculateCameraTargets } from './camera';
 import { SectorView } from './sectorview';
 import type { SectorMapScene } from './sectormap';
+import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type RepairQuote, type RouteComparison } from './sim/sim';
+import { STATION_R } from './sim/dock';
 
-export const STATION_R = 1250;
-/**
- * How a contract deadline follows from the legal travel time of its fastest route (seconds at the posted limit):
- * (legal time + `startStop` per leg) × `slack` + `grace`.
- */
-export interface DeadlineRule { slack: number; startStop: number; grace: number }
-/** Most contracts: a generous margin over the legal time, as when routing first went by time (#21). */
-export const DEADLINE: DeadlineRule = { slack: 1.25, startStop: 0, grace: 45 };
-/**
- * A direct contract between the two stations of a corridor (`Network.corridors`): 1.15 times the time a loaded rig takes
- * to drive the fast road at the posted limit, which is its legal time plus START_STOP_TIME for pulling away from the gate
- * and slowing into the dock, plus INCIDENT_ALLOWANCE for the breakdowns, accidents and roadworks a run meets ahead
- * (ADR 0001). A legal clear-road run on the fast road beats it comfortably.
- */
-export const START_STOP_TIME = 7;
-/** seconds a corridor deadline allows for incidents and roadworks ahead: rendered legal Polar runs took 159–190 s */
-export const INCIDENT_ALLOWANCE = 40;
-export const CORRIDOR_DEADLINE: DeadlineRule = { slack: 1.15, startStop: START_STOP_TIME, grace: INCIDENT_ALLOWANCE };
-const CARGO: Record<string, string[]> = {
-  terra: ['Hydroponic greens', 'Fresh spring water', 'Medical kits', 'Colonist luggage', 'Fizzy drinks', 'Seed vaults'],
-  kestrel: ['Starship parts', 'Robot spares', 'Data cores', 'Mail sacks', 'Solar sails'],
-  jove: ['Helium-3 tanks', 'Fuel cells', 'Gas canisters', 'Coolant drums'],
-  vesta: ['Iron ore', 'Ice blocks', 'Rare crystals', 'Mining drills', 'Nickel ingots'],
-  harbor: ['Shipping containers', 'Trade goods', 'Souvenir crates', 'Spice barrels', 'Luxury furniture'],
-  glacier: ['Frozen water cores', 'Cryo samples', 'Crystal ice', 'Coolant gel', 'Deep-freeze rations'],
-  ember: ['Refined fuel', 'Smelted alloy', 'Plasma canisters', 'Slag bricks', 'Reactor rods'],
-};
+// the rules behind these moved to the simulation; the names stay for the code that imports them from here
+export { STATION_R } from './sim/dock';
+export { DEADLINE, START_STOP_TIME, INCIDENT_ALLOWANCE, CORRIDOR_DEADLINE, type DeadlineRule, type ComparedRoute, type RouteComparison, type RepairQuote, type NavInfo } from './sim/sim';
 const TRAILER_FOR: Record<string, number> = { terra: 0, kestrel: 1, jove: 2, vesta: 4, harbor: 5, glacier: 7, ember: 6 };
-
-/** a route on the comparison card: its arrival on the contract clock (`eta`), and the roads avoided to keep to it */
-export interface ComparedRoute extends RouteOption { eta: number; avoid: ReadonlySet<string> }
-/** the fastest route against the best alternative for the contract, with its deadline; `picked` is -1 when none is picked */
-export interface RouteComparison { deadline: number; elapsed: number; picked: number; options: ComparedRoute[] }
-/** what a repair bay quotes before any work; in milestone 1 there is never damage, so it is always empty */
-export interface RepairQuote { facility: string; bayId: string; text: string; items: { what: string; cost: number }[]; total: number }
-export interface NavInfo { title: string; sub: string; dist: number; arrow: number | 'U' | 'dock' | 'fuel' | 'warn'; lanes: boolean[] | null; aux: number; remain: number }
 
 interface Vis { keys: string[]; units: Phaser.GameObjects.Image[]; shadows: Phaser.GameObjects.Image[] }
 type Unit = { im: Phaser.GameObjects.Image; sh: Phaser.GameObjects.Image };
-/** the traffic simulation steps at this fixed rate */
-const STEP = 1 / 50;
 /** ambient high-altitude ship; `a` is its target alpha (0 while it is over a road or station) */
 interface Flyer { img: Phaser.GameObjects.Image; sh: Phaser.GameObjects.Image; x: number; y: number; h: number; v: number; a: number }
 /** one drifting puff of zone fog */
 interface Fog { img: Phaser.GameObjects.Image; vx: number; vy: number; spin: number; k: number }
 
-export class WorldScene extends Phaser.Scene implements PlayerCtl {
-  net!: Network;
-  traffic!: Traffic;
-  player!: Veh;
+/**
+ * The solo game's world: one `Sim` with one driver whose state is the global `G`, drawn and heard through Phaser. The
+ * rules live in the simulation; this scene feeds it the frame time and the camera's view, turns its events into toasts,
+ * sounds, HUD messages and camera shakes, and keeps everything that is only presentation: camera, scenery, zones, set
+ * pieces, the sector map, favours and the police escort sprite. Its fields and methods delegate to the driver so the
+ * HUD, map and tests keep their view of "the world".
+ */
+export class WorldScene extends Phaser.Scene {
+  sim!: Sim;
+  driver!: Driver;
+  get net(): Network { return this.sim.net; }
+  get traffic(): Traffic { return this.sim.traffic; }
+  get inc(): Incidents { return this.sim.inc; }
+  get works(): Roadworks { return this.sim.works; }
+  get player(): Veh { return this.driver.veh; }
+  get dockS() { return this.sim.dockS; }
+  get legalRoutes() { return this.sim.legalRoutes; }
+  get clk() { return this.sim.clk; }
   layer!: Phaser.GameObjects.Layer;
   mapLayer!: Phaser.GameObjects.Layer;
   culls: Cullable[] = [];
@@ -89,7 +70,8 @@ export class WorldScene extends Phaser.Scene implements PlayerCtl {
   rocks: Phaser.GameObjects.Image[] = [];
   paxG = new Map<Layby, Phaser.GameObjects.Graphics>();
   /** gameplay-clock timers: they only tick while the game is not paused */
-  pending: { t: number; fn: () => void }[] = [];
+  get pending() { return this.driver.pending; }
+  set pending(q: { t: number; fn: () => void }[]) { this.driver.pending = q; }
   flyers: Flyer[] = [];
   /** cab / trailer images by texture, waiting to be reused: a ship only owns images while it is near the view */
   vehPool = new Map<string, Unit[]>();
@@ -100,28 +82,41 @@ export class WorldScene extends Phaser.Scene implements PlayerCtl {
   private incidentCameraPoints: Pt[] = [];
   /** world-space direction of one screen-space unit to the right and down, from the camera rotation: shadows fall that way */
   shX = { x: 1, y: 0 }; shY = { x: 0, y: 1 };
-  dockS = new Map<Seg, number>();
-  pstate: 'drive' | 'docking' | 'docked' | 'pulled' | 'park' | 'parked' | 'fuel' | 'repair' = 'drive';
-  station: Station | null = null;
-  fuelTarget: Services | null = null;
-  /** the Fuel & Repair facility whose repair bay the driver chose at its fork */
-  repairTarget: Services | null = null;
-  /** the way out of Police HQ's turning loop the driver picked, overriding the route's */
-  hqOut: Trans | null = null;
-  /** the repair quote on screen while the rig stands in a repair bay */
-  quote: RepairQuote | null = null;
-  /** the rig has been quoted in the bay it is in, and may drive out */
-  bayDone = false;
-  holdT = 0; overT = 0; policeCool = 8; overWarnT = 0; autoHold = false; leavingLayby = false; laybySlot: { s: number; occ: unknown } | null = null;
+  // the driver's state, read here by the HUD, the map, favours and the tests
+  get pstate(): DriveState { return this.driver.pstate; }
+  set pstate(v: DriveState) { this.driver.pstate = v; }
+  get station(): Station | null { return this.driver.station; }
+  set station(v: Station | null) { this.driver.station = v; }
+  get fuelTarget(): Services | null { return this.driver.fuelTarget; }
+  set fuelTarget(v: Services | null) { this.driver.fuelTarget = v; }
+  get repairTarget(): Services | null { return this.driver.repairTarget; }
+  get hqOut(): Trans | null { return this.driver.hqOut; }
+  get quote(): RepairQuote | null { return this.driver.quote; }
+  get bayDone() { return this.driver.bayDone; }
+  get holdT() { return this.driver.holdT; }
+  get overT() { return this.driver.overT; }
+  get policeCool() { return this.driver.policeCool; }
+  set policeCool(v: number) { this.driver.policeCool = v; }
+  get autoHold() { return this.driver.autoHold; }
+  get laybySlot() { return this.driver.laybySlot; }
+  get redAhead() { return this.driver.redAhead; }
+  get limit() { return this.driver.limit; }
+  get remain() { return this.driver.remain; }
+  get nav(): NavInfo | null { return this.driver.nav; }
+  get routeDiverted() { return this.driver.routeDiverted; }
+  get armed() { return this.driver.armed; }
+  set armed(v) { this.driver.armed = v; }
+  get squeezeOffer() { return this.driver.squeezeOffer; }
+  /** what the HUD warns about: the road ahead first, then any favour on offer */
+  get hazardMsg(): string { return this.driver.hazardMsg || this.favours?.prompt() || ''; }
+  get waypoint() { return this.driver.waypoint; }
+  set waypoint(v) { this.driver.waypoint = v; }
+  get routeChoice() { return this.driver.routeChoice; }
+  get baseAMax() { return this.driver.baseAMax; }
+  set baseAMax(v: number) { this.driver.baseAMax = v; }
   escort: { img: Phaser.GameObjects.Image; sh: Phaser.GameObjects.Image; s: number; seg: Seg; lat: number; v: number; t: number } | null = null;
-  redAhead = false; limit = 5; blink = 0; routeRedraw = 0; remain = 0; nav: NavInfo | null = null;
-  routeDiverted = false;
-  private navigationT = 0;
-  /** The fastest legal route between each pair of stations, keyed `from>to` by station ID: its legal time in seconds and its physical distance. */
-  legalRoutes: Record<string, { time: number; distance: number }> = {};
-  fuelSpend = 0; lastLowWarn = -99; clk = 0;
-  inc!: Incidents; works!: Roadworks; incG: Phaser.GameObjects.Graphics[] = []; hazardMsg = ''; squeezeOffer: { dir: number; t: number } | null = null;
-  armed: import('./network').Aux | null = null;
+  blink = 0; routeRedraw = 0;
+  incG: Phaser.GameObjects.Graphics[] = [];
   outposts!: Outposts; decoG!: Phaser.GameObjects.Graphics;
   landmarks!: Landmarks; landG!: Phaser.GameObjects.Graphics; favours!: Favours;
   // zones: the region the rig is in, the look on screen right now and the crossfade from the previous one
@@ -137,23 +132,14 @@ export class WorldScene extends Phaser.Scene implements PlayerCtl {
   sectorOpen = false;
   sectorView: SectorView | null = null;
   sectorMap: SectorMapScene | null = null;
-  /**
-   * The waypoint set on the sector map: the place on the road it marks, and every carriageway section it can be reached on.
-   * The route passes it before going on to the goal, and it clears when the rig reaches it. It is never saved.
-   */
-  waypoint: { x: number; y: number; via: Goal[] } | null = null;
-  /** the route the player picked from the route comparison: the sat-nav keeps off `avoid` until arrival or cancellation */
-  routeChoice: { name: string; avoid: ReadonlySet<string> } | null = null;
 
   constructor() { super('world'); }
 
   create() {
     makeTextures(this);
     makeGlowTextures(this);
-    this.net = new Network();
-    // before drawWorld, which bakes the warning signs along with the rest
-    this.works = new Roadworks(this.net);
-    this.works.place();
+    // the simulation places its roadworks before drawWorld, which bakes the warning signs along with the rest
+    this.attach(new Sim({ seed: Math.floor(Math.random() * 4294967296) }));
     this.layer = this.add.layer();
     this.mapLayer = this.add.layer();
     this.cameras.main.setBackgroundColor(0x0a1030);
@@ -181,7 +167,6 @@ export class WorldScene extends Phaser.Scene implements PlayerCtl {
       const bb = { x0: st.x - STATION_R - 400, y0: st.y - STATION_R - 400, x1: st.x + STATION_R + 400, y1: st.y + STATION_R + 400 };
       this.culls.push({ obj: this.baker.add(g, { x0: -pad, y0: -pad, x1: pad, y1: pad }, BAKE.station, false), ...bb });
       for (const e of extras) { this.layer.add(e); this.culls.push({ obj: e as unknown as Cullable['obj'], ...bb }); }
-      for (const seg of st.arr) this.dockS.set(seg, edgeS(seg, st, STATION_R, true) - 70);
     }
     this.decoG = this.add.graphics().setDepth(DEPTH.station + 0.3); this.layer.add(this.decoG);
     this.buildDeckLayers();
@@ -190,39 +175,20 @@ export class WorldScene extends Phaser.Scene implements PlayerCtl {
     this.guide = this.add.graphics(); this.layer.add(this.guide);
     this.sigG = this.add.graphics().setDepth(DEPTH.sign + 0.2); this.layer.add(this.sigG);
 
-    this.traffic = new Traffic(this.net, this);
     // ships get their images lazily, the first frame they come near the view (see updateVisuals)
     this.traffic.onRemove = (v) => this.removeVis(v);
-    // dock gates: arrivals queue just short of the hangar door, departures at a barrier just outside it
-    for (const st of this.net.stations) {
-      for (const seg of st.arr) this.traffic.addGate(seg, edgeS(seg, st, STATION_R, true) - 20);
-      for (const seg of st.dep) this.traffic.addGate(seg, edgeS(seg, st, STATION_R, false) + 170);
-    }
     this.favours = new Favours(this.net, this.traffic, this);
     bus.on('act', () => this.favours.act());
     bus.on('repairReply', (authorise: boolean) => this.answerQuote(authorise));
-    this.inc = new Incidents(this.net, this.traffic, {
-      playerCrashed: (inc, atFault, other, fee) => this.onPlayerCrashed(inc, atFault, other, fee),
-      playerReleased: (inc) => this.onPlayerReleased(inc),
-      bump: (fee, atFault, _o, saved) => this.onBump(fee, atFault, saved),
-    });
 
-    // the player's rig starts at Terra Nova's departure gate
-    const terra = this.net.byId.terra;
-    const seg = terra.dep[0];
-    this.player = this.traffic.add('player', seg, 140, seg.lanes - 1, 0);
-    this.player.v = 0;
-    this.station = terra;
-    this.traffic.player = this.player;
-    this.baseAMax = this.player.aMax;
-    this.applyUpgrades();
+    // the player's rig starts at Terra Nova's departure gate; traffic is kept alive around the camera, not the rig
+    this.attachDriver(this.sim.addDriver('solo', G, this.net.byId.terra));
+    this.driver.followView = false;
     this.refreshPlayerVis();
-    this.traffic.view = { x: this.player.x, y: this.player.y, r: 1600 };
+    this.driver.view.x = this.player.x; this.driver.view.y = this.player.y; this.driver.view.r = 1600;
     this.traffic.populate();
-    this.computeCosts();
     this.buildMap();
     this.camH = this.player.h;
-    this.pstate = 'docked';
 
     bus.on('speed', (k: number) => this.setSpeed(k));
     bus.on('brake', () => this.toggleBrake());
@@ -445,7 +411,7 @@ export class WorldScene extends Phaser.Scene implements PlayerCtl {
     this.minicam.setZoom(this.miniZoom);
   }
   private drawRoute() {
-    const g = this.routeG; g.clear();
+    const g = this.routeG; if (!g) return; g.clear();
     this.mapMarker.clear();
     const p = this.player;
     if (!p.goal) return;
@@ -584,436 +550,78 @@ export class WorldScene extends Phaser.Scene implements PlayerCtl {
     this.releaseUnits(vis);
     v.gfx = null;
   }
+  /** the rig's images follow its trailers (the driver sets those with the load) */
   refreshPlayerVis() {
     const p = this.player;
-    const tr = G.job && G.job.stage === 'deliver' ? CLASSES[G.job.cls].trailers : [];
-    p.setTrailers(tr);
-    this.applyUpgrades();
     if (!p.gfx) this.addVis(p); else this.buildUnits(p);
   }
 
-  // ----------------------------------------------------------- player control API
-  setSpeed(k: number) {
-    if (G.mode !== 'drive') return;
-    if (this.player.state === 'crashed') { toast('Hold tight — the crew is on its way', '#ffd27a', 1500); return; }
-    if (G.speedSet === 0) bus.emit('hintHide');
-    G.speedSet = k;
-    if (G.braking) { G.braking = false; this.autoHold = false; }
-    if (this.pstate === 'parked') { this.pstate = 'drive'; this.leavingLayby = true; if (this.laybySlot) this.laybySlot.occ = null; this.laybySlot = null; toast('Pulling out of the lay-by'); }
-    sfx.click();
-  }
-  toggleBrake() {
-    if (G.mode !== 'drive' || this.player.state === 'crashed') return;
-    G.braking = !G.braking;
-    if (!G.braking) { this.autoHold = false; if (G.speedSet === 0) G.speedSet = 2; }
-    sfx.click();
-  }
-  laneChange(d: number) {
-    if (G.mode !== 'drive' || this.pstate === 'pulled' || this.pstate === 'fuel' || this.pstate === 'docked' || this.pstate === 'repair' || this.player.state === 'crashed') return;
-    const p = this.player, seg = p.seg, n = seg.lanes;
-    const fork = seg.endT?.to.svc;
-    if (fork?.bay && fork.exit.to === seg && p.s < seg.len - 8) { this.chooseBay(fork, d > 0); return; }
-    if (seg.hq && seg === seg.hq.loop && p.s < seg.len - 8) { this.chooseHQExit(d); return; }
-    if (seg.kind !== 'motorway') { toast('Stay on the slip road for now', '#ffd27a', 1600); return; }
-    const base = p.pend ?? p.lane;
-    const tgt = base + d;
-    if (tgt >= 0 && tgt < n) {
-      if (this.traffic.laneClosed(seg, tgt, p.s) && tgt !== this.traffic.stepOut(seg, base, p.s)) { toast('That lane is coned off ahead', '#ffd27a', 1500); sfx.warn(); return; }
-      const so = this.squeezeOffer;
-      if (so && so.dir === d && this.clk - so.t < 4 && p.pend === null) { p.squeeze = true; this.squeezeOffer = null; toast('Squeezing in — watch the other ships!', '#ffb4a0', 1500); }
-      this.traffic.ask(p, tgt, true); p.state = 'drive'; sfx.whoosh(); return;
+  // ----------------------------------------------------------- the simulation
+  /** use a simulation built elsewhere (the tests build one without drawing anything) */
+  attach(sim: Sim) { this.sim = sim; }
+  /** take a driver of the attached simulation as the solo player */
+  attachDriver(d: Driver) { this.driver = d; }
+  /** turn the driver's events into what the player sees and hears */
+  private handle(e: SimEvent) {
+    switch (e.kind) {
+      case 'toast': toast(e.msg, e.color, e.dur); break;
+      case 'hint': hint(e.key, e.msg); break;
+      case 'hintHide': bus.emit('hintHide'); break;
+      case 'sfx': sfx[e.name]?.(); break;
+      case 'shake': this.cameras?.main?.shake(e.dur, e.amount); break;
+      case 'board': bus.emit('board', e.station, e.jobs, e.result); break;
+      case 'police': bus.emit('police', e.reason, e.fine); this.showEscort(); break;
+      case 'repairQuote': bus.emit('repairQuote', e.quote); break;
+      case 'save': save(); break;
+      case 'track': this.telemetry(e.name, e.data); break;
+      case 'docked': this.favours?.onDocked(e.station); break;
+      case 'trans': if (e.trans.type === 'exit') this.favours?.onExit(e.trans); break;
+      case 'depart': this.camH = e.seg.path.at(150).h; break;
+      case 'rigChanged': this.refreshPlayerVis(); break;
+      case 'routeChanged': this.drawRoute(); break;
+      case 'paxChanged': this.drawPax(e.layby); break;
     }
-    if (tgt === n || tgt === -1) {
-      const side = tgt < 0 ? -1 : 1;
-      const z = seg.auxAt(p.s + 40, side) || seg.auxAt(p.s, side);
-      if (z && (z.type === 'exit' || z.type === 'layby') && p.s < z.s1 - 40) { this.traffic.ask(p, tgt, true); sfx.whoosh(); return; }
-      // the nearest exit or lay-by coming up on that side (a carriageway can have two close together, as on Kestrel Link)
-      const soon = seg.aux.filter((a) => a.side === side && (a.type === 'exit' || a.type === 'layby') && a.s0 > p.s && a.s0 - p.s < 1100)
-        .sort((a, b) => a.s0 - b.s0)[0];
-      if (soon) { this.armed = soon; toast('Exit lane coming up — your rig will move over when it opens', '#9fe9ff', 2200); sfx.click(); }
-      else toast(side > 0 ? 'No lane to the right here' : 'No lane to the left here', '#ffd27a', 1400);
-    }
+  }
+  private telemetry(name: string, data: Record<string, unknown>) {
+    const t = (window as any).Tesana;
+    if (name === 'levelStart') t?.gameplay?.levelStart(data);
+    else if (name === 'levelComplete') t?.gameplay?.levelComplete(data);
+    else if (name === 'checkpoint') t?.gameplay?.checkpoint(data);
+    else if (name === 'death') t?.gameplay?.death?.(data);
+    else t?.track?.(name, data);
+  }
+  /** apply what the driver's events ask for, the world's too */
+  drainEvents() {
+    for (const e of this.driver.drain()) this.handle(e);
+    for (const e of this.sim.events.splice(0)) this.handle(e);
   }
 
-  // PlayerCtl
-  desired(v: Veh): number {
-    if (v.state === 'crashed') return 0;
-    if (this.pstate === 'docked' || this.pstate === 'fuel' || this.pstate === 'pulled' || this.pstate === 'parked' || this.pstate === 'repair') return 0;
-    if (G.braking) return 0;
-    const cab = cabSpeed();
-    let vd = SPEEDS[G.speedSet] * cab;
-    const seg = v.seg;
-    if (seg.kind !== 'motorway') vd = Math.min(vd, SPEEDS[seg.limit] * cab);
-    if (G.fuel <= 0) vd = Math.min(vd, SPEEDS[1]);
-    if (this.pstate === 'docking') vd = Math.min(vd, 170);
-    if (this.pstate === 'park') vd = Math.min(vd, 150);
-    return vd;
-  }
-  extraGap(v: Veh): number {
-    if (this.pstate === 'docking') { const d = this.dockS.get(v.seg); if (d !== undefined) return d - v.s; }
-    if (this.pstate === 'park') { const z = v.seg.auxAt(v.s, 1); if (this.laybySlot) return this.laybySlot.s - v.s; if (z) return z.s1 - 20 - v.s; }
-    if (v.seg.bay && !this.bayDone) return v.seg.bay.stopS - v.s;
-    return Infinity;
-  }
-  obeySignal(_v: Veh, _st: Stop, state: 'G' | 'A' | 'R'): boolean { return (G.braking || this.autoHold) && state !== 'G'; }
-  brakeMin(v: Veh): number | null {
-    if (v.state === 'crashed') return v.v > 0 ? -430 : null;
-    if (!G.braking) return null;
-    for (const st of v.seg.stops) { const d = st.s - v.s; if (d > -1 && d < 1000 && st.sig.state(st.group) !== 'G') return calculateServiceBrake(v.v, v, d); }
-    return calculateServiceBrake(v.v, v);
-  }
-  onTrans(v: Veh, t: Trans) {
-    // an exit off the last stretch before a gate (Police HQ, off Kestrel Link southbound) leaves the dock behind
-    if (t.type === 'exit' && this.pstate === 'docking' && this.dockS.has(t.from)) this.pstate = 'drive';
-    if (t.type === 'exit') {
-      this.favours.onExit(t);
-      if (t.svc?.bay) toast(`Pulling into ${t.svc.name} — press D for the repair bay, A for the pumps`, '#9fe9ff', 3200);
-      else if (t.svc) toast(`Pulling into ${t.svc.name}`, '#9fe9ff');
-      else if (t.to.hq) toast(`Pulling into ${t.to.hq.name} — press A for ${t.to.hq.waysOut[0]} or D for ${t.to.hq.waysOut[1]} at the loop`, '#9fe9ff', 3200);
-      else if (t.kind === 'uturn') toast('Turning back', '#9fe9ff');
-      else toast(`Exit towards ${t.label}`, '#9fe9ff');
-    } else if (t.type === 'merge') {
-      hint('merge', 'Merging: your rig slides into traffic by itself when there is a gap — just keep your speed.');
-    }
-    if (t.from.bay) { this.bayDone = false; this.repairTarget = null; }
-    if (t.from === this.hqOut?.from) this.hqOut = null;
-    if (v.route[0] !== t) this.computeRoute(false);
-  }
-  /** in Police HQ's turning loop: leave by the way out on the left (d < 0) or the right */
-  chooseHQExit(d: number) {
-    const loop = this.player.seg, end = loop.path.at(loop.len);
-    const side = (t: Trans) => { const q = t.to.path.at(Math.min(200, t.to.len)); return -Math.sin(end.h) * (q.x - end.x) + Math.cos(end.h) * (q.y - end.y); };
-    const ways = loop.outs.filter((t) => t.type === 'end').sort((a, b) => side(a) - side(b));
-    const pick = d < 0 ? ways[0] : ways[ways.length - 1];
-    if (!pick || pick === this.hqOut) return;
-    this.hqOut = pick;
-    toast(`Leaving towards ${pick.label}`, '#9fe9ff', 1800);
-    sfx.click();
-    this.computeRoute(false);
-  }
-  /** at a Fuel & Repair fork: head for the repair bay, or back to the pumps */
-  chooseBay(sv: Services, bay: boolean) {
-    if ((this.repairTarget === sv) === bay) return;
-    this.repairTarget = bay ? sv : null;
-    toast(bay ? `Heading for the ${sv.name} repair bay` : `Heading for the ${sv.name} pumps`, '#9fe9ff', 1800);
-    sfx.click();
-    this.computeRoute(false);
-  }
-  /** the rig has pulled up in a repair bay: show the quote. Vehicle condition arrives later, so there is never damage. */
-  private openQuote(sv: Services) {
-    this.pstate = 'repair'; G.braking = false;
-    this.quote = { facility: sv.name, bayId: sv.bay!.id, text: 'No damage to repair', items: [], total: 0 };
-    bus.emit('repairQuote', this.quote);
-  }
-  /** answer the repair quote (authorise or decline) and drive on */
-  answerQuote(authorise: boolean) {
-    if (this.pstate !== 'repair') return;
-    this.pstate = 'drive'; this.bayDone = true; this.repairTarget = null; this.quote = null;
-    if (G.speedSet === 0) G.speedSet = 2;
-    toast(authorise ? 'Nothing needed doing — no charge. Merging back onto the road.' : 'Quote declined. Merging back onto the road.', '#7ff0c0', 3000);
-    sfx.click();
-    this.computeRoute(false);
-  }
-  onBlocked(kind: 'busy' | 'nolane' = 'nolane', dir = 0) {
-    if (kind === 'busy' && dir !== 0) {
-      this.squeezeOffer = { dir, t: this.clk };
-      toast('Lane not clear — press again to squeeze in (risky!)', '#ffd27a', 2400);
-    } else toast('Lane not clear — try again in a moment', '#ffd27a', 1500);
-    sfx.warn();
-  }
+  // the driver's controls and queries, for the HUD, the map and the tests
+  setSpeed(k: number) { this.driver.setSpeed(k); this.drainEvents(); }
+  toggleBrake() { this.driver.toggleBrake(); this.drainEvents(); }
+  laneChange(d: number) { this.driver.laneChange(d); this.drainEvents(); }
+  acceptJob(job: Job) { this.driver.acceptJob(job); this.drainEvents(); }
+  depart(st: Station, targetId: string, auto = false) { this.driver.depart(st, targetId, auto); this.drainEvents(); }
+  makeJobs(st: Station): Job[] { return this.driver.makeJobs(st); }
+  computeRoute(announce: boolean) { this.driver.computeRoute(announce); this.drainEvents(); }
+  setWaypoint(x: number, y: number, radius = 400): boolean { const ok = this.driver.setWaypoint(x, y, radius); this.drainEvents(); return ok; }
+  clearWaypoint() { this.driver.clearWaypoint(); this.drainEvents(); }
+  routeComparison(): RouteComparison | null { return this.driver.routeComparison(); }
+  pickRoute(i: number) { this.driver.pickRoute(i); this.drainEvents(); }
+  clearRouteChoice() { this.driver.clearRouteChoice(); this.drainEvents(); }
+  jobStation(): Station | null { return this.driver.jobStation(); }
+  answerQuote(authorise: boolean) { this.driver.answerQuote(authorise); this.drainEvents(); }
+  chooseHQExit(d: number) { this.driver.chooseHQExit(d); this.drainEvents(); }
+  chooseBay(sv: Services, bay: boolean) { this.driver.chooseBay(sv, bay); this.drainEvents(); }
+  openFirstBoard() { this.driver.openFirstBoard(); this.drainEvents(); }
+  nextStationName(): string { return this.driver.nextStationName(); }
+  applyUpgrades() { this.driver.applyUpgrades(); }
+  brakeMin(v: Veh): number | null { return this.driver.brakeMin(v); }
+  desired(v: Veh): number { return this.driver.desired(v); }
+  extraGap(v: Veh): number { return this.driver.extraGap(v); }
+  /** run fn after sec seconds of gameplay time (frozen while paused, unlike setTimeout) */
+  after(sec: number, fn: () => void) { this.driver.after(sec, fn); }
 
-  // ----------------------------------------------------------- crashes and bumps
-  private onPlayerCrashed(inc: Incident, atFault: boolean, _other: Veh | null, fee: number) {
-    const p = this.player;
-    G.money = Math.max(0, G.money - fee); G.fines += fee; save();
-    G.braking = true; G.speedSet = 0; this.autoHold = false; this.armed = null;
-    if (G.job) G.job.delayed = true;
-    sfx.crash(); this.cameras.main.shake(420, 0.008);
-    const who = inc.waitFor ? 'The crew will finish at the scene ahead, then come to you' : 'Police and a repair truck are coming';
-    toast(atFault ? `💥 Accident! ${money(fee)} paid. ${who} — your delivery clock is paused.` : `💥 Accident — not your fault! ${who} — your delivery clock is paused.`, '#ffb4b4', 6000);
-    hint('crash', 'After a crash, both ships wait for police and a repair truck. Your delivery clock stops while you wait, and you get a little extra time when you set off.');
-    if (inc.waitFor || _other && (_other.state === 'crashed' || _other.state === 'broken')) hint('wreck', 'You hit a vehicle that was already stopped. Watch the sat-nav for coned-off lanes and move over early — the police deal with one scene at a time.');
-    (window as any).Tesana?.gameplay?.death?.({ levelId: G.job ? G.job.id : 'free-roam', x: p.x, y: p.y, name: 'accident' });
-  }
-  private onPlayerReleased(inc: Incident) {
-    G.braking = false; if (G.speedSet === 0) G.speedSet = 3;
-    if (G.job) { G.job.target += 25; }
-    if (inc.kind === 'breakdown') {
-      // the rescue truck leaves exactly a quarter of a tank, whatever its size
-      G.fuel = 0.25;
-      save();
-      this.computeRoute(false);
-      toast(G.job ? `Rescued — the truck left you a quarter tank (${Math.round(G.fuel * 100)}%). Delivery clock was paused and you get +0:25 extra time.` : `Rescued — the truck left you a quarter tank (${Math.round(G.fuel * 100)}%). Find a fuel stop soon!`, '#7ff0c0', 5500);
-      (window as any).Tesana?.track?.('fuel_rescue', {});
-    } else toast(G.job ? 'All fixed — back on the road! Your delivery clock was paused and you get +0:25 extra time.' : 'All fixed — back on the road!', '#7ff0c0', 5000);
-    sfx.chime();
-  }
-  // ----------------------------------------------------------- running out of fuel
-  /** the tank just hit zero: strand the rig now if we can, otherwise limp on reserve until a running lane allows it */
-  private onFuelOut() {
-    sfx.warn();
-    if (this.strand()) return;
-    toast('Out of fuel! Limping on reserve — you will break down on the motorway', '#ff8a7a', 5000);
-  }
-  /** breakdown for an empty tank; Incidents refuses duplicates and off-motorway spots, so this is safe to call every frame */
-  private strand(): boolean {
-    // not while docking, parking, refuelling or pulled over by police: those flows own the rig until they finish
-    if (this.pstate !== 'drive') return false;
-    const inc = this.inc.playerBreakdown();
-    if (!inc) return false;
-    const p = this.player;
-    G.braking = true; G.speedSet = 0; this.autoHold = false; this.armed = null; this.squeezeOffer = null;
-    if (G.job) G.job.delayed = true;
-    toast('⛽ Out of fuel! Police and a rescue truck are coming — your delivery clock is paused.', '#ffb4b4', 6000);
-    hint('fuelout', 'An empty tank is a breakdown: wait for the police and the rescue truck. They leave you a quarter of a tank — head for the nearest fuel stop.');
-    (window as any).Tesana?.track?.('fuel_out', { x: p.x, y: p.y });
-    return true;
-  }
-  baseAMax = 0;
-  /** Recompute from the unmodified cab, never from an already load-scaled limit. */
-  applyUpgrades() {
-    if (this.baseAMax <= 0) return;
-    const payload = G.job?.stage === 'deliver' ? CLASSES[G.job.cls].payloadTonnes : 0;
-    Object.assign(this.player, calculateHandling(this.baseAMax, cabAccel(), payload));
-  }
-  private onBump(fee: number, atFault: boolean, saved = false) {
-    G.money = Math.max(0, G.money - fee); G.fines += fee; save();
-    sfx.bump(); this.cameras.main.shake(160, 0.004);
-    if (saved) toast(atFault ? `Your sturdy bumpers took a big hit — no accident! ${money(fee)} repair fee` : 'Your sturdy bumpers took a big hit — no accident, and no charge', '#9fe9ff', 3600);
-    else toast(atFault ? `Bump! Small scrape — ${money(fee)} repair fee` : 'Bump! The other ship cut in — no charge', '#ffd27a', 3200);
-    (window as any).Tesana?.track?.('bump', { fee, atFault });
-  }
-  onRouteNeeded(_v: Veh) { this.computeRoute(false); }
-
-  // ----------------------------------------------------------- jobs & routing
-  goals() {
-    if (this.repairTarget?.bay) return [{ seg: this.repairTarget.bay.seg, s: this.repairTarget.bay.stopS }];
-    if (this.fuelTarget) return [{ seg: this.fuelTarget.seg, s: this.fuelTarget.pumpS }];
-    const st = this.jobStation();
-    return st ? this.net.stationGoals(st) : [];
-  }
-  computeRoute(announce: boolean) {
-    const p = this.player;
-    const goals = this.goals();
-    if (!G.job) this.dropRouteChoice();
-    // a fuel or repair detour goes straight there; the waypoint waits until it is done
-    const wp = this.fuelTarget || this.repairTarget?.bay ? null : this.waypoint;
-    // a way out of Police HQ the driver picked leads the route, which carries on to the goal from there
-    const out = this.hqOut?.from === p.seg ? this.hqOut : null;
-    if (out) {
-      const on = goals.length ? this.net.route(out.to, out.toS, goals, 0, true) : null;
-      p.route = [out, ...(on?.trans ?? [])]; p.goal = on?.goal ?? null; this.routeDiverted = false; this.drawRoute(); return;
-    }
-    if (!goals.length && !wp) { p.route = []; p.goal = null; this.routeDiverted = false; this.drawRoute(); return; }
-    const side = p.lane >= p.seg.lanes ? 1 : p.lane < 0 ? -1 : 0;
-    // an unreachable waypoint (say, behind a closure) is kept, and the route goes straight to the goal until it is reachable
-    const rv = wp && this.net.routeVia(p.seg, p.s, wp.via, goals, side, true);
-    // the pin sits on the carriageway the route passes it on
-    if (wp && rv) { const q = rv.via.seg.path.at(rv.via.s); wp.x = q.x; wp.y = q.y; }
-    // a picked route only steers the way to the contract's station, not a detour to fuel or repair (and a waypoint replaces it)
-    const avoid = !wp && this.jobBound() ? this.routeChoice?.avoid : undefined;
-    let r: Route | null = rv || (avoid ? this.net.route(p.seg, p.s, goals, side, true, avoid) : null);
-    if (avoid && !r) { this.dropRouteChoice(); toast('Picked route is no longer possible — back to the fastest route', '#ffd27a', 3000); }
-    if (!r && goals.length) r = this.net.route(p.seg, p.s, goals, side, true);
-    this.routeDiverted = r?.diverted ?? false;
-    p.route = r ? r.trans : [];
-    p.goal = r ? r.goal : null;
-    if (!r && this.repairTarget) { this.repairTarget = null; this.computeRoute(announce); return; }
-    if (!r && this.fuelTarget) { this.fuelTarget = null; this.computeRoute(announce); return; }
-    if (announce) toast('Route updated', '#9fe9ff', 1400);
-    this.drawRoute();
-  }
-  /**
-   * Set (or move) the waypoint to the road nearest the map point (x, y), within `radius` world units, and reroute through
-   * it. Returns false, keeping any waypoint already set, when there is no road there.
-   */
-  setWaypoint(x: number, y: number, radius = 400): boolean {
-    const via = this.net.waypointGoals(x, y, radius);
-    if (!via.length) return false;
-    const q = via[0].seg.path.at(via[0].s);
-    // the last choice wins: a waypoint replaces a route picked from the comparison
-    this.waypoint = { x: q.x, y: q.y, via }; this.dropRouteChoice();
-    this.reroute();
-    return true;
-  }
-  clearWaypoint() {
-    if (!this.waypoint) return;
-    this.waypoint = null;
-    this.reroute();
-  }
-  /** route again; a rig still waiting at a station gate is first moved to the departure the new route leaves by */
-  private reroute() {
-    const gate = this.atGate(), st = this.jobStation();
-    if (gate && st) this.depart(gate, st.id, !G.braking);
-    else this.computeRoute(false);
-  }
-  /**
-   * The rig has driven over the waypoint (on any carriageway it can be reached on) since the last frame: the stretch of
-   * that carriageway it covered this frame reaches the waypoint. Joining the carriageway, or leaving it, is judged by where
-   * it joined or left (the transition's position), so an exit taken before the waypoint keeps it, as does joining beyond
-   * it. A waypoint up to 200 m behind where the rig is, or joined, counts as reached.
-   */
-  private reachedWaypoint(prevS: number, prevSeg: Seg): boolean {
-    const p = this.player;
-    return !!this.waypoint?.via.some((g) => {
-      if (p.seg === g.seg) {
-        // the stretch covered on this carriageway this frame starts where the frame began, or where the rig joined it
-        const from = prevSeg === g.seg ? prevS : p.prevSeg === prevSeg ? p.enterS : p.s;
-        return p.s >= g.s - 30 && from < g.s + 200;
-      }
-      // left the carriageway this frame: reached only if it drove on to (or past) the waypoint before the transition
-      return prevSeg === g.seg && p.prevSeg === g.seg && prevS < g.s && p.prevS >= g.s - 30;
-    });
-  }
-  /** whether the sat-nav is leading to the contract's next station (not a fuel stop or repair bay) */
-  private jobBound() { return !!G.job && !this.fuelTarget && !this.repairTarget?.bay; }
-  /** the station the contract needs next */
-  jobStation(): Station | null { return G.job ? this.net.byId[G.job.stage === 'pickup' ? G.job.from : G.job.to] : null; }
-  /** the rig is still waiting at a station gate it has just been put on, so a comparison may leave by any departure */
-  private atGate(): Station | null {
-    const p = this.player, st = p.seg.depStation;
-    return st && this.pstate === 'drive' && p.s <= 160 && Math.abs(p.v) < 1 ? st : null;
-  }
-
-  /**
-   * Route comparison for the contract: the fastest legal route to its next station and the fastest that avoids that
-   * route's main road, each with its legal arrival against the deadline (`eta` and `deadline` are contract-clock
-   * seconds). From a station gate the routes may leave by any departure. Null without a contract.
-   */
-  routeComparison(): RouteComparison | null {
-    const job = G.job, st = this.jobStation();
-    if (!job || !st || G.mode !== 'drive' || !this.player) return null;
-    const p = this.player, gate = this.atGate();
-    const starts = gate ? gate.dep.map((seg) => ({ seg, s: 150 })) : [{ seg: p.seg, s: p.s }];
-    const found = this.net.compareRoutes(starts, this.net.stationGoals(st));
-    const options = found.map((o, i) => {
-      // keep to this route by avoiding the roads only the other one drives
-      const other = found[1 - i], avoid = new Set(other ? other.roads.filter((rd) => !o.roads.includes(rd)) : []);
-      return { ...o, eta: job.elapsed + o.route.cost + START_STOP_TIME, avoid };
-    });
-    return { deadline: job.target, elapsed: job.elapsed, picked: this.pickedOption(options), options };
-  }
-  /**
-   * Which compared option the picked route is: the one with its name, or, once the roads it was told apart by are behind
-   * the rig (past a pass-through station the remaining route is named afresh), the first option that keeps off every road
-   * the choice avoids. -1 with no choice, or when no option keeps to it.
-   */
-  private pickedOption(options: ComparedRoute[]): number {
-    const choice = this.routeChoice;
-    if (!choice) return -1;
-    const byName = options.findIndex((o) => o.name === choice.name);
-    return byName >= 0 ? byName : options.findIndex((o) => o.roads.every((rd) => !choice.avoid.has(rd)));
-  }
-  /** follow option i of the route comparison until arrival, completion or cancellation */
-  pickRoute(i: number) {
-    const o = this.routeComparison()?.options[i];
-    if (!o) return;
-    this.routeChoice = { name: o.name, avoid: o.avoid }; this.waypoint = null;
-    this.leaveGateBy(o.start.seg);
-    this.computeRoute(false);
-  }
-  /**
-   * Forget a route picked from the comparison, without rerouting. Every way a choice ends goes through here: a new
-   * contract or stage, delivery, a waypoint, a cancelled choice, or a picked route that is no longer possible.
-   */
-  private dropRouteChoice() { this.routeChoice = null; }
-  /** cancel a picked route: the sat-nav goes back to the fastest route */
-  clearRouteChoice() {
-    if (!this.routeChoice) return;
-    this.dropRouteChoice();
-    this.reroute();
-  }
-  /** still at the gate: move the rig to the departure a picked route leaves by */
-  private leaveGateBy(seg: Seg) {
-    const gate = this.atGate(), st = this.jobStation();
-    if (gate && st && seg !== this.player.seg && gate.dep.includes(seg)) this.depart({ ...gate, dep: [seg] }, st.id, !G.braking);
-  }
-
-  /** Reconsider congestion at most every five seconds, never while committed to a slip lane. */
-  private refreshNavigation(dt: number) {
-    this.navigationT -= dt;
-    if (this.navigationT > 0 || this.pstate !== 'drive' || this.player.state === 'crashed') return;
-    this.navigationT = 5;
-    const p = this.player, next = p.route.find((t) => t.type === 'exit');
-    if (p.pend !== null || this.armed || p.lane < 0 || p.lane >= p.seg.lanes) return;
-    if (this.routeDiverted && next?.from === p.seg && next.fromS - p.s < 1800) return;
-    const wasDiverted = this.routeDiverted;
-    this.computeRoute(false);
-    if (this.routeDiverted && !wasDiverted) toast('Traffic ahead — sat-nav has found a diversion', '#9fe9ff', 3500);
-  }
-  private computeCosts() {
-    for (const a of this.net.stations) for (const b of this.net.stations) {
-      if (a === b) continue;
-      let best = { time: Infinity, distance: Infinity };
-      for (const seg of a.dep) { const r = this.net.route(seg, 100, this.net.stationGoals(b)); if (r && r.cost < best.time) best = { time: r.cost, distance: r.distance }; }
-      this.legalRoutes[a.id + '>' + b.id] = best;
-    }
-  }
-  makeJobs(st: Station): Job[] {
-    const rank = rankOf(G.earned);
-    const first = G.deliveries === 0;
-    let others: Station[] = Phaser.Utils.Array.Shuffle(this.net.stations.filter((o) => o !== st));
-    if (first) others = others.sort((a, b) => (this.legalRoutes[st.id + '>' + a.id]?.time ?? 0) - (this.legalRoutes[st.id + '>' + b.id]?.time ?? 0));
-    const jobs: Job[] = [];
-    for (let i = 0; i < 3; i++) {
-      const remote = !first && i === 2 && Math.random() < 0.65;
-      let from = st, to = others[i % others.length];
-      if (remote) { from = others[0]; to = pick(this.net.stations.filter((o) => o !== from)); }
-      let cls = first ? 0 : Math.min(3, Math.floor(Math.random() * (rank + 2)));
-      if (i === 0) cls = Math.min(cls, rank);
-      const trip = this.legalRoutes[from.id + '>' + to.id], leg = remote ? this.legalRoutes[st.id + '>' + from.id] : { time: 0, distance: 0 };
-      const dist = trip.distance + leg.distance;
-      const rule = !remote && this.net.corridor(from.id, to.id) ? CORRIDOR_DEADLINE : DEADLINE;
-      const target = (trip.time + leg.time + rule.startStop * (remote ? 2 : 1)) * rule.slack + rule.grace;
-      const pay = Math.round(((80 + (dist / 1000) * 15) * CLASSES[cls].mult * (remote ? 1.2 : 1)) / 5) * 5;
-      jobs.push({
-        id: `${from.id}-${to.id}`, cargo: pick(CARGO[from.id]), from: from.id, to: to.id, cls, pay, dist,
-        stage: from === st ? 'deliver' : 'pickup', target, elapsed: 0,
-        locked: CLASSES[cls].rank > rank, remote,
-      });
-    }
-    return jobs;
-  }
-  acceptJob(job: Job) {
-    G.job = job;
-    this.dropRouteChoice();
-    G.mode = 'drive';
-    const tesana = (window as any).Tesana;
-    tesana?.gameplay?.levelStart({ levelId: job.id, levelIndex: G.deliveries });
-    this.refreshPlayerVis();
-    const target = job.stage === 'pickup' ? job.from : job.to;
-    this.depart(this.station!, target);
-    if (job.stage === 'pickup') toast(`Head to ${this.net.byId[job.from].name} to collect the load`, '#9fe9ff', 4000);
-    else toast(`Loaded ${job.cargo} — deliver to ${this.net.byId[job.to].name}`, '#9fe9ff', 4000);
-    hint('start', 'Pick a speed (1–5) at the bottom of the screen, or press a number key, to pull away.');
-  }
-  depart(st: Station, targetId: string, auto = false) {
-    const goals = this.net.stationGoals(this.net.byId[targetId]);
-    // with a waypoint set, leave by the gate that is fastest through it (if any gate reaches it); otherwise keep to a picked route
-    const via = this.waypoint?.via, choice = via ? undefined : this.routeChoice?.avoid;
-    const cost = (seg: Seg, thru: boolean, avoid?: ReadonlySet<string>) => (thru ? this.net.routeVia(seg, 150, via!, goals) : this.net.route(seg, 150, goals, 0, false, avoid))?.cost ?? Infinity;
-    /** the cheapest departure, and its cost (the first departure, at Infinity, when none reaches the goal) */
-    const cheapest = (thru: boolean, avoid?: ReadonlySet<string>) => {
-      let best = st.dep[0], bc = Infinity;
-      for (const seg of st.dep) { const c = cost(seg, thru, avoid); if (c < bc) { bc = c; best = seg; } }
-      return { best, bc };
-    };
-    const thru = !!via && st.dep.some((seg) => cost(seg, true) < Infinity);
-    const picked = cheapest(thru, choice);
-    // a picked route that cannot leave from here gives way to the fastest departure
-    const best = choice && picked.bc === Infinity ? cheapest(false).best : picked.best;
-    const p = this.player;
-    // only remove ships the rig would be dropped onto; the rest of the dock traffic stays and the player joins the queue
-    const lane = best.lanes - 1, lat = best.laneLat(lane);
-    for (const v of this.traffic.vs) if (!v.isPlayer && v.seg === best && Math.abs(v.lat - lat) < LW * 0.9 && v.s > 150 - p.totLen - 30 && v.s - v.totLen < 150 + 30) v.dead = true;
-    p.seg = best; p.s = 150; p.lane = best.lanes - 1; p.lat = best.laneLat(p.lane); p.v = 0; p.pend = null; p.sig = 0; p.state = 'drive';
-    p.resetTrail(); p.prevSeg = best; p.prevS = 150; p.enterS = 150;
-    this.pstate = 'drive';
-    G.braking = !auto; G.speedSet = auto ? 3 : 0; this.autoHold = false;
-    this.camH = best.path.at(150).h;
-    this.station = null;
-    this.computeRoute(false);
-  }
   // ----------------------------------------------------------- passengers
   /** little figures waiting beside the lay-by slots */
   private drawPax(lb: Layby) {
@@ -1028,110 +636,10 @@ export class WorldScene extends Phaser.Scene implements PlayerCtl {
     }
     if (lb.waiting > 0) { const q = seg.path.at(lb.aux.s0 + 150 + lb.waiting * 23 - 23, lat + 34); g.fillStyle(0x1f5fb8, 1); g.fillRoundedRect(q.x - 14, q.y - 8, 28, 16, 4); g.fillStyle(0xffffff, 1); g.fillCircle(q.x - 5, q.y - 1, 2.5); g.fillCircle(q.x + 5, q.y - 1, 2.5); g.fillRect(q.x - 7, q.y + 2, 14, 3); }
   }
-  /** called when the rig has come to rest in a lay-by; returns true if anyone got on */
-  private boardPassengers(lb: Layby): boolean {
-    const seats = PAX_MAX - G.pax;
-    if (lb.waiting <= 0) { if (G.pax > 0) toast(`Nobody waiting here. ${G.pax} aboard for ${this.nextStationName()}.`, '#9fe9ff', 3500); return false; }
-    if (seats <= 0) { toast(`Cab is full — ${PAX_MAX} passengers aboard. Drop them at ${this.nextStationName()} first.`, '#ffd27a', 4000); return false; }
-    const n = Math.min(seats, lb.waiting);
-    lb.waiting -= n; G.pax += n; if (!G.paxFrom) G.paxFrom = lb.name;
-    if (lb.waiting === 0) lb.refillT = 120 + Math.random() * 120;
-    this.drawPax(lb);
-    sfx.chime();
-    toast(`${n} passenger${n > 1 ? 's' : ''} climbed aboard (${G.pax}/${PAX_MAX}). They want the next station: ${this.nextStationName()}. ${money(PAX_PAY)} each on arrival.`, '#7ff0c0', 5000);
-    hint('pax', `Hitch-hikers wait at lay-bys. Pull in, let them board, and every one of them pays ${money(PAX_PAY)} when you dock at the next station. Up to ${PAX_MAX} per trip.`);
-    return true;
-  }
-  /** pay out everyone aboard; runs once per docking */
-  private dropPassengers(st: Station) {
-    const n = G.pax; if (n <= 0) return;
-    const fare = n * PAX_PAY;
-    G.pax = 0; G.paxFrom = '';
-    G.money += fare; G.earned += fare; save();
-    sfx.coin();
-    toast(`${n} passenger${n > 1 ? 's' : ''} dropped off at ${st.name} — fares paid: +${money(fare)}`, '#7ff0c0', 5000);
-  }
-  /** the station the rig will reach next, following the planned route or the road straight ahead */
-  nextStationName(): string {
+  // ----------------------------------------------------------- police escort (the sprite; the stop itself is the driver's)
+  private showEscort() {
+    if (!this.add) return;
     const p = this.player;
-    let seg: Seg | null = p.seg;
-    for (let i = 0; i < 24 && seg; i++) {
-      if (seg.arrStation) return seg.arrStation.name;
-      const cur: Seg = seg;
-      const t: Trans | null = p.route.find((r) => r.from === cur) ?? cur.endT;
-      seg = t ? t.to : null;
-    }
-    return 'the next station';
-  }
-  private onDocked() {
-    const st = this.net.stations.find((s) => s.arr.includes(this.player.seg))!;
-    this.station = st;
-    this.pstate = 'docked';
-    this.favours.onDocked(st);
-    G.braking = true; G.speedSet = 0;
-    sfx.dock();
-    this.dropPassengers(st);
-    const job = G.job;
-    const tesana = (window as any).Tesana;
-    if (job && job.stage === 'deliver' && job.to === st.id) {
-      const bonus = job.elapsed <= job.target ? Math.round(job.pay * 0.2) : 0;
-      const total = job.pay + bonus;
-      const oldRank = rankOf(G.earned);
-      G.money += total; G.earned += total; G.deliveries++;
-      tesana?.gameplay?.levelComplete({ levelId: job.id });
-      G.job = null;
-      this.dropRouteChoice();
-      this.fuelTarget = null;
-      this.computeRoute(false);
-      this.refreshPlayerVis();
-      sfx.chime(); setTimeout(() => sfx.coin(), 450);
-      const newRank = rankOf(G.earned);
-      save();
-      G.mode = 'board';
-      bus.emit('board', st, this.makeJobs(st), { cargo: job.cargo, pay: job.pay, bonus, rankUp: newRank > oldRank ? RANKS[newRank].name : null });
-      return;
-    }
-    if (job && job.stage === 'pickup' && job.from === st.id) {
-      job.stage = 'deliver';
-      this.dropRouteChoice();
-      tesana?.gameplay?.checkpoint({ levelId: job.id, name: 'pickup' });
-      this.refreshPlayerVis();
-      toast(`Loaded ${job.cargo}! Now deliver to ${this.net.byId[job.to].name}`, '#7ff0c0', 4500);
-      sfx.coin();
-      this.after(1.8, () => this.depart(st, job.to, true));
-      return;
-    }
-    if (job) {
-      const tgt = job.stage === 'pickup' ? job.from : job.to;
-      toast(`Passing through ${st.name} — waiting for dock clearance, then on to ${this.net.byId[tgt].name}`, '#9fe9ff', 3500);
-      this.after(PASS_THROUGH_DWELL, () => this.depart(st, tgt, true));
-      return;
-    }
-    G.mode = 'board';
-    bus.emit('board', st, this.makeJobs(st), null);
-  }
-  openFirstBoard() {
-    G.mode = 'board';
-    bus.emit('board', this.station!, this.makeJobs(this.station!), null);
-  }
-
-  // ----------------------------------------------------------- police
-  private pullOver(reason: 'speed' | 'red') {
-    const p = this.player;
-    const rank = rankOf(G.earned);
-    const warning = !G.warned;
-    G.warned = true;
-    const fine = warning ? 0 : reason === 'red' ? 150 + rank * 25 : 100 + rank * 25;
-    G.money = Math.max(0, G.money - fine); G.fines += fine;
-    save();
-    this.pstate = 'pulled';
-    this.holdT = warning ? 4 : 7;
-    this.policeCool = 30;
-    p.state = 'held';
-    if (p.lane < p.seg.lanes && p.lane >= 0) this.traffic.ask(p, p.seg.lanes, true);
-    sfx.siren();
-    (window as any).Tesana?.track?.('police_stop', { reason, fine });
-    bus.emit('police', reason === 'red' ? 'Ran a red light' : 'Speeding', fine);
     const img = this.add.image(0, 0, 'police').setScale(0.5);
     const sh = this.add.image(0, 0, 'police').setScale(0.5).setTint(0).setAlpha(0.3);
     this.layer.add(sh); this.layer.add(img);
@@ -1167,34 +675,27 @@ export class WorldScene extends Phaser.Scene implements PlayerCtl {
   }
 
   // ----------------------------------------------------------- main loop
-  /** run fn after sec seconds of gameplay time (frozen while paused, unlike setTimeout) */
-  after(sec: number, fn: () => void) { this.pending.push({ t: sec, fn }); }
-
   override update(_t: number, dms: number) {
     if (G.paused) return;
     const dt = Math.min(0.05, dms / 1000);
-    for (const q of this.pending) q.t -= dt;
-    const due = this.pending.filter((q) => q.t <= 0);
-    if (due.length) { this.pending = this.pending.filter((q) => q.t > 0); for (const q of due) q.fn(); }
-    this.clk += dt;
     this.blink += dt;
     this.upcomingT -= dt;
     const p = this.player;
-    const prevS = p.s, prevSeg = p.seg;
     const cam = this.cameras.main;
-    this.traffic.view = { x: cam.midPoint.x, y: cam.midPoint.y, r: Math.hypot(cam.width, cam.height) / 2 / this.zoomCur + 150 };
-    // fixed 50 Hz traffic steps, at most two per frame, so a slow frame cannot double the simulation cost; the rest
+    // traffic is kept alive around what is on screen
+    const vw = this.driver.view;
+    vw.x = cam.midPoint.x; vw.y = cam.midPoint.y; vw.r = Math.hypot(cam.width, cam.height) / 2 / this.zoomCur + 150;
+    // fixed 50 Hz simulation steps, at most two per frame, so a slow frame cannot double the simulation cost; the rest
     // of the time is carried over (capped at one step, so a long stall never turns into a burst). A frame that
     // owes less than a step still simulates what it owes, so the rig never stands still for a frame at 60 fps.
     this.acc += dt;
     let n = 0;
-    while (this.acc >= STEP && n < 2) { this.traffic.update(STEP); this.acc -= STEP; n++; }
-    if (n === 0 && this.acc > 0) { this.traffic.update(this.acc); this.acc = 0; }
+    while (this.acc >= STEP && n < 2) { this.sim.step(STEP); this.acc -= STEP; n++; }
+    if (n === 0 && this.acc > 0) { this.sim.step(this.acc); this.acc = 0; }
     if (this.acc > STEP) this.acc = STEP;
-    if (G.job && G.mode === 'drive' && p.state !== 'crashed') G.job.elapsed += dt;
-    for (const lb of this.net.laybys) if (lb.refillT > 0) { lb.refillT -= dt; if (lb.refillT <= 0) { lb.waiting = 1 + Math.floor(Math.random() * 3); this.drawPax(lb); } }
-    this.inc.update(dt, G.mode === 'drive' && this.pstate !== 'docked');
-    this.playerLogic(dt, prevS, prevSeg);
+    this.drainEvents();
+    this.routeRedraw -= dt;
+    if (this.routeRedraw <= 0) { this.routeRedraw = 1; this.drawRoute(); }
     this.updateCamera(dt);
     this.updateZone(dt);
     this.setPieces.update(dt, cam.midPoint.x, cam.midPoint.y, Math.hypot(cam.width, cam.height) / 2 / this.zoomCur, this.zone.id, G.mode === 'drive');
@@ -1216,218 +717,6 @@ export class WorldScene extends Phaser.Scene implements PlayerCtl {
     this.updateMap(dt);
     sfx.engine(p.v, p.braking);
     sfx.tick(dt, p.sig !== 0 && G.mode === 'drive');
-  }
-
-  private playerLogic(dt: number, prevS: number, prevSeg: Seg) {
-    const p = this.player, seg = p.seg;
-    if (G.mode !== 'drive') return;
-    if (this.reachedWaypoint(prevS, prevSeg)) {
-      this.clearWaypoint();
-      toast('Waypoint reached', '#9fe9ff', 1800);
-      sfx.chime();
-    }
-    this.refreshNavigation(dt);
-    // fuel use
-    const ds = p.seg === prevSeg ? Math.max(0, p.s - prevS) : p.v * dt;
-    if (G.fuel > 0) {
-      G.fuel = Math.max(0, G.fuel - (ds / 95000) * (1 + 0.12 * p.trailers.length) / tankMult());
-      if (G.fuel <= 0) this.onFuelOut();
-    }
-    // a tank that ran dry off the motorway (slip road, services, lay-by) strands the rig as soon as it is back in a running lane
-    if (G.fuel <= 0 && this.pstate === 'drive' && p.state !== 'crashed' && !this.inc.playerIncident()) this.strand();
-    if (G.fuel < 0.3 && !this.fuelTarget && !seg.svc && seg.kind !== 'services' && !(seg.kind === 'ramp' && seg.endT?.to.svc) && this.clk - this.lastLowWarn > 6) {
-      this.lastLowWarn = this.clk;
-      let best: Services | null = null, bc = Infinity;
-      const side = p.lane >= seg.lanes ? 1 : p.lane < 0 ? -1 : 0;
-      const after = G.job ? this.net.stationGoals(this.net.byId[G.job.stage === 'pickup' ? G.job.from : G.job.to]) : null;
-      for (const sv of this.net.services) {
-        const r = this.net.route(seg, p.s, [{ seg: sv.seg, s: sv.pumpS }], side);
-        if (!r) continue;
-        let c = r.cost * 1.5;
-        if (after) { const r2 = this.net.route(sv.seg, sv.pumpS, after); c += r2 ? r2.cost : 1e6; }
-        if (c < bc) { bc = c; best = sv; }
-      }
-      if (best) {
-        this.fuelTarget = best;
-        this.computeRoute(false);
-        toast(`Fuel getting low — sat-nav is guiding you to ${best.name}`, '#9fe9ff', 4500);
-        hint('fuel', 'Low fuel: follow the blue fuel signs. Move into the exit lane when the sat-nav says, and your rig will pull up at a free pump by itself.');
-        sfx.warn();
-      }
-    }
-    // services: refuel at the pump
-    if (seg.svc && p.pump >= 0 && !p.pumpDone && p.v < 3 && p.s > seg.svc.pumpS - 20 && this.pstate === 'drive') {
-      this.pstate = 'fuel'; this.fuelSpend = 0;
-      toast('Refuelling…', '#9fe9ff', 2000);
-    }
-    if (this.pstate === 'fuel') {
-      const add = Math.min(1 - G.fuel, dt * 0.2);
-      G.fuel += add;
-      const cost = add * 100 * FUEL_PRICE * tankMult();
-      this.fuelSpend += cost;
-      G.money = Math.max(0, G.money - cost);
-      if (Math.random() < dt * 4) sfx.fuel();
-      if (G.fuel >= 0.999) {
-        G.fuel = 1; p.pumpDone = true; this.pstate = 'drive';
-        toast(`Tank full — paid ${money(this.fuelSpend)}. Off you go!`, '#7ff0c0', 3500);
-        sfx.coin();
-        (window as any).Tesana?.gameplay?.checkpoint({ levelId: G.job ? G.job.id : 'free-roam', name: 'fuel' });
-        this.fuelTarget = null;
-        save();
-        this.computeRoute(false);
-      }
-    }
-    // repair bay: pull up for a quote
-    if (seg.bay && !this.bayDone && this.pstate === 'drive' && p.v < 3 && p.s > seg.bay.stopS - 20) this.openQuote(seg.bay.facility);
-    // docking
-    const dS = this.dockS.get(seg);
-    if (dS !== undefined && this.pstate === 'drive' && p.s > dS - 1300) {
-      this.pstate = 'docking';
-      toast(`Docking at ${seg.arrStation!.name}…`, '#9fe9ff', 2500);
-    }
-    if (this.pstate === 'docking' && dS !== undefined && p.v < 4 && p.s > dS - 40 && p.state !== 'crashed') this.onDocked();
-    // armed exit: move over as soon as the exit lane opens
-    if (this.armed) {
-      const a = this.armed, n = seg.lanes;
-      const edge = a.side > 0 ? n - 1 : 0;
-      if (!seg.aux.includes(a) || p.s > a.s1 - 60) this.armed = null;
-      else if (p.pend === null && p.s >= a.s0 + 5) {
-        if (p.lane === edge) { this.traffic.ask(p, a.side > 0 ? n : -1, true); this.armed = null; }
-        else if (p.lane >= 0 && p.lane < n) this.traffic.ask(p, p.lane + a.side, true);
-      }
-    }
-    // lay-by & merging back
-    if (seg.kind === 'motorway' && (p.lane >= seg.lanes || p.lane < 0) && Math.abs(p.lat - p.targetLat()) < 2) {
-      const side = p.lane < 0 ? -1 : 1;
-      const z = seg.auxAt(p.s, side);
-      if (z && z.type === 'layby' && this.pstate === 'drive' && !this.leavingLayby) {
-        this.pstate = 'park';
-        this.laybySlot = z.slots!.find((sl) => !sl.occ && sl.s > p.s + 40) ?? null;
-        if (this.laybySlot) this.laybySlot.occ = p;
-        toast('Pulling into the lay-by', '#9fe9ff', 1800);
-        // a slip road can join the last stretch before a gate (Kestrel Link), so a rig already slowing to dock still merges
-      } else if ((this.pstate === 'drive' || this.pstate === 'docking') && !(z && z.type === 'exit') && p.pend === null) {
-        this.traffic.ask(p, side > 0 ? seg.lanes - 1 : 0, true);
-        if (Math.random() < 0.02) hint('auto-merge', 'Your rig merges back into traffic automatically when a gap opens.');
-      }
-    } else if (p.lane < seg.lanes && p.lane >= 0) this.leavingLayby = false;
-    if (this.pstate === 'park' && p.v < 3 && this.extraGap(p) < 30) {
-      this.pstate = 'parked'; G.braking = true; G.speedSet = 0;
-      const lb = this.net.laybys.find((l) => l.seg === seg && p.s >= l.aux.s0 - 20 && p.s <= l.aux.s1 + 20);
-      if (!lb || !this.boardPassengers(lb)) toast('Taking a break. Pick a speed when you are ready to pull out.', '#9fe9ff', 4000);
-    }
-    // police hold
-    if (this.pstate === 'pulled') {
-      if (p.v < 3) this.holdT -= dt;
-      if (this.holdT <= 0) {
-        this.pstate = 'drive'; p.state = 'drive';
-        if (G.speedSet === 0) G.speedSet = 3;
-        G.braking = false;
-        toast('Drive safely! Merging back into traffic.', '#7ff0c0', 3000);
-      }
-    }
-    this.policeCool -= dt;
-    // speed enforcement
-    this.limit = seg.limitAt(p.s);
-    const over = seg.kind === 'motorway' && p.v > SPEEDS[this.limit] * cabSpeed() + 24 && p.lane < seg.lanes && p.lane >= 0;
-    this.overT = over ? this.overT + dt : 0;
-    this.overWarnT -= dt;
-    if (over && this.overWarnT <= 0 && this.overT > 0.8) {
-      this.overWarnT = 25;
-      toast(`Speed limit here is ${this.limit} — police patrol these roads`, '#ffd27a', 3200);
-    }
-    if (this.policeCool <= 0 && this.pstate === 'drive' && over) {
-      const nearCam = this.net.cameras.some((c) => c.seg === seg && Math.abs(c.s - p.s) < 260);
-      const nearCop = this.traffic.vs.some((o) => o.type === 'police' && Math.hypot(o.x - p.x, o.y - p.y) < 650);
-      if ((nearCam && this.overT > 0.3) || (nearCop && this.overT > 1.2)) this.pullOver('speed');
-    }
-    // red lights
-    this.redAhead = false;
-    for (const st of seg.stops) {
-      const state = st.sig.state(st.group);
-      if (seg === prevSeg && prevS < st.s && p.s >= st.s && state === 'R' && this.pstate === 'drive' && this.policeCool <= 0) this.pullOver('red');
-      const d = st.s - p.s;
-      if (d > 0 && d < 850 && state !== 'G' && !G.braking) this.redAhead = true;
-      if (this.autoHold && state === 'G' && d > -5 && d < 1000) {
-        this.autoHold = false; G.braking = false; if (G.speedSet === 0) G.speedSet = 3;
-        toast('Green light — off you go', '#7ff0c0', 1600);
-      }
-      if (G.braking && !this.autoHold && d > 0 && d < 1000 && state !== 'G') this.autoHold = true;
-    }
-    if (this.redAhead) hint('red', 'Traffic lights ahead! Press B (or the brake button) and your rig stops at the line, then sets off again on green.');
-    // incident awareness
-    this.hazardMsg = '';
-    if (seg.kind === 'motorway' && p.state !== 'crashed') {
-      const hz = this.inc.hazardAhead(seg, p.s);
-      if (hz?.inc.kind === 'roadworks') {
-        const site = hz.inc;
-        if (p.lane >= 0 && p.lane < seg.lanes && this.inc.laneBlockedAhead(seg, p.lane, p.s, 2200)) this.hazardMsg = `🚧 Your lane closes ahead — press ${site.dir < 0 ? 'A to move left' : 'D to move right'}`;
-        else this.hazardMsg = `🚧 Roadworks — ${site.sign}`;
-        hint('roadworks', 'Roadworks ahead: barriers close some lanes. The sat-nav and the road markings show which stay open. Move over early; if your lane is still shut at the barrier your rig stops there until you change lane.');
-      } else if (hz) {
-        const what = hz.inc.kind === 'accident' ? 'Accident' : 'Breakdown';
-        if (p.lane >= 0 && p.lane < seg.lanes && this.inc.laneBlockedAhead(seg, p.lane, p.s, 2000)) this.hazardMsg = `⚠ ${what} ahead — press A or D to move over`;
-        else if (this.inc.inSlowZone(seg, p.s)) this.hazardMsg = '👮 Police are directing traffic — keep it slow';
-        else if (hz.d < 1800) this.hazardMsg = `⚠ ${what} ahead — a lane is coned off`;
-        if (hz.d < 2200) hint('incident', 'Police have coned off a lane ahead. Watch the sat-nav — it shows which lanes are open. Press A or D to change lane; your rig slows down past the scene.');
-      } else if (this.traffic.dropping(seg, p.lane, p.s) && p.pend === null) {
-        this.hazardMsg = '⚠ Lane ends ahead — press A to move left';
-        hint('lanedrop', 'The road narrows ahead and your lane ends. Press A to move left; if you leave it late your rig slides across by itself at the taper.');
-      }
-    }
-    if (!this.hazardMsg) this.hazardMsg = this.favours.prompt();
-    // nav info
-    this.routeRedraw -= dt;
-    if (this.routeRedraw <= 0) { this.routeRedraw = 1; this.drawRoute(); }
-    this.nav = this.computeNav();
-  }
-
-  private computeNav(): NavInfo {
-    const p = this.player, seg = p.seg;
-    const lanesAll: boolean[] | null = seg.kind === 'motorway' ? Array.from({ length: seg.lanes }, (_, i) => !this.traffic.dropping(seg, i, p.s) && !this.traffic.deadLane(seg, i, p.s) && !this.traffic.laneClosed(seg, i, p.s)) : null;
-    if (!p.goal) return { title: 'Free roam', sub: 'Dock at any station for new jobs', dist: 0, arrow: 0, lanes: lanesAll, aux: 0, remain: 0 };
-    if (this.pstate === 'fuel') return { title: 'Refuelling', sub: 'Filling the tank…', dist: 0, arrow: 'fuel', lanes: null, aux: 0, remain: 0 };
-    if (this.pstate === 'repair') return { title: 'Repair bay', sub: 'Read the quote', dist: 0, arrow: 'fuel', lanes: null, aux: 0, remain: 0 };
-    if (seg.bay && !this.bayDone) return { title: 'Repair bay', sub: 'Pull up for a quote', dist: Math.max(0, seg.bay.stopS - p.s), arrow: 'fuel', lanes: null, aux: 0, remain: 0 };
-    let d = 0, ss = p.s, next: Trans | null = null, total = 0;
-    for (const t of p.route) {
-      const leg = t.fromS - ss;
-      if (!next) d += leg;
-      total += leg;
-      if (!next && (t.type === 'exit' || t.kind === 'dock')) next = t;
-      ss = t.toS;
-    }
-    total += p.goal.s - ss;
-    this.remain = total;
-    const destName = this.fuelTarget ? this.fuelTarget.name : G.job ? this.net.byId[G.job.stage === 'pickup' ? G.job.from : G.job.to].name : '';
-    const hz = seg.kind === 'motorway' && p.state !== 'crashed' ? this.inc.hazardAhead(seg, p.s) : null;
-    if (hz && hz.d < 2200 && (!next || d > hz.d + 500)) {
-      const open = Array.from({ length: seg.lanes }, (_, i) => !hz.lanes.includes(i));
-      if (hz.inc.kind === 'roadworks') return { title: 'Roadworks ahead', sub: hz.inc.sign, dist: hz.d, arrow: 'warn', lanes: open, aux: 0, remain: total };
-      return { title: hz.inc.kind === 'accident' ? 'Accident ahead' : 'Breakdown ahead', sub: 'Police cordon — use an open lane', dist: hz.d, arrow: 'warn', lanes: open, aux: 0, remain: total };
-    }
-    if (!next) {
-      if (seg.kind === 'ramp' && seg.endT?.type === 'merge') return { title: `Merge onto ${seg.endT.to.name}`, sub: 'Your rig finds a gap by itself', dist: seg.len - p.s, arrow: 0, lanes: null, aux: 0, remain: total };
-      if (seg.svc || (seg.kind === 'ramp' && seg.endT?.to.svc)) {
-        const sub = seg.svc ? 'Queue if the pumps are busy' : seg.endT!.to.svc!.bay ? 'Fuel stop · press D for the repair bay' : 'Fuel stop';
-        return { title: 'Pull up at a free pump', sub, dist: total, arrow: 'fuel', lanes: null, aux: 0, remain: total };
-      }
-      return { title: this.fuelTarget ? destName : `Dock at ${destName}`, sub: 'Stay on this road', dist: total, arrow: 'dock', lanes: lanesAll, aux: 0, remain: total };
-    }
-    if (next.kind === 'dock') return { title: `Dock at ${next.label}`, sub: 'Change roads here — your rig carries on by itself', dist: d, arrow: 'dock', lanes: lanesAll, aux: 0, remain: total };
-    const side = next.side;
-    let title = '';
-    if (next.svc) title = `Fuel stop: ${next.svc.name}`;
-    else if (next.kind === 'uturn') title = `Turn back to ${next.label}`;
-    else title = `${next.label}`;
-    const sub = next.kind === 'uturn' ? 'Exit right, loop over the road' : `${this.routeDiverted ? 'Diversion · ' : ''}Exit ${side > 0 ? 'right' : 'left'}`;
-    let lanes = lanesAll, aux = 0;
-    if (next.from === seg && lanes) {
-      if (d < 3200) lanes = lanes.map((_, i) => (side > 0 ? i === seg.lanes - 1 : i === 0));
-      if (p.s > next.aux!.s0 - 250) aux = side;
-    }
-    if (seg.kind === 'ramp' && next.from !== seg) return { title: `Merge, then ${sub.toLowerCase()}`, sub: title, dist: d, arrow: 0, lanes: null, aux: 0, remain: total };
-    return { title, sub, dist: d, arrow: next.kind === 'uturn' ? 'U' : side > 0 ? 45 : -45, lanes, aux, remain: total };
   }
 
   private updateCamera(dt: number) {

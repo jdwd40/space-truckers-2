@@ -1,12 +1,9 @@
 /**
  * The Phaser stand-in for headless world tests. Load it from a test file with
  * `vi.mock('phaser', async () => (await import('./test-phaser')).phaserStub)`.
- * The job board shuffles its destinations; the stub puts `board.first` (a station ID) first instead.
+ * Only what the solo adapter touches at module load and in `WorldScene`'s constructor needs to exist; the rules
+ * themselves live in `src/sim` and import no Phaser.
  */
-export const board = { first: '' };
 export const phaserStub = {
-  default: {
-    Events: { EventEmitter: class { emit() {} } }, Scene: class {},
-    Utils: { Array: { Shuffle: <T extends { id: string }>(a: T[]) => [...a].sort((x, y) => Number(y.id === board.first) - Number(x.id === board.first)) } },
-  },
+  default: { Events: { EventEmitter: class { emit() {} } }, Scene: class {} },
 };

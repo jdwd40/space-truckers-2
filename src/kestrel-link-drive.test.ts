@@ -24,11 +24,11 @@ function drive(w: ReturnType<typeof world>, road: string | null, opts: { toKestr
   if (road) scene.depart({ ...from, dep: [from.dep.find((seg) => seg.road === road)!] } as Station, to.id);
   if (opts.waypoint) expect(scene.setWaypoint(opts.waypoint.x, opts.waypoint.y)).toBe(true);
   const gate = scene.player.seg;
-  const goals = opts.toKestrel ? vi.spyOn(scene as any, 'goals').mockImplementation(() => net.stationGoals(kestrel)) : null;
+  const goals = opts.toKestrel ? vi.spyOn(scene.driver as any, 'goals').mockImplementation(() => net.stationGoals(kestrel)) : null;
   if (goals) scene.computeRoute(false);
   if (opts.leaveBy) {
-    const depart = scene.depart.bind(scene);
-    vi.spyOn(scene, 'depart').mockImplementation((st, id, auto) => depart(st === kestrel ? ({ ...st, dep: [opts.leaveBy!] } as Station) : st, id, auto));
+    const depart = scene.driver.depart.bind(scene.driver);
+    vi.spyOn(scene.driver, 'depart').mockImplementation((st, id, auto) => depart(st === kestrel ? ({ ...st, dep: [opts.leaveBy!] } as Station) : st, id, auto));
   }
   const p = scene.player, roads: string[] = [];
   let pulled = false, boards = 0, passedThrough = false, dockedBy: Seg | null = null;

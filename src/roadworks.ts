@@ -1,7 +1,7 @@
 import type Phaser from 'phaser';
 import { Network, Seg, LW, TAPER, dist } from './network';
 import { MERGE_ZONE } from './traffic';
-import { pick, rand } from './geom';
+import { unseeded, type RandomSource } from './sim/rng';
 import type { GlowLayer } from './glow';
 
 /** Roadworks tuning: sites per session (at most one per road), closure length, keep-clear distances. */
@@ -52,7 +52,7 @@ export function openLanes(net: Network, seg: Seg, s0: number, s1: number, lanes:
 
 export class Roadworks {
   sites: Site[] = [];
-  constructor(public net: Network) {}
+  constructor(public net: Network, public rng: RandomSource = unseeded) {}
 
   /** close `lanes` of seg over [s0, s1] and sign the approach; null if the layout is not allowed */
   add(seg: Seg, s0: number, s1: number, lanes: number[]): Site | null {
@@ -75,15 +75,15 @@ export class Roadworks {
   place(count = WORKS_CFG.sites) {
     const roads = [...this.net.roads];
     while (roads.length && this.sites.length < count) {
-      const road = roads.splice(Math.floor(Math.random() * roads.length), 1)[0];
-      const length = rand(...WORKS_CFG.length), spots: { seg: Seg; s0: number; lanes: number[] }[] = [];
+      const road = roads.splice(Math.floor(this.rng.next() * roads.length), 1)[0];
+      const length = this.rng.rand(...WORKS_CFG.length), spots: { seg: Seg; s0: number; lanes: number[] }[] = [];
       for (const seg of [...road.f, ...road.r]) {
-        const n = seg.lanes === 2 || Math.random() < 0.55 ? 1 : 2, inner = Array.from({ length: n }, (_, i) => i);
+        const n = seg.lanes === 2 || this.rng.next() < 0.55 ? 1 : 2, inner = Array.from({ length: n }, (_, i) => i);
         for (const lanes of [inner, inner.map((l) => seg.lanes - 1 - l)]) {
           for (let s0 = MERGE_ZONE; s0 + length < seg.len; s0 += 100) if (openLanes(this.net, seg, s0, s0 + length, lanes)) spots.push({ seg, s0, lanes });
         }
       }
-      if (spots.length) { const at = pick(spots); this.add(at.seg, at.s0, at.s0 + length, at.lanes); }
+      if (spots.length) { const at = this.rng.pick(spots); this.add(at.seg, at.s0, at.s0 + length, at.lanes); }
     }
   }
 

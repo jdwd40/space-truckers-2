@@ -1,40 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-vi.mock('phaser', () => ({ default: { Events: { EventEmitter: class { emit() {} } }, Scene: class {} } }));
-import { WorldScene } from './world';
-import { Network, type Seg } from './network';
-import { Traffic } from './traffic';
+vi.mock('phaser', async () => (await import('./test-phaser')).phaserStub);
+import type { WorldScene } from './world';
+import type { Network, Seg } from './network';
 import { G, save } from './state';
+import { headlessWorld, placeRig, stepUntil, onRoad as onRoadAt } from './test-world';
 
 /** a headless world with a rig on Harbor Run eastbound, 1 km from its start, hauling Harbor Prime to Glacier Outpost */
 function worldOnHarborRun(job: object | null = { from: 'harbor', to: 'glacier', stage: 'deliver', cls: 0 }, start?: (net: Network) => { seg: Seg; s: number }) {
-  vi.stubGlobal('window', {});
-  const scene = new WorldScene(), net = new Network();
+  const w = headlessWorld('harbor'), net = w.net;
   const rd = net.roads.find((r) => r.name === 'Harbor Run')!, at = start?.(net) ?? { seg: rd.f[0], s: 1000 }, seg = at.seg;
-  scene.net = net;
-  scene.traffic = new Traffic(net, scene);
-  scene.traffic.localT = 1e6; scene.traffic.spawnT.fill(1e6);
-  scene.player = scene.traffic.add('player', seg, at.s, seg.lanes - 1, 215);
-  scene.traffic.player = scene.player;
-  scene.pstate = 'drive';
-  scene.inc = { hazardAhead: () => null, playerIncident: () => null, laneBlockedAhead: () => false, inSlowZone: () => false } as any;
-  scene.favours = { prompt: () => '', onExit() {} } as any;
-  G.mode = 'drive'; G.speedSet = 3; G.braking = false; G.fuel = 1;
   G.job = job ? { ...job, elapsed: 0 } as any : null;
-  vi.spyOn(scene as any, 'drawRoute').mockImplementation(() => {});
-  scene.computeRoute(false);
-  const p = scene.player;
-  const step = (seconds: number, until?: () => boolean) => {
-    for (let t = 0; t < seconds; t += 0.02) {
-      const prevS = p.s, prevSeg = p.seg;
-      scene.traffic.update(0.02);
-      (scene as any).playerLogic(0.02, prevS, prevSeg);
-      if (until?.()) return true;
-    }
-    return false;
-  };
+  placeRig(w.scene, seg, at.s, 215, start ? seg.lanes - 1 : 1);
+  const step = (seconds: number, until?: () => boolean) => stepUntil(w.scene, seconds, until);
   /** a map point just beside a road's centre line */
-  const onRoad = (name: string, f: number) => { const c = net.roads.find((r) => r.name === name)!.c, q = c.at(c.len * f); return { x: q.x + 20, y: q.y + 10 }; };
-  return { scene, net, seg, p, step, onRoad };
+  const onRoad = (name: string, f: number) => onRoadAt(net, name, f);
+  return { scene: w.scene, net, seg, p: w.player, step, onRoad };
 }
 const roadsOn = (scene: WorldScene) => [scene.player.seg.road, ...scene.player.route.map((t) => t.to.road)];
 /** the distance from a world point to the player's planned route line */

@@ -10,22 +10,28 @@ import { G } from './state';
 import { Network, type Seg } from './network';
 import { Incidents, type Incident } from './incidents';
 
+/** give a bare scene the simulation pieces a test provides itself (they are read through the simulation otherwise) */
+function bind(scene: WorldScene, props: Record<string, unknown>) {
+  for (const [k, v] of Object.entries(props)) Object.defineProperty(scene, k, { value: v, writable: true, configurable: true });
+}
+
 function cameraScene(width = 1280, height = 720, heading = 0) {
   const scene = new WorldScene();
+  bind(scene, { clk: 0 });
   const seg = { lanes: 3, laneLat: () => 0, path: { at: (s: number, lat = 0) => ({ x: Math.cos(heading) * s - Math.sin(heading) * lat, y: Math.sin(heading) * s + Math.cos(heading) * lat, h: heading }) } } as unknown as Seg;
-  scene.player = new Veh('player', seg, 2000, 0, 0);
+  bind(scene, { player: new Veh('player', seg, 2000, 0, 0) });
   scene.player.setTrailers([50, 50]);
   const cam = { width, height, zoom: 1.1, rotation: 0, midPoint: { x: 0, y: 0 }, scrollX: 0, scrollY: 0,
     setZoom(z: number) { this.zoom = z; }, setRotation(r: number) { this.rotation = r; },
     centerOn(x: number, y: number) { this.midPoint = { x, y }; } };
   (scene as any).cameras = { main: cam };
   scene.camH = heading; scene.zoomCur = 1.1;
-  scene.net = { stations: [], roads: [] } as any;
+  bind(scene, { net: { stations: [], roads: [] } });
   scene.stars = { setScale() {}, tilePositionX: 0, tilePositionY: 0 } as any;
   scene.wash = { setScale() {} } as any;
   scene.baker = { sweep() {} } as any;
   const incident = { phase: 'stopping', seg, front: 0, rear: 0, cas: [scene.player], withPlayer: true } as Incident;
-  scene.inc = { playerIncident: () => incident } as any;
+  bind(scene, { inc: { playerIncident: () => incident } });
   const step = (seconds = 0.05) => (scene as any).updateCamera(seconds);
   const settle = () => { for (let i = 0; i < 240; i++) step(); };
   return { scene, cam, incident, step, settle };
@@ -46,7 +52,8 @@ function collisionScene(crossBoundary: boolean, width: number, height: number) {
   const van = tr.add('van', seg, p.s + 15, 0, 0);
   van.age = 8; van.vDes = 0; van.aMax = 0; // stationary, but an ordinary drive-state collision casualty
   const inc = new Incidents(net, tr, { playerCrashed() {}, playerReleased() {}, bump() {} });
-  scene.net = net; scene.traffic = tr; scene.inc = inc; scene.player = tr.player = p;
+  tr.player = p;
+  bind(scene, { net, traffic: tr, inc, player: p });
   scene.camH = p.h;
   for (let i = 0; i < 50; i++) { tr.update(0.02); inc.update(0.02, false); }
   expect(p.state).toBe('crashed');

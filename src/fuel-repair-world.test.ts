@@ -1,40 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-vi.mock('phaser', () => ({ default: { Events: { EventEmitter: class { emit() {} } }, Scene: class {} } }));
-import { WorldScene } from './world';
-import { Network, type Services } from './network';
-import { Traffic } from './traffic';
+vi.mock('phaser', async () => (await import('./test-phaser')).phaserStub);
+import type { Services } from './network';
 import { G, bus } from './state';
+import { headlessWorld, placeRig, stepUntil } from './test-world';
 
 /** a headless world with a loaded rig on Harbor Run eastbound, 900 m before the named facility's exit */
 function worldBefore(name: string, job = { from: 'harbor', to: 'glacier', stage: 'deliver', cls: 0 }) {
-  vi.stubGlobal('window', {});
-  const scene = new WorldScene(), net = new Network();
+  const w = headlessWorld('harbor'), net = w.net;
   const sv = net.services.find((s) => s.name === name)!;
-  scene.net = net;
-  scene.traffic = new Traffic(net, scene);
-  scene.traffic.localT = 1e6; scene.traffic.spawnT.fill(1e6);
-  const host = sv.host, at = net.place(host, sv.exit.fromS - 900);
-  scene.player = scene.traffic.add('player', at.seg, at.s, at.seg.lanes - 1, 215);
-  scene.player.setTrailers([50]);
-  scene.traffic.player = scene.player;
-  scene.pstate = 'drive';
-  scene.inc = { hazardAhead: () => null, playerIncident: () => null, laneBlockedAhead: () => false, inSlowZone: () => false } as any;
-  scene.favours = { prompt: () => '', onExit() {} } as any;
-  G.mode = 'drive'; G.speedSet = 3; G.braking = false; G.fuel = 1;
   G.job = { ...job, elapsed: 0 } as any;
-  vi.spyOn(scene as any, 'drawRoute').mockImplementation(() => {});
-  scene.computeRoute(false);
-  const p = scene.player;
-  const step = (seconds: number, until?: () => boolean) => {
-    for (let t = 0; t < seconds; t += 0.02) {
-      const prevS = p.s, prevSeg = p.seg;
-      scene.traffic.update(0.02);
-      (scene as any).playerLogic(0.02, prevS, prevSeg);
-      if (until?.()) return true;
-    }
-    return false;
-  };
-  return { scene, net, sv, p, step };
+  const at = net.place(sv.host, sv.exit.fromS - 900);
+  w.player.setTrailers([50]);
+  placeRig(w.scene, at.seg, at.s, 215);
+  const step = (seconds: number, until?: () => boolean) => stepUntil(w.scene, seconds, until);
+  return { scene: w.scene, net, sv, p: w.player, step };
 }
 
 /** move into the facility's exit lane and drive onto its entry road */

@@ -1,24 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-vi.mock('phaser', () => ({ default: { Events: { EventEmitter: class { emit() {} } }, Scene: class {} } }));
-import { WorldScene } from './world';
-import { Network } from './network';
-import { Traffic, type PlayerCtl } from './traffic';
+vi.mock('phaser', async () => (await import('./test-phaser')).phaserStub);
+import type { PlayerCtl } from './traffic';
 import { G } from './state';
+import { headlessWorld, placeRig } from './test-world';
 
 function worldOnM1() {
-  const scene = new WorldScene(), net = new Network();
+  const { scene, net } = headlessWorld('terra');
   const seg = net.roads.find((r) => r.name === 'M1')!.f[1];
   const exit = seg.outs.find((t) => t.label === 'Meridian Bypass')!;
-  scene.net = net;
-  scene.traffic = new Traffic(net, scene);
-  scene.player = scene.traffic.add('player', seg, exit.fromS - 1200, seg.lanes - 1, 150);
-  scene.traffic.player = scene.player;
-  scene.pstate = 'drive';
   G.job = { from: 'terra', to: 'jove', stage: 'deliver', cls: 0 } as any;
-  vi.spyOn(scene as any, 'drawRoute').mockImplementation(() => {});
+  placeRig(scene, seg, exit.fromS - 1200, 150);
   return { scene, net, seg, exit };
 }
-afterEach(() => { G.job = null; vi.restoreAllMocks(); });
+afterEach(() => { G.job = null; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('live navigation integration', () => {
   it('routes the actual player around a closure and communicates the bypass in guidance', () => {
@@ -27,9 +21,9 @@ describe('live navigation integration', () => {
     seg.blocks = Array.from({ length: seg.lanes }, (_, lane) => ({ lane, s0: mid - 600, s1: mid + 600, inc: null }));
     scene.computeRoute(false);
     expect(scene.player.route).toContain(exit);
-    expect((scene as any).routeDiverted).toBe(true);
-    scene.inc = { hazardAhead: () => null } as any;
-    expect((scene as any).computeNav().sub).toContain('Diversion');
+    expect(scene.driver.routeDiverted).toBe(true);
+    vi.spyOn(scene.inc, 'hazardAhead').mockReturnValue(null);
+    expect((scene.driver as any).computeNav().sub).toContain('Diversion');
   });
 
   it('rechecks on a bounded interval and restores normal routing after the jam clears', () => {
@@ -37,18 +31,18 @@ describe('live navigation integration', () => {
     const route = vi.spyOn(net, 'route');
     const mid = seg.path.nearest(0, 0).s;
     seg.blocks = Array.from({ length: seg.lanes }, (_, lane) => ({ lane, s0: mid - 600, s1: mid + 600, inc: null }));
-    (scene as any).refreshNavigation(0.02);
+    (scene.driver as any).refreshNavigation(0.02);
     expect(scene.player.route).toContain(exit);
     const first = route.mock.calls.length;
-    for (let i = 0; i < 100; i++) (scene as any).refreshNavigation(0.02);
+    for (let i = 0; i < 100; i++) (scene.driver as any).refreshNavigation(0.02);
     expect(route.mock.calls.length).toBe(first);
     // Move back from the imminent exit so the driver is not committed to a signposted slip lane.
     scene.player.s = exit.fromS - 3000;
     seg.blocks = [];
-    (scene as any).refreshNavigation(5);
+    (scene.driver as any).refreshNavigation(5);
     expect(route.mock.calls.length).toBeGreaterThan(first);
     expect(scene.player.route).not.toContain(exit);
-    expect((scene as any).routeDiverted).toBe(false);
+    expect(scene.driver.routeDiverted).toBe(false);
   });
 
   it('keeps an imminent indicated diversion stable instead of switching at the slip lane', () => {
@@ -57,7 +51,7 @@ describe('live navigation integration', () => {
     seg.blocks = Array.from({ length: seg.lanes }, (_, lane) => ({ lane, s0: mid - 600, s1: mid + 600, inc: null }));
     scene.computeRoute(false);
     seg.blocks = [];
-    (scene as any).refreshNavigation(5);
+    (scene.driver as any).refreshNavigation(5);
     expect(scene.player.route).toContain(exit);
   });
 

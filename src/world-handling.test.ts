@@ -1,39 +1,30 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('phaser', () => ({
-  default: { Events: { EventEmitter: class { emit() {} } }, Scene: class {} },
-}));
+vi.mock('phaser', async () => (await import('./test-phaser')).phaserStub);
 
-import { WorldScene } from './world';
 import { G, UP, CLASSES, type Job } from './state';
-import { Traffic, Veh } from './traffic';
-import { Seg, type Network } from './network';
-import { Path } from './geom';
+import { headlessWorld, placeRig } from './test-world';
 
+/** where on M1 the handling runs start: a clear stretch with no slip lane beside it for the next 800 m */
+const START = 6400;
+/** the rig on a long straight stretch of M1, driving, with no traffic about; the controls set before are kept */
 function handlingScene() {
-  const scene = new WorldScene();
-  const seg = { laneLat: () => 0, path: { at: (s: number) => ({ x: s, y: 0, h: 0 }) }, stops: [], kind: 'motorway' } as unknown as Seg;
-  scene.player = new Veh('player', seg, 1000, 0, 215);
-  scene.player.gfx = {};
-  scene.baseAMax = scene.player.aMax;
-  vi.spyOn(scene as any, 'buildUnits').mockImplementation(() => {});
+  const { braking, speedSet } = G;
+  const { scene, net } = headlessWorld('terra');
+  const seg = net.roads.find((r) => r.name === 'M1')!.f[1];
+  placeRig(scene, seg, START, 215, 0);
+  G.braking = braking; G.speedSet = speedSet;
   return scene;
 }
 
 const job = (stage: Job['stage'], cls = 3) => ({ cls, stage }) as Job;
-afterEach(() => { G.job = null; G.braking = false; G.speedSet = 0; UP.cab = 0; vi.restoreAllMocks(); });
+afterEach(() => { G.job = null; G.braking = false; G.speedSet = 0; UP.cab = 0; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function simulatedRig(cls: number, speed: number) {
-  const scene = handlingScene();
-  const seg = new Seg('handling road', new Path([{ x: 0, y: 0 }, { x: 100000, y: 0 }]), 3, 'motorway');
-  const net = { segs: [seg], spawnSegs: [], stations: [], laybys: [], signals: [], services: [] } as unknown as Network;
-  const traffic = new Traffic(net, scene);
-  traffic.localT = 1e6; // no population/spawn randomness in the handling experiment
-  scene.player = traffic.add('player', seg, 1000, 0, speed);
-  scene.traffic = traffic; traffic.player = scene.player;
-  scene.player.gfx = {};
+  const scene = handlingScene(), p = scene.player;
+  p.s = START; p.v = speed; p.resetTrail();
   G.job = cls < 0 ? null : job('deliver', cls);
-  scene.refreshPlayerVis();
+  scene.driver.refreshRig();
   return scene;
 }
 
@@ -43,7 +34,7 @@ describe('real traffic handling integration', () => {
     const results = [-1, 0, 3].map((cls) => {
       const scene = simulatedRig(cls, 0);
       for (let i = 0; i < 100; i++) scene.traffic.update(0.02);
-      return { speed: scene.player.v, distance: scene.player.s - 1000 };
+      return { speed: scene.player.v, distance: scene.player.s - START };
     });
     for (let i = 1; i < results.length; i++) {
       expect(results[i].speed).toBeLessThan(results[i - 1].speed);
@@ -58,7 +49,7 @@ describe('real traffic handling integration', () => {
       let steps = 0;
       while (scene.player.v > 0 && steps < 2000) { scene.traffic.update(0.02); steps++; }
       expect(scene.player.v).toBe(0);
-      return { seconds: steps * 0.02, distance: scene.player.s - 1000 };
+      return { seconds: steps * 0.02, distance: scene.player.s - START };
     });
     for (let i = 1; i < results.length; i++) {
       expect(results[i].seconds).toBeGreaterThan(results[i - 1].seconds);
@@ -92,7 +83,7 @@ describe('world load lifecycle', () => {
     const brakes: number[][] = [];
     for (const cls of [-1, 0, 3]) {
       G.job = cls < 0 ? null : job('deliver', cls);
-      scene.refreshPlayerVis();
+      scene.driver.refreshRig();
       p.seg.stops = [];
       const manual = scene.brakeMin(p)!;
       p.seg.stops = [{ s: p.s + 300, group: 0, sig: { state: () => 'R' } } as any];
@@ -116,18 +107,18 @@ describe('world load lifecycle', () => {
   it('immediately reapplies non-compounding handling on pickup, loading, upgrades and unloading', () => {
     const scene = handlingScene(), p = scene.player;
     G.job = job('pickup');
-    scene.refreshPlayerVis();
+    scene.driver.refreshRig();
     const empty = { aMax: p.aMax, bComf: p.bComf, maxBrake: p.maxBrake };
     expect(empty).toEqual({ aMax: 90, bComf: 150, maxBrake: 380 });
     expect(p.trailers).toEqual([]);
     G.job.stage = 'deliver';
-    scene.refreshPlayerVis();
+    scene.driver.refreshRig();
     expect(p.trailers).toEqual(CLASSES[3].trailers);
     expect(p.aMax).toBeLessThan(empty.aMax);
     expect(p.bComf).toBeLessThan(empty.bComf);
     expect(p.maxBrake).toBeLessThan(empty.maxBrake);
     const loadedAcceleration = p.aMax;
-    scene.refreshPlayerVis();
+    scene.driver.refreshRig();
     expect(p.aMax).toBe(loadedAcceleration);
     UP.cab = 3;
     scene.applyUpgrades();
@@ -135,7 +126,7 @@ describe('world load lifecycle', () => {
     scene.applyUpgrades();
     expect(p.aMax).toBeCloseTo(loadedAcceleration * 1.8);
     G.job = null;
-    scene.refreshPlayerVis();
+    scene.driver.refreshRig();
     expect(p.trailers).toEqual([]);
     expect(p.aMax).toBe(90 * 1.8);
     expect(p.bComf).toBe(150);
@@ -144,29 +135,30 @@ describe('world load lifecycle', () => {
 });
 
 describe('changing lane at a closure', () => {
+  /** the two outermost lanes of the carriageway coned off just ahead of the rig */
   function closedScene() {
     const scene = simulatedRig(-1, 0);
-    const p = scene.player, seg = p.seg;
-    for (const lane of [1, 2]) seg.blocks.push({ lane, s0: 1012, s1: 2000, inc: null, warn: 2200 });
+    const p = scene.player, seg = p.seg, n = seg.lanes;
+    for (const lane of [n - 2, n - 1]) seg.blocks.push({ lane, s0: START + 12, s1: START + 1000, inc: null, warn: 2200 });
     G.mode = 'drive';
-    return { scene, p, seg };
+    return { scene, p, seg, n };
   }
   it('takes the player out of the far lane of a two-lane closure, one lane at a time', () => {
-    const { scene, p, seg } = closedScene();
-    p.lane = 2; p.lat = seg.laneLat(2);
+    const { scene, p, seg, n } = closedScene();
+    p.lane = n - 1; p.lat = seg.laneLat(n - 1);
     scene.laneChange(-1);
-    expect(p.pend).toBe(1);
+    expect(p.pend).toBe(n - 2);
   });
   it('shows closed lanes on the sat-nav without a job as well', () => {
-    const { scene } = closedScene();
-    expect((scene as any).computeNav().lanes).toEqual([true, false, false]);
+    const { scene, n } = closedScene();
+    expect((scene.driver as any).computeNav().lanes).toEqual(Array.from({ length: n }, (_, i) => i < n - 2));
   });
   it('still refuses a move further into the closure', () => {
-    const { scene, p, seg } = closedScene();
-    p.lane = 1; p.lat = seg.laneLat(1);
+    const { scene, p, seg, n } = closedScene();
+    p.lane = n - 2; p.lat = seg.laneLat(n - 2);
     scene.laneChange(1);
     expect(p.pend).toBeNull();
-    p.lane = 0; p.lat = seg.laneLat(0);
+    p.lane = n - 3; p.lat = seg.laneLat(n - 3);
     scene.laneChange(1);
     expect(p.pend).toBeNull();
   });

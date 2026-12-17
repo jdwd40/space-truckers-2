@@ -19,3 +19,6 @@ desktop-export/
 
 # Claude Code agent worktrees
 .claude/worktrees/
+
+# headless simulation bundle
+dist-sim/
