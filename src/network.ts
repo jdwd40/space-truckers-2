@@ -7,6 +7,33 @@ export const MEDIAN = 80;
 /** Length of the painted taper where a lane is dropped or gained at a section join. */
 export const TAPER = 600;
 
+/** Running lanes in each direction of a super-spaceway (#51). */
+export const SPACEWAY_LANES = 10;
+/** The central separation between a super-spaceway's two carriageways. */
+export const SPACEWAY_MEDIAN = 120;
+
+/**
+ * The strips across one carriageway, from the median outwards: on a super-spaceway the emergency lane, the running
+ * lanes 0..lanes-1 (0 is the left, median-side lane) and the hard shoulder. Lane numbers only ever count running
+ * lanes. The reserved strips sit at the lane positions either side of them, -1 for the emergency lane and `lanes` for
+ * the shoulder, one lane width each, so a vehicle's lateral position there is laneLat(-1) or laneLat(lanes).
+ */
+export type StripKind = 'running' | 'emergency' | 'shoulder';
+export interface Strip { kind: StripKind; lane: number; lat: number; w: number }
+/** What a vehicle is doing on the carriageway, which decides the strips it may occupy. */
+export type StripUse = 'through' | 'emergency' | 'stop' | 'breakdown';
+/**
+ * Access and transitions for each use. `may` lists the strips the use may occupy; `target` is the strip it heads for
+ * (through traffic, any running lane). Every use returns to a running lane when it is done. Ordinary traffic never
+ * enters either reserved strip; a closure only ever closes running lanes, so it never opens a reserved strip to it.
+ */
+export const STRIP_ACCESS: Record<StripUse, { may: readonly StripKind[]; target: StripKind }> = {
+  through: { may: ['running'], target: 'running' },
+  emergency: { may: ['running', 'emergency', 'shoulder'], target: 'emergency' },
+  stop: { may: ['running', 'shoulder'], target: 'shoulder' },
+  breakdown: { may: ['running', 'shoulder'], target: 'shoulder' },
+};
+
 export type SegKind = 'motorway' | 'ramp' | 'services' | 'avenue';
 /** Lanes for a carriageway: a single count, or [[fractionOfRoadEnd, lanes], ...] sections (lanes change on the outer side). */
 export type LaneProfile = number | [number, number][];
@@ -142,7 +169,10 @@ export class Seg {
   stops: Stop[] = [];
   outs: Trans[] = [];
   endT: Trans | null = null;
+  /** a hard shoulder on the outer side, one lane wide */
   shoulder = false;
+  /** width of the single emergency lane on the median side (super-spaceways only); 0 where there is none */
+  emergencyW = 0;
   veh: any[] = [];
   arrStation: Station | null = null;
   depStation: Station | null = null;
@@ -171,6 +201,62 @@ export class Seg {
   constructor(public name: string, public path: Path, public lanes: number, public kind: SegKind, public level = 0, public limit = 5) {}
   get len(): number { return this.path.len; }
   laneLat(i: number): number { return (i - (this.lanes - 1) / 2) * this.laneW; }
+  get shoulderW(): number { return this.shoulder ? LW : 0; }
+  /** from the path to the median-side edge of the surface, the emergency lane included */
+  get innerHalf(): number { return (this.lanes * this.laneW) / 2 + this.emergencyW; }
+  /** from the path to the outer edge of the surface, the shoulder included */
+  get outerHalf(): number { return (this.lanes * this.laneW) / 2 + this.shoulderW; }
+  /** the strip at a lane position, or null where there is none (a slip road or lay-by there is an aux zone, not a strip) */
+  stripAt(lane: number): StripKind | null {
+    if (Number.isInteger(lane) && lane >= 0 && lane < this.lanes) return 'running';
+    if (lane === -1 && this.emergencyW > 0) return 'emergency';
+    if (lane === this.lanes && this.shoulder) return 'shoulder';
+    return null;
+  }
+  /** every strip across this section, median side first */
+  strips(): Strip[] {
+    const out: Strip[] = [];
+    if (this.emergencyW > 0) out.push({ kind: 'emergency', lane: -1, lat: -this.innerHalf + this.emergencyW / 2, w: this.emergencyW });
+    for (let i = 0; i < this.lanes; i++) out.push({ kind: 'running', lane: i, lat: this.laneLat(i), w: this.laneW });
+    if (this.shoulder) out.push({ kind: 'shoulder', lane: this.lanes, lat: this.outerHalf - this.shoulderW / 2, w: this.shoulderW });
+    return out;
+  }
+  /** whether a vehicle doing `use` may occupy the strip at this lane position */
+  admits(lane: number, use: StripUse): boolean {
+    const kind = this.stripAt(lane);
+    return kind !== null && STRIP_ACCESS[use].may.includes(kind);
+  }
+  /** the lane position of this section's strip of a kind, or null if it has none (any running lane counts as 0) */
+  stripLane(kind: StripKind): number | null {
+    if (kind === 'running') return 0;
+    return kind === 'emergency' ? (this.emergencyW > 0 ? -1 : null) : this.shoulder ? this.lanes : null;
+  }
+  /**
+   * The lane positions a vehicle doing `use` moves through, one strip at a time, to reach the strip it heads for; empty
+   * if it is there already, null if this section has no such strip or the way crosses one the use may not enter.
+   * Through traffic heads back to the nearest running lane.
+   */
+  stripPath(from: number, use: StripUse): number[] | null {
+    if (this.stripAt(from) === null) return null;
+    const target = STRIP_ACCESS[use].target;
+    let to: number;
+    if (target === 'running') to = Math.max(0, Math.min(this.lanes - 1, from));
+    else { const l = this.stripLane(target); if (l === null) return null; to = l; }
+    const out: number[] = [];
+    for (let l = from; l !== to; ) { l += Math.sign(to - l); if (!this.admits(l, use)) return null; out.push(l); }
+    return out;
+  }
+  /**
+   * The lane a vehicle at lane `lane` and lateral position `lat` of section `from` continues in on this section, after
+   * a join: the same reserved strip if this section has one, otherwise the nearest running lane.
+   */
+  laneAcross(from: Seg, lane: number, lat: number): number {
+    const kind = from.stripAt(lane);
+    if (kind === 'emergency' || kind === 'shoulder') { const l = this.stripLane(kind); if (l !== null) return l; }
+    let best = 0, bd = Infinity;
+    for (let i = 0; i < this.lanes; i++) { const d = Math.abs(this.laneLat(i) - lat); if (d < bd) { bd = d; best = i; } }
+    return best;
+  }
   auxAt(s: number, side: number): Aux | null {
     for (const a of this.aux) if (a.side === side && s >= a.s0 - 1 && s <= a.s1 + 1) return a;
     return null;
@@ -218,7 +304,8 @@ export class Network {
   spawnSegs: { seg: Seg; rate: number; mitesOnly: boolean }[] = [];
   byId: Record<string, Station> = {};
 
-  constructor() { this.build(); }
+  /** `build` false gives an empty network, for fixtures such as `Network.spacewayFixture()` */
+  constructor(build = true) { if (build) this.build(); }
 
   private seg(name: string, path: Path, lanes: number, kind: SegKind, level = 0, limit = 5): Seg {
     const s = new Seg(name, path, lanes, kind, level, limit);
@@ -226,6 +313,10 @@ export class Network {
     return s;
   }
   private addT(t: Omit<Trans, 'id'>): Trans {
+    // the emergency lane runs along the median edge: nothing may leave or join a carriageway across it
+    if (t.side < 0 && ((t.type === 'exit' && t.from.emergencyW) || (t.type === 'merge' && t.to.emergencyW))) {
+      throw new Error(`${t.from.name}: no median-side ${t.type} across an emergency lane`);
+    }
     const tr = { ...t, id: this.trans.length } as Trans;
     this.trans.push(tr);
     t.from.outs.push(tr);
@@ -236,7 +327,7 @@ export class Network {
    * count, joined end-to-end; the median edge stays fixed so lane i continues as lane i and lanes are
    * added or dropped on the outer (slow) side.
    */
-  private road(name: string, ctrl: Pt[], pF: LaneProfile, pR: LaneProfile, kind: SegKind = 'motorway', median = MEDIAN): Road {
+  private road(name: string, ctrl: Pt[], pF: LaneProfile, pR: LaneProfile, kind: SegKind = 'motorway', median = MEDIAN, emergencyW = 0): Road {
     const c = new Path(catmull(ctrl, 24));
     const norm = (p: LaneProfile): [number, number][] => (typeof p === 'number' ? [[1, p]] : p);
     const chain = (dir: 1 | -1, prof: [number, number][]): Seg[] => {
@@ -244,11 +335,12 @@ export class Network {
       let f0 = 0;
       for (const [f1, n] of prof) {
         const a = dir > 0 ? f0 * c.len : (1 - f1) * c.len, b = dir > 0 ? f1 * c.len : (1 - f0) * c.len;
-        const pts = c.pts(a, b, dir * (median / 2 + (n * LW) / 2), 12);
+        const pts = c.pts(a, b, dir * (median / 2 + emergencyW + (n * LW) / 2), 12);
         if (dir < 0) pts.reverse();
         const s = this.seg(name + (dir > 0 ? ' F' : ' R'), new Path(pts), n, kind);
         s.road = name;
         if (kind === 'motorway') s.shoulder = true;
+        s.emergencyW = emergencyW;
         segs.push(s);
         f0 = f1;
       }
@@ -276,7 +368,7 @@ export class Network {
     if (this.boundsCache) return this.boundsCache;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const seg of this.segs) {
-      const half = (seg.lanes * seg.laneW) / 2 + (seg.shoulder ? LW : 0);
+      const half = Math.max(seg.innerHalf, seg.outerHalf);
       x0 = Math.min(x0, seg.path.minX - half); x1 = Math.max(x1, seg.path.maxX + half);
       y0 = Math.min(y0, seg.path.minY - half); y1 = Math.max(y1, seg.path.maxY + half);
     }
@@ -853,6 +945,29 @@ export class Network {
     this.validate();
   }
 
+  /**
+   * A super-spaceway on its own, for tests and later network work (#51): ten running lanes each way, a single emergency
+   * lane along each side of the central separation and a hard shoulder on each outer edge. It runs through an S-bend
+   * between two stations, each carriageway in three sections whose joins fall in the bends, with a lay-by on the
+   * eastbound carriageway.
+   */
+  static spacewayFixture(): Network {
+    const net = new Network(false);
+    const west = net.station('west', 'Fixture West', 'Test station', -9000, 0, 0x7fc2ff);
+    const east = net.station('east', 'Fixture East', 'Test station', 9000, 0, 0xffd166);
+    const ctrl = [[-8000, 0], [-5500, 0], [-3000, 1400], [0, 2400], [3000, 1400], [5500, 0], [8000, 0]].map(([x, y]) => ({ x, y }));
+    const n = SPACEWAY_LANES;
+    const rd = net.road('Fixture Spaceway', ctrl, [[0.15, n], [0.49, n], [1, n]], [[0.15, n], [0.52, n], [1, n]], 'motorway', SPACEWAY_MEDIAN, LW);
+    net.gates(rd, west, east, 1);
+    net.laybyAt(rd.f[1], 900);
+    for (const st of net.stations) for (const a of st.arr) for (const d of st.dep) {
+      net.addT({ type: 'end', from: a, fromS: a.len - 150, to: d, toS: 150, side: 1, latShift: 0, label: st.name, kind: 'dock', dir: 'U', pen: PASS_THROUGH_TIME });
+    }
+    net.computeLimits();
+    net.validate();
+    return net;
+  }
+
   private computeLimits() {
     for (const seg of this.segs) {
       const n = Math.ceil(seg.len / 100) + 1;
@@ -998,7 +1113,7 @@ export class Network {
     let best: { d: number; level: number; seg: Seg; s: number } | null = null;
     for (const seg of this.segs) {
       if (seg.kind !== 'motorway' && seg.kind !== 'avenue') continue;
-      const half = (seg.lanes * seg.laneW) / 2 + (seg.shoulder ? LW : 0), r = half + radius;
+      const half = Math.max(seg.innerHalf, seg.outerHalf), r = half + radius;
       if (x < seg.path.minX - r || x > seg.path.maxX + r || y < seg.path.minY - r || y > seg.path.maxY + r) continue;
       const n = seg.path.nearest(x, y), d = Math.max(0, n.d - half);
       if (d > radius) continue;

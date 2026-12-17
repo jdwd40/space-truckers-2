@@ -9,6 +9,8 @@ export interface Cullable { obj: { setVisible(v: boolean): unknown }; x0: number
 export const BAKE = { station: 1, road: 1.5, decor: 1.5, sign: 2 };
 
 const ASPH = 0x3a4153, RIM = 0xa9b3c8, SHOULDER = 0x30364a, NEON = 0x5ad8ff;
+/** the emergency lane's surface and markings, and the central barrier beside it on a super-spaceway */
+const EMERG_SURF = 0x3e2a3a, EMERG_MARK = 0xff5a4e, BARRIER = 0xc9d2e3;
 export const DEPTH = { road: (l: number) => 5 + l * 3, veh: (l: number) => 6 + l * 3, sign: 7.6, station: 17, fxTop: 19 };
 
 // ---------------------------------------------------------------- textures
@@ -543,10 +545,29 @@ function auxRanges(seg: Seg, s0: number, s1: number, side: number, types?: strin
   return out;
 }
 
-function drawSegPiece(g: G, seg: Seg, s0: number, s1: number) {
-  const n = seg.lanes, W = seg.laneW, half = (n * W) / 2;
-  const sh = seg.shoulder ? LW : 0;
-  const bandC = sh / 2, bandW = n * W + sh;
+/**
+ * Where a section's surface and markings run, as lateral offsets from its path (positive to the right of travel). Built
+ * from the section's strips, so every line sits on a boundary that lane positions also use: the edge lines either side
+ * of the running lanes, the dividers between them, the emergency lane on the median side and the shoulder outside.
+ */
+export function surfaceOf(seg: Seg) {
+  const half = (seg.lanes * seg.laneW) / 2, em = seg.emergencyW, sh = seg.shoulderW;
+  return {
+    half, em, sh,
+    /** the paved band: from the median-side edge (emergency lane included) to the outer edge (shoulder included) */
+    bandC: (sh - em) / 2, bandW: seg.lanes * seg.laneW + em + sh,
+    innerEdge: -half - em, outerEdge: half + sh,
+    /** lane dividers, between running lanes i and i + 1 */
+    dividers: Array.from({ length: Math.max(0, seg.lanes - 1) }, (_, i) => -half + (i + 1) * seg.laneW),
+    emergency: em ? { lat: -half - em / 2, w: em } : null,
+    shoulder: sh ? { lat: half + sh / 2, w: sh } : null,
+  };
+}
+
+export function drawSegPiece(g: G, seg: Seg, s0: number, s1: number) {
+  const n = seg.lanes, W = seg.laneW;
+  const sf = surfaceOf(seg), half = sf.half, sh = sf.sh, em = sf.em;
+  const bandC = sf.bandC, bandW = sf.bandW;
   const step = seg.kind === 'ramp' ? 10 : 18;
   const P = (lat: number | ((s: number) => number), a = s0, b = s1) => seg.path.pts(a, b, lat, step);
   // left aux zones (in the median)
@@ -580,6 +601,17 @@ function drawSegPiece(g: G, seg: Seg, s0: number, s1: number) {
       if (!r.inAux) { g.lineStyle(sh - 3, SHOULDER, 1); strokePts(g, P(edge(sh / 2), r.a, r.b)); }
     }
   }
+  if (sf.emergency) {
+    // the emergency lane: its own surface, red chevrons pointing the way responders travel, and the central barrier
+    const e = sf.emergency;
+    g.lineStyle(e.w - 3, EMERG_SURF, 1); strokePts(g, P(e.lat));
+    g.lineStyle(2, EMERG_MARK, 0.75);
+    for (let s = Math.ceil(s0 / 160) * 160; s < s1 - 30; s += 160) {
+      const tip = seg.path.at(s + 24, e.lat), a = seg.path.at(s, e.lat - e.w * 0.3), b = seg.path.at(s, e.lat + e.w * 0.3);
+      g.lineBetween(a.x, a.y, tip.x, tip.y); g.lineBetween(b.x, b.y, tip.x, tip.y);
+    }
+    g.lineStyle(4, BARRIER, 0.9); strokePts(g, P(sf.innerEdge + 2));
+  }
   if (tapered) {
     // hatching across the dead wedge
     g.lineStyle(2, 0xffffff, 0.35);
@@ -595,7 +627,7 @@ function drawSegPiece(g: G, seg: Seg, s0: number, s1: number) {
   // neon edge strips
   g.lineStyle(2, NEON, 0.55);
   strokePts(g, P(edge(sh + 5)));
-  strokePts(g, P(-half - 5));
+  strokePts(g, P(sf.innerEdge - 5));
   // edge lines
   g.lineStyle(2.5, 0xf2c94c, 0.9);
   for (const r of auxRanges(seg, s0, s1, -1)) { if (r.inAux) dashLine(g, seg, r.a, r.b, -half + 2, 14, 10); else strokePts(g, P(-half + 3, r.a, r.b)); }
@@ -607,7 +639,7 @@ function drawSegPiece(g: G, seg: Seg, s0: number, s1: number) {
       let a = s0, b = s1;
       if (seg.drop && i >= n - seg.drop) b = Math.min(b, len - TAPER);
       if (seg.gain && i >= n - seg.gain) a = Math.max(a, TAPER);
-      if (b > a) dashLine(g, seg, a, b, -half + i * W);
+      if (b > a) dashLine(g, seg, a, b, sf.dividers[i - 1]);
     }
   }
   if (seg.kind === 'ramp' && seg.level > 0) {
@@ -629,8 +661,7 @@ function drawSegPiece(g: G, seg: Seg, s0: number, s1: number) {
  * deck's traffic: drawn at the flyover's own depth it tinted every ship in the lane beside the ramp's tangent runs.
  */
 function drawSegShadow(g: G, seg: Seg, s0: number, s1: number) {
-  const sh = seg.shoulder ? LW : 0;
-  const bandC = sh / 2, bandW = seg.lanes * seg.laneW + sh;
+  const { bandC, bandW } = surfaceOf(seg);
   g.lineStyle(bandW + 12, 0x000000, 0.22);
   strokePts(g, seg.path.pts(s0, s1, bandC, 10).map((p) => ({ x: p.x + 10 + 8 * seg.level, y: p.y + 14 + 10 * seg.level })));
 }
@@ -859,7 +890,7 @@ function panel(scene: Phaser.Scene, c: Phaser.GameObjects.Container, cx: number,
 }
 
 function makeSign(scene: Phaser.Scene, sg: Sign) {
-  const seg = sg.seg, n = seg.lanes, half = (n * LW) / 2, sh = seg.shoulder ? LW : 0;
+  const seg = sg.seg, n = seg.lanes, half = (n * LW) / 2, sh = seg.shoulderW, em = seg.emergencyW;
   const base = seg.path.at(sg.s, 0);
   const c = scene.add.container(base.x, base.y);
   c.setRotation(base.h + Math.PI / 2);
@@ -871,8 +902,8 @@ function makeSign(scene: Phaser.Scene, sg: Sign) {
   let box: Box;
   if (sg.kind === 'gantry') {
     const g = scene.add.graphics();
-    const barW = sg.panels.length > 1 ? Math.max(n * LW + sh + 36, sg.panels.length * 144 + 16) : n * LW + sh + 36;
-    const bx = sh / 2 - barW / 2;
+    const barW = sg.panels.length > 1 ? Math.max(n * LW + sh + em + 36, sg.panels.length * 144 + 16) : n * LW + sh + em + 36;
+    const bx = (sh - em) / 2 - barW / 2;
     box = { x0: bx - 12, y0: -36, x1: bx + barW + 14, y1: 42 };
     g.fillStyle(0x0b0f18, 0.3); g.fillRect(bx + 6, -3 + 8, barW, 7);
     g.fillStyle(0x8d97ab, 1); g.fillRect(bx, -3, barW, 7);
@@ -881,17 +912,17 @@ function makeSign(scene: Phaser.Scene, sg: Sign) {
     const panels = sg.panels;
     if (panels.length === 1) {
       const p = panels[0];
-      const x = p.side === 'R' ? half + sh - 70 : p.side === 'L' ? -half + 70 : 0;
+      const x = p.side === 'R' ? half + sh - 70 : p.side === 'L' ? -half - em + 70 : 0;
       panel(scene, c, x, 0, p);
     } else {
-      const pw = 140, off = sh / 2;
+      const pw = 140, off = (sh - em) / 2;
       const xs: Record<string, number> = { L: -pw - 4, C: 0, R: pw + 4 };
       for (const p of panels) panel(scene, c, xs[p.side] + off, 0, p, pw);
     }
   } else {
     const p = sg.panels[0];
     const auxW = seg.auxAt(sg.s, sg.side) ? LW : 0;
-    const x = sg.side > 0 ? half + sh + auxW + 100 : -half - auxW - 100;
+    const x = sg.side > 0 ? half + sh + auxW + 100 : -half - em - auxW - 100;
     const g = scene.add.graphics();
     g.fillStyle(0x5c6478, 1); g.fillRect(x - 3, 0, 6, 34);
     c.add(g);

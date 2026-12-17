@@ -718,9 +718,8 @@ export class Traffic {
     else {
       v.lat = old.svc ? 0 : v.lat + t.latShift;
       v.seg = t.to; v.s = t.toS + over;
-      let best = 0, bd = Infinity;
-      for (let i = 0; i < t.to.lanes; i++) { const d = Math.abs(t.to.laneLat(i) - v.lat); if (d < bd) { bd = d; best = i; } }
-      v.lane = best;
+      // the emergency lane and the shoulder carry on as themselves over a join; anything else takes the nearest running lane
+      v.lane = t.to.laneAcross(old, v.lane, v.lat);
       if (t.to.freeLat) v.latT = v.svc && v.pump >= 0 ? t.to.laneLat(v.svc.pumps[v.pump].lane) : 0;
     }
     v.pend = null;
@@ -860,7 +859,8 @@ export class Traffic {
         const p = v.pend;
         if (p >= seg.lanes || p < 0) {
           const z = seg.auxAt(v.s + 20, p < 0 ? -1 : 1);
-          const ok = (z && v.s < z.s1 - 25) || (v.isPlayer && v.state === 'held') || v.goShoulder;
+          // a responder may take a super-spaceway's emergency lane; through traffic never may (#51)
+          const ok = (z && v.s < z.s1 - 25) || (v.isPlayer && v.state === 'held') || v.goShoulder || seg.admits(p, v.emergency ? 'emergency' : 'through');
           if (!ok) { v.pend = null; if (v.isPlayer) this.ctl.onBlocked('nolane'); }
         }
       }
@@ -868,7 +868,11 @@ export class Traffic {
     if (v.pend !== null) {
       v.pendT -= dt;
       if (v.pendT <= 0) {
-        if (this.safe(v, v.pend)) { v.lane = v.pend; v.pend = null; v.lcCool = (v.reckless ? 1.0 : 2.5) + Math.random() * 2; v.lastLC = this.clock; v.squeeze = false; }
+        if (this.safe(v, v.pend)) {
+          v.lane = v.pend; v.pend = null; v.lcCool = (v.reckless ? 1.0 : 2.5) + Math.random() * 2; v.lastLC = this.clock; v.squeeze = false;
+          // a stop gives up only after a while without progress: crossing ten lanes to the shoulder takes longer than that (#51)
+          if (v.goShoulder) v.giveUp = 0;
+        }
         else {
           v.pendWait += dt;
           const aux = v.pend >= seg.lanes || v.pend < 0;
