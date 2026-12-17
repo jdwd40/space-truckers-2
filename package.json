@@ -8,6 +8,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "test:server": "vitest run --config server/vitest.config.ts",
+    "typecheck:server": "tsc --noEmit -p server",
     "sim:build": "esbuild src/sim/headless.ts --bundle --platform=node --format=esm --outfile=dist-sim/headless.mjs --log-level=warning",
     "sim:headless": "npm run -s sim:build && node dist-sim/headless.mjs"
   },

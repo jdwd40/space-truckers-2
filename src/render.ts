@@ -979,6 +979,17 @@ export function drawStation(scene: Phaser.Scene, st: Station, R: number, outpost
     for (let i = 0; i < 26; i++) { const a = rand(0, Math.PI * 2), r = rand(R * 0.2, R * 0.85), s = rand(30, 80); g.fillStyle(0x7ec8ee, 0.8); g.fillTriangle(Math.cos(a) * r, Math.sin(a) * r - s, Math.cos(a) * r - s * 0.3, Math.sin(a) * r + s * 0.4, Math.cos(a) * r + s * 0.3, Math.sin(a) * r + s * 0.4); }
     for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2 + 0.3, r = R * 0.5, x = Math.cos(a) * r, y = Math.sin(a) * r; g.fillStyle(0x6f87a8, 1); g.fillCircle(x + 8, y + 10, 90); g.fillStyle(0xe8f4fb, 1); g.fillCircle(x, y, 85); g.fillStyle(0x9be7ff, 0.9); g.fillCircle(x - 20, y - 20, 36); g.fillStyle(0xffffff, 1); g.fillCircle(x - 30, y - 30, 12); }
     g.fillStyle(0x2a4a6a, 1); g.fillCircle(0, 0, 130); g.fillStyle(0x9be7ff, 1); g.fillCircle(0, 0, 80); g.fillStyle(0xffffff, 1); g.fillCircle(0, 0, 30);
+  } else if (st.id === 'aurum') {
+    // gold diggings: a stepped open pit ringed by ore heaps, with bullion vaults
+    const pts: Phaser.Geom.Point[] = [];
+    for (let i = 0; i < 24; i++) { const a = (i / 24) * Math.PI * 2, r = R * rand(0.9, 1.03); pts.push(new Phaser.Geom.Point(Math.cos(a) * r, Math.sin(a) * r)); }
+    g.fillStyle(0x5a4a2e, 1); g.fillPoints(pts, true);
+    g.fillStyle(0x7d6838, 1); g.fillPoints(pts.map((p) => new Phaser.Geom.Point(p.x * 0.9 - 14, p.y * 0.9 - 14)), true);
+    for (const [r, col] of [[0.55, 0x6a562c], [0.42, 0x55441f], [0.29, 0x403216]]) { g.fillStyle(col, 1); g.fillCircle(0, 0, R * r); }
+    ring(R * 0.55, 8, 0xffd34d, 0.9);
+    for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2 + 0.2, x = Math.cos(a) * R * 0.73, y = Math.sin(a) * R * 0.73; g.fillStyle(0x000000, 0.3); g.fillCircle(x + 8, y + 10, 70); g.fillStyle(0xc99a2e, 1); g.fillCircle(x, y, 68); g.fillStyle(0xffe45c, 1); g.fillCircle(x - 14, y - 14, 34); }
+    for (let i = 0; i < 4; i++) { const a = (i / 4) * Math.PI * 2 + Math.PI / 4, x = Math.cos(a) * R * 0.2, y = Math.sin(a) * R * 0.2; g.fillStyle(0xf5f0dc, 1); g.fillRoundedRect(x - 45, y - 45, 90, 90, 12); g.fillStyle(0xffe45c, 1); g.fillCircle(x, y, 16); }
+    g.fillStyle(0x3a2a12, 1); g.fillCircle(0, 0, 110); g.fillStyle(0xffd34d, 1); g.fillCircle(0, 0, 66); g.fillStyle(0xfff6c8, 1); g.fillCircle(0, 0, 26);
   } else {
     // ember refinery: lava-cracked rock, towers and gas flares
     const pts: Phaser.Geom.Point[] = [];

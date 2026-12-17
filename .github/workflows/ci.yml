@@ -23,3 +23,18 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
+
+  # The game build keeps Node 22. The server targets Node 26 (#34): it needs
+  # node:sqlite, crypto.argon2 and type stripping, so it is checked separately.
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck:server
+      - run: npm run test:server

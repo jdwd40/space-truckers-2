@@ -23,7 +23,7 @@ import { STATION_R } from './sim/dock';
 // the rules behind these moved to the simulation; the names stay for the code that imports them from here
 export { STATION_R } from './sim/dock';
 export { DEADLINE, START_STOP_TIME, INCIDENT_ALLOWANCE, CORRIDOR_DEADLINE, type DeadlineRule, type ComparedRoute, type RouteComparison, type RepairQuote, type NavInfo } from './sim/sim';
-const TRAILER_FOR: Record<string, number> = { terra: 0, kestrel: 1, jove: 2, vesta: 4, harbor: 5, glacier: 7, ember: 6 };
+const TRAILER_FOR: Record<string, number> = { terra: 0, kestrel: 1, jove: 2, vesta: 4, harbor: 5, glacier: 7, ember: 6, aurum: 3 };
 
 interface Vis { keys: string[]; units: Phaser.GameObjects.Image[]; shadows: Phaser.GameObjects.Image[] }
 type Unit = { im: Phaser.GameObjects.Image; sh: Phaser.GameObjects.Image };

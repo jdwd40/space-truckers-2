@@ -77,4 +77,5 @@ export const CARGO: Record<string, string[]> = {
   harbor: ['Shipping containers', 'Trade goods', 'Souvenir crates', 'Spice barrels', 'Luxury furniture'],
   glacier: ['Frozen water cores', 'Cryo samples', 'Crystal ice', 'Coolant gel', 'Deep-freeze rations'],
   ember: ['Refined fuel', 'Smelted alloy', 'Plasma canisters', 'Slag bricks', 'Reactor rods'],
+  aurum: ['Gold bullion', 'Gold concentrate', 'Refined gold bars', 'Assay samples'],
 };
