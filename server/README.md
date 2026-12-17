@@ -67,7 +67,8 @@ Current versions: 1 accounts and login sessions; 2 world, careers, obligations a
 
 - WAL journal with `synchronous=FULL`, so a committed ledger entry survives power loss as well as a killed process.
 - `persistence.backupTo(path)` takes a consistent online copy while the server runs.
-- To restore: stop the server, then `restoreAndOpen(backup, config)`. It checks the backup's integrity and that it is a server database, copies it beside the live file, removes the stale WAL and renames it into place, then migrates and audits it. Everything settled after the backup is gone, and so are logins made after it; the authority replays the events it still holds, and each applies once.
+- To restore: stop the server, then call `restoreAndOpen(backup, config)`. It copies the backup to a staging file and validates the copy as fully as an open would: integrity, migration history (an older backup is migrated forward; a newer or edited history is refused), references and the ledger audit. Only a staged copy that passes is installed. Before installing, the live database's committed WAL is checkpointed and a full copy is kept (`<db>.before-restore-<time>.bak`). The copy is then renamed over the live file in one step. A rejected backup leaves the live database and its WAL as they were.
+- Everything settled after the backup was taken is gone, and so are logins made after it. The authority replays the events it still holds, and each applies once.
 
 ## Configuration
 

@@ -122,12 +122,12 @@ export class Store {
 }
 
 /**
- * Replaces the database at target with a backup. The server must have closed
- * target first. The backup is checked before anything is touched, then
- * copied beside the target and renamed over it, so a crash part-way leaves
- * either the old database or the restored one, never a mix.
+ * First step of a restore: copies a backup to a staging file beside target,
+ * after checking that it is an intact SQLite database with a migration
+ * history. The live database is not touched. The caller validates the
+ * staged copy fully (migrations, references, ledger) before installStaged.
  */
-export function restoreBackup(backupPath: string, target: string): void {
+export function stageBackup(backupPath: string, target: string): string {
   if (!existsSync(backupPath)) throw new Error(`backup not found: ${backupPath}`);
   const check = new DatabaseSync(backupPath, { readOnly: true });
   try {
@@ -139,9 +139,39 @@ export function restoreBackup(backupPath: string, target: string): void {
     check.close();
   }
   const staging = `${target}.restoring`;
+  discardStaged(staging);
   copyFileSync(backupPath, staging);
   fsyncFile(staging);
-  // A stale WAL from the old database must not be replayed onto the restored one.
+  return staging;
+}
+
+/** Removes a staged copy and its journal files. */
+export function discardStaged(staging: string): void {
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) rmSync(staging + suffix, { force: true });
+}
+
+/**
+ * Last step of a restore: makes a validated staged database the live one.
+ * The server must have closed target. Committed WAL frames of the live
+ * database are checkpointed into it first, and a full copy of it is kept at
+ * keepPreviousAs (when given). The staged file is then renamed over target in one step,
+ * so a crash leaves either the old database or the restored one.
+ */
+export function installStaged(staging: string, target: string, keepPreviousAs: string | null): void {
+  if (existsSync(target)) {
+    const live = new DatabaseSync(target);
+    try {
+      const r = live.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number } | undefined;
+      if (r && r.busy !== 0) throw new Error("the live database is still in use; stop the server before restoring");
+    } finally {
+      live.close();
+    }
+    if (keepPreviousAs) {
+      copyFileSync(target, keepPreviousAs);
+      fsyncFile(keepPreviousAs);
+    }
+  }
+  // The live WAL is empty after the checkpoint; it must not be replayed onto the restored file.
   for (const side of ["-wal", "-shm"]) rmSync(target + side, { force: true });
   renameSync(staging, target);
   fsyncFile(dirname(target));

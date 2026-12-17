@@ -49,6 +49,8 @@ export interface CommandHandler {
 }
 
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{1,100}$/;
+/** Stable contract and incident IDs: what stableId issues, and what fits inside an event ID. */
+const ENTITY_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
 /** Fields that would let a payload pick whose career it acts on. */
 const IDENTITY_FIELDS = ["accountId", "account", "accountName", "userId"];
 
@@ -69,7 +71,7 @@ export const BUILT_IN_COMMANDS: Readonly<Record<string, CommandHandler>> = {
     mutating: true,
     run: (ctx, p) => {
       const contractId = p.contractId;
-      if (typeof contractId !== "string" || !contractId) throw new CommandRefused("contractId is required");
+      if (typeof contractId !== "string" || !ENTITY_ID.test(contractId)) throw new CommandRefused("contractId is not a valid contract ID");
       const careers = ctx.careers.get(ctx.accountId);
       if (careers?.role !== "trucker") throw new CommandRefused("only truckers accept contracts");
       try {
@@ -79,7 +81,7 @@ export const BUILT_IN_COMMANDS: Readonly<Record<string, CommandHandler>> = {
           transitions: [{ entity: "contract", id: contractId, from: "offered", to: "accepted", assignTo: ctx.accountId }],
         });
       } catch (err) {
-        if (err instanceof SettlementError && (err.code === "stale-transition" || err.code === "conflict")) {
+        if (err instanceof SettlementError && (err.code === "stale-transition" || err.code === "conflict" || err.code === "invalid")) {
           throw new CommandRefused("that contract is no longer available");
         }
         throw err;
@@ -158,6 +160,8 @@ export class CommandGateway {
       });
     } catch (err) {
       if (err instanceof CommandRefused) return fail("refused", err.message);
+      // A malformed value that reached settlement is still the client's mistake; nothing was kept.
+      if (err instanceof SettlementError && err.code === "invalid") return fail("refused", err.message);
       throw err;
     }
   }

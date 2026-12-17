@@ -7,7 +7,7 @@ import { CareerStore } from "./careers.ts";
 import { CommandGateway, type CommandHandler } from "./commands.ts";
 import { auditLedger, SettlementService, type SettlementHooks } from "./settlement.ts";
 import { currentVersion, latestVersion, migrate, type MigrationReport } from "./storage/migrate.ts";
-import { restoreBackup, Store } from "./storage/sqlite.ts";
+import { discardStaged, installStaged, stageBackup, Store } from "./storage/sqlite.ts";
 import { WorldStore } from "./world.ts";
 
 export interface Persistence {
@@ -70,15 +70,45 @@ export async function openPersistence(config: ServerConfig, opts: OpenOptions = 
   }
 }
 
+export interface Restored extends Persistence {
+  /** Full copy of the database the restore replaced, or null if there was none. */
+  readonly replacedDatabaseCopy: string | null;
+}
+
 /**
  * Replaces the database with a backup and opens it. The caller closes the
- * running persistence first. Anything settled after the backup was taken is
- * gone, so the authority must replay those events; settlement IDs make that
- * safe because each applies once.
+ * running persistence first.
+ *
+ * The backup is copied to a staging file and validated there exactly as an
+ * open would: integrity, migration history (migrating it forward if it is
+ * older), references and the ledger audit. Only a staged copy that passes
+ * is installed, and the replaced database is kept beside it. If anything is
+ * rejected, the live database and its WAL are left exactly as they were.
+ *
+ * Anything settled after the backup was taken is gone, so the authority must
+ * replay those events; settlement IDs make that safe because each applies once.
  */
-export async function restoreAndOpen(backupPath: string, config: ServerConfig, opts: OpenOptions = {}): Promise<Persistence> {
-  restoreBackup(backupPath, config.databasePath);
-  return openPersistence(config, opts);
+export async function restoreAndOpen(backupPath: string, config: ServerConfig, opts: OpenOptions = {}): Promise<Restored> {
+  const target = config.databasePath;
+  const staging = stageBackup(backupPath, target);
+  let replacedDatabaseCopy: string | null = null;
+  try {
+    const staged = new Store(staging);
+    try {
+      if (currentVersion(staged) === 0) throw new IntegrityError("backup has no schema history");
+      migrate(staged, { now: opts.now });
+      checkIntegrity(staged);
+    } finally {
+      staged.close();
+    }
+    if (existsSync(target)) replacedDatabaseCopy = `${target}.before-restore-${(opts.now ?? Date.now)()}.bak`;
+    installStaged(staging, target, replacedDatabaseCopy);
+  } catch (err) {
+    discardStaged(staging);
+    throw err;
+  }
+  const p = await openPersistence({ ...config, backupBeforeMigrate: false }, opts);
+  return { ...p, replacedDatabaseCopy };
 }
 
 function checkIntegrity(store: Store): void {

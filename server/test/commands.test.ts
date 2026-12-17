@@ -87,6 +87,33 @@ describe("account-bound commands", () => {
     expect(p.settlement.isSettled(`test:${a.accountId}:pay`)).toBe(false);
   });
 
+  it("refuses malformed contract IDs with a response instead of throwing", async () => {
+    const p = await openTest(testConfig());
+    const a = await newAccount(p, "Ada");
+    offerWater(p);
+    for (const contractId of ["", "has space", "c:colon", "-leading", "x".repeat(101), "x".repeat(250), 42, null, ["c_water_1"]]) {
+      const r = p.commands.handle(a.token, { requestId: "bad-id", type: "contract.accept", payload: { contractId } });
+      expect(r, JSON.stringify(contractId)).toMatchObject({ ok: false, requestId: "bad-id", error: { code: "refused" } });
+    }
+    expect(p.store.get("SELECT COUNT(*) AS n FROM command_receipts")).toEqual({ n: 0 });
+    expect(p.world.contract("c_water_1")?.status).toBe("offered");
+    // The same request ID still works once the ID is valid.
+    expect(p.commands.handle(a.token, { requestId: "bad-id", type: "contract.accept", payload: { contractId: "c_water_1" } }).ok).toBe(true);
+  });
+
+  it("turns a settlement validation error from any handler into a refusal", async () => {
+    const handlers: Record<string, CommandHandler> = {
+      ...BUILT_IN_COMMANDS,
+      "test.badEvent": {
+        mutating: true,
+        run: (ctx) => ctx.settlement.settleInTransaction({ eventId: "bad event id", worldTimeMs: 0, entries: [] }),
+      },
+    };
+    const p = await openTest(testConfig(), { handlers });
+    const a = await newAccount(p, "Ada");
+    expect(p.commands.handle(a.token, { requestId: "r", type: "test.badEvent" })).toMatchObject({ ok: false, error: { code: "refused" } });
+  });
+
   it("only truckers accept contracts", async () => {
     const p = await openTest(testConfig());
     const a = await newAccount(p, "Ada");
