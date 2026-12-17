@@ -45,8 +45,9 @@ const CARGO: Record<string, string[]> = {
   harbor: ['Shipping containers', 'Trade goods', 'Souvenir crates', 'Spice barrels', 'Luxury furniture'],
   glacier: ['Frozen water cores', 'Cryo samples', 'Crystal ice', 'Coolant gel', 'Deep-freeze rations'],
   ember: ['Refined fuel', 'Smelted alloy', 'Plasma canisters', 'Slag bricks', 'Reactor rods'],
+  aurum: ['Gold bullion', 'Gold concentrate', 'Refined gold bars', 'Assay samples'],
 };
-const TRAILER_FOR: Record<string, number> = { terra: 0, kestrel: 1, jove: 2, vesta: 4, harbor: 5, glacier: 7, ember: 6 };
+const TRAILER_FOR: Record<string, number> = { terra: 0, kestrel: 1, jove: 2, vesta: 4, harbor: 5, glacier: 7, ember: 6, aurum: 3 };
 
 /** a route on the comparison card: its arrival on the contract clock (`eta`), and the roads avoided to keep to it */
 export interface ComparedRoute extends RouteOption { eta: number; avoid: ReadonlySet<string> }
