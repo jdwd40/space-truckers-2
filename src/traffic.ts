@@ -145,6 +145,9 @@ interface Zone { x: number; y: number; r: number; w: number }
  */
 export interface Gate { seg: Seg; s: number; t: number; busy: number; calm: number; held: number }
 
+/** on the outer shoulder for its own reasons (pulling over, or a responder), not to visit a lay-by */
+const onShoulderStrip = (v: Veh) => (v.goShoulder || v.emergency) && v.state !== 'park' && v.state !== 'parked';
+
 export class Traffic {
   vs: Veh[] = [];
   player!: Veh;
@@ -570,7 +573,8 @@ export class Traffic {
     // aux lane ends
     if (v.lane >= seg.lanes || v.lane < 0) {
       const z = seg.auxAt(v.s, v.lane < 0 ? -1 : 1);
-      if (z && z.type !== 'exit') {
+      // a ship pulling over, or a responder, on the hard shoulder carries on past a lay-by: it is not using it (#51)
+      if (z && z.type !== 'exit' && !(z.type === 'layby' && onShoulderStrip(v))) {
         let d = z.s1 - 8 - v.s;
         if ((v.state === 'park' || v.state === 'parked') && v.slot >= 0 && z.slots) d = Math.max(0.5, z.slots[v.slot].s - v.s);
         if (d < gap) { gap = Math.max(0.5, d); lv = 0; }
@@ -693,6 +697,7 @@ export class Traffic {
         for (const z of seg.aux) {
           if (z.side !== side || v.s < z.s1 || v.s - ds - 1 > z.s1) continue;
           if (z.type === 'exit') { this.apply(v, z.trans!, v.s - z.s1); applied = true; break; }
+          if (z.type === 'layby' && onShoulderStrip(v)) continue;
           if (!v.isPlayer || z.type === 'merge') { v.lane = side > 0 ? seg.lanes - 1 : 0; v.pend = null; }
         }
         if (applied) continue;
@@ -718,9 +723,8 @@ export class Traffic {
     else {
       v.lat = old.svc ? 0 : v.lat + t.latShift;
       v.seg = t.to; v.s = t.toS + over;
-      let best = 0, bd = Infinity;
-      for (let i = 0; i < t.to.lanes; i++) { const d = Math.abs(t.to.laneLat(i) - v.lat); if (d < bd) { bd = d; best = i; } }
-      v.lane = best;
+      // the emergency lane and the shoulder carry on as themselves over a join; anything else takes the nearest running lane
+      v.lane = t.to.laneAcross(old, v.lane, v.lat);
       if (t.to.freeLat) v.latT = v.svc && v.pump >= 0 ? t.to.laneLat(v.svc.pumps[v.pump].lane) : 0;
     }
     v.pend = null;
@@ -860,7 +864,10 @@ export class Traffic {
         const p = v.pend;
         if (p >= seg.lanes || p < 0) {
           const z = seg.auxAt(v.s + 20, p < 0 ? -1 : 1);
-          const ok = (z && v.s < z.s1 - 25) || (v.isPlayer && v.state === 'held') || v.goShoulder;
+          // only a responder may take a super-spaceway's emergency lane, whatever else the ship is doing; pulling over and
+          // a held player only ever go to the outer edge (#51)
+          const ok = seg.stripAt(p) === 'emergency' ? seg.admits(p, v.emergency ? 'emergency' : 'through')
+            : (z && v.s < z.s1 - 25) || ((v.goShoulder || (v.isPlayer && v.state === 'held')) && p === seg.lanes) || seg.admits(p, v.emergency ? 'emergency' : 'through');
           if (!ok) { v.pend = null; if (v.isPlayer) this.ctl.onBlocked('nolane'); }
         }
       }
@@ -868,7 +875,11 @@ export class Traffic {
     if (v.pend !== null) {
       v.pendT -= dt;
       if (v.pendT <= 0) {
-        if (this.safe(v, v.pend)) { v.lane = v.pend; v.pend = null; v.lcCool = (v.reckless ? 1.0 : 2.5) + Math.random() * 2; v.lastLC = this.clock; v.squeeze = false; }
+        if (this.safe(v, v.pend)) {
+          v.lane = v.pend; v.pend = null; v.lcCool = (v.reckless ? 1.0 : 2.5) + Math.random() * 2; v.lastLC = this.clock; v.squeeze = false;
+          // a stop gives up only after a while without progress: crossing ten lanes to the shoulder takes longer than that (#51)
+          if (v.goShoulder) v.giveUp = 0;
+        }
         else {
           v.pendWait += dt;
           const aux = v.pend >= seg.lanes || v.pend < 0;

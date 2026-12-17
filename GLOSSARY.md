@@ -38,6 +38,22 @@ _Avoid_: Garage, service station
 A short stopping place beside a carriageway, off the running lanes.
 _Avoid_: Shoulder, pull-in
 
+**Super-spaceway**:
+A road with ten running lanes on each carriageway, an emergency lane and a hard shoulder on each, and a central separation between them.
+_Avoid_: Megaway, superhighway
+
+**Running lane**:
+A lane for ordinary traffic. Lane numbers count running lanes only, from lane 1 beside the median.
+_Avoid_: Lane (when a reserved strip is meant)
+
+**Emergency lane**:
+The single reserved lane along the median edge of a super-spaceway carriageway, for responders on call. Ordinary traffic never enters it, and a closure never turns into one.
+_Avoid_: Hard shoulder, bus lane
+
+**Hard shoulder**:
+The reserved strip along the outer edge of a carriageway, for breakdowns, directed stops and police access.
+_Avoid_: Emergency lane, lay-by
+
 **Repair bay**:
 A facility where a driver is quoted for and authorises work on their vehicle.
 _Avoid_: Garage, workshop
