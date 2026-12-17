@@ -631,6 +631,7 @@ export class Network {
     const harbor = this.station('harbor', 'Harbor Prime', 'Trading hub', -15000, -14500, 0xffd166);
     const glacier = this.station('glacier', 'Glacier Outpost', 'Ice mining outpost', 15000, -14000, 0x9be7ff);
     const ember = this.station('ember', 'Ember Refinery', 'Fuel refinery', -14500, 15000, 0xff7a45);
+    const aurum = this.station('aurum', 'Aurum', 'Gold diggings', 15300, 11000, 0xffe45c);
 
     const P = (a: number[][]) => a.map(([x, y]) => ({ x, y }));
     // Lane profiles: [[fraction of the road where the section ends, lanes], ...] per direction.
@@ -680,6 +681,14 @@ export class Network {
     this.gates(polar, harbor, glacier, 1.5);
     this.gates(belt, ember, jove, 1.8);
     for (const rd of [polar, belt]) for (const seg of both(rd)) seg.localOK = true;
+
+    // Aurum sits between Ore Road and Ember Belt, clear of both, with a road to Vesta and one to Jove. Ore Road stays the
+    // direct Vesta–Jove route.
+    const gilt = this.road('Gilt Road', P([[800, 16900], [2800, 17400], [5600, 17000], [8500, 15600], [11500, 13600], [13600, 12300], [14600, 11700]]), 3, 3);
+    const bullion = this.road('Bullion Way', P([[15800, 10100], [16500, 8800], [17200, 6800], [17500, 4500], [17400, 2200], [17100, 600], [16700, -300]]), 3, 3);
+    this.gates(gilt, vesta, aurum, 1.5);
+    this.gates(bullion, aurum, jove, 1.5);
+    for (const rd of [gilt, bullion]) for (const seg of both(rd)) { seg.trucky = true; seg.density = 0.55; }
 
     // the central interchange sits inside the middle (6-lane) sections of M1 and M2
     const A = 520, B = 1320;
@@ -776,6 +785,8 @@ export class Network {
     furnish(IR, glacier, jove, ['Glacier Pumps', 'Sleet Stop'], [2, 2]);
     furnish(SH, vesta, ember, ['Slag Services', 'Furnace Fuel'], [3, 3]);
     furnish(CR, ember, terra, ['Cinder Stop', 'Ashfall Fuel'], [2, 2]);
+    furnish(gilt, vesta, aurum, ['Nugget Fuel', 'Assay Stop'], [2, 2]);
+    furnish(bullion, aurum, jove, ['Sluice Pumps', 'Prospect Rest'], [2, 2]);
 
     cam(M1.f, 19300); cam(M1.r, 11300); cam(M2.f, 19400); cam(M2.r, 11200);
 
