@@ -29,10 +29,15 @@ const bypasses = (net: Network): Seg[] => ['Meridian Bypass', 'Zenith Bypass'].f
   return [road.f[0], road.r[0]];
 });
 
+/** give a bare scene the simulation pieces a test provides itself (they are read through the simulation otherwise) */
+function bind(scene: WorldScene, props: Record<string, unknown>) {
+  for (const [k, v] of Object.entries(props)) Object.defineProperty(scene, k, { value: v, writable: true, configurable: true });
+}
+
 describe('vehicle effects on every deck', () => {
   function deckScene(net: Network) {
     const scene = new WorldScene();
-    scene.net = net;
+    bind(scene, { net });
     (scene as any).layer = { add() {} };
     (scene as any).add = { graphics: () => { const g = { depth: 0, setDepth(d: number) { g.depth = d; return g; }, setBlendMode: () => g }; return g; } };
     (scene as any).buildDeckLayers();
@@ -64,7 +69,7 @@ describe('vehicle effects on every deck', () => {
       const tr = new Traffic(net, ctl);
       const v = tr.add('van', seg, seg.len / 2, 0, 100);
       v.alpha = 1; v.braking = true; v.hazard = true; v.gfx = { units: [undefined], shadows: [] };
-      scene.traffic = tr;
+      bind(scene, { traffic: tr });
       scene.fx = decks.map(() => recorder());
       scene.glow = decks.map(() => recorder());
       scene.fxTop = recorder(); scene.zoomCur = 1;

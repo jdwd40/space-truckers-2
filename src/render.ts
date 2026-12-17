@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { Network, Seg, LW, TAPER, Sign, SignPanel, Station, Services, PoliceHQ } from './network';
+import { edgeS } from './sim/dock';
 import { Pt, rand, clamp as clampV } from './geom';
 import type { Outposts } from './outposts';
 import type { Baker, Box } from './bake';
@@ -1052,9 +1053,5 @@ export function drawStation(scene: Phaser.Scene, st: Station, R: number, outpost
   }
   return g;
 }
-export function edgeS(seg: Seg, st: Station, R0: number, isArr: boolean): number {
-  const R = R0 * 0.85;
-  if (isArr) { for (let s = seg.len; s > 0; s -= 10) { const p = seg.path.at(s); if (Math.hypot(p.x - st.x, p.y - st.y) > R) return s; } return seg.len - 200; }
-  for (let s = 0; s < seg.len; s += 10) { const p = seg.path.at(s); if (Math.hypot(p.x - st.x, p.y - st.y) > R) return s; }
-  return 200;
-}
+// the dock and gate geometry lives with the simulation; re-exported here for the callers that always found it in render
+export { edgeS };

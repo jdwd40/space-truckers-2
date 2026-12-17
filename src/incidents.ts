@@ -1,9 +1,10 @@
-import Phaser from 'phaser';
+import type Phaser from 'phaser';
 import { Network, Seg, LW } from './network';
 import { Traffic, Veh, MERGE_ZONE } from './traffic';
-import { clamp, pick, rand } from './geom';
+import { clamp } from './geom';
 import type { GlowLayer } from './glow';
-import { SPEEDS, bumperCrashAt, bumperFee, bumperRepair } from './state';
+import { SPEEDS, bumperCrashAtOf, bumperFeeOf, bumperRepairOf } from './sim/rules';
+import type { RandomSource } from './sim/rng';
 import type { Site } from './roadworks';
 
 /** one lane of a cordon on one section, in that section's coordinates: a cordon over a join has a block on each side of it */
@@ -23,10 +24,11 @@ export interface Incident {
   /** another incident the crews deal with first; no police or rescue truck is dispatched for this one until it is released */
   waitFor: Incident | null;
 }
+/** what happens to a driver's rig: called once per player rig involved, with that rig */
 export interface IncHooks {
-  playerCrashed(inc: Incident, atFault: boolean, other: Veh | null, fee: number): void;
-  playerReleased(inc: Incident, waited: number): void;
-  bump(fee: number, atFault: boolean, other: Veh, saved: boolean): void;
+  playerCrashed(rig: Veh, inc: Incident, atFault: boolean, other: Veh | null, fee: number): void;
+  playerReleased(rig: Veh, inc: Incident, waited: number): void;
+  bump(rig: Veh, fee: number, atFault: boolean, other: Veh, saved: boolean): void;
 }
 
 /** Incident tuning: seconds between breakdown/accident attempts, cap on simultaneous AI incidents, seconds between police stops. */
@@ -36,22 +38,36 @@ export const INC_CFG = {
   stopInterval: [8, 16] as [number, number],
 };
 
+/** drawing randomness: unseeded on purpose, so the rendered world draws from the same seeded sequence as a headless one */
+const drawRand = (a: number, b: number) => a + (b - a) * Math.random();
+
 export class Incidents {
   list: Incident[] = [];
   nextId = 1;
   spawnT = 14;
   stopT = 12;
+  /** whose road the next breakdown or crash is put on: the drivers take turns */
+  private turn = 0;
   constructor(public net: Network, public tr: Traffic, public hooks: IncHooks) {
     tr.onCollide = (a, b, rv) => this.collision(a, b, rv);
+  }
+  /** the traffic's random source, so incidents and traffic draw from one seeded sequence */
+  get rng(): RandomSource { return this.tr.rng; }
+  /** the bumper upgrade level a rig's hits are judged by */
+  private bumperOf(v: Veh | null | undefined): number { return (v?.ctl ?? this.tr.ctl)?.bumper?.() ?? 0; }
+  /** the driver whose turn it is to meet an incident */
+  private nextDriver(): Veh | null {
+    const ps = this.tr.players;
+    return ps.length ? ps[this.turn++ % ps.length] : null;
   }
 
   // ------------------------------------------------------------ main loop
   update(dt: number, active: boolean) {
     if (active) {
       this.spawnT -= dt;
-      if (this.spawnT <= 0) { this.spawnT = rand(INC_CFG.interval[0], INC_CFG.interval[1]); this.trySpawn(); }
+      if (this.spawnT <= 0) { this.spawnT = this.rng.rand(INC_CFG.interval[0], INC_CFG.interval[1]); this.trySpawn(); }
       this.stopT -= dt;
-      if (this.stopT <= 0) { this.stopT = rand(INC_CFG.stopInterval[0], INC_CFG.stopInterval[1]); this.tryTrafficStop(); }
+      if (this.stopT <= 0) { this.stopT = this.rng.rand(INC_CFG.stopInterval[0], INC_CFG.stopInterval[1]); this.tryTrafficStop(); }
     }
     for (const inc of this.list) this.step(inc, dt);
     this.list = this.list.filter((i) => !i.done);
@@ -68,7 +84,7 @@ export class Incidents {
         const w = inc.waitFor;
         if (w.done || w.phase === 'clear') {
           // the crews have finished next door and are already in the area, so they get here quicker than a cold call
-          inc.waitFor = null; inc.t = 0; inc.policeAt = rand(4, 7); inc.towAt = inc.policeAt + rand(6, 9);
+          inc.waitFor = null; inc.t = 0; inc.policeAt = this.rng.rand(4, 7); inc.towAt = inc.policeAt + this.rng.rand(6, 9);
         } else { inc.t = 0; return; }
       }
       if (!inc.police && inc.t >= inc.policeAt) this.dispatch(inc, 'police');
@@ -118,15 +134,15 @@ export class Incidents {
       }
     }
     inc.phase = 'wait'; inc.t = 0;
-    inc.policeAt = inc.withPlayer ? rand(8, 11) : rand(9, 14);
-    inc.towAt = inc.policeAt + (inc.withPlayer ? rand(9, 13) : rand(10, 16));
+    inc.policeAt = inc.withPlayer ? this.rng.rand(8, 11) : this.rng.rand(9, 14);
+    inc.towAt = inc.policeAt + (inc.withPlayer ? this.rng.rand(9, 13) : this.rng.rand(10, 16));
   }
 
   private dispatch(inc: Incident, type: 'police' | 'tow') {
     const seg = inc.seg, net = this.net;
     // park nose-to-tail in front of the casualties: police first, repair truck beyond it
     const stopAt = inc.front + (type === 'police' ? 24 + 28 : CREW_AHEAD);
-    const vw = this.tr.view, head = net.chainStart(seg);
+    const at0 = net.place(seg, inc.front), q0 = at0.seg.path.at(at0.s), vw = this.tr.nearestView(q0.x, q0.y), head = net.chainStart(seg);
     // the crew starts out of sight behind the scene, which can be on an earlier section; all of this is measured as front/rear are
     const onRoad = (at: number) => net.place(seg, at);
     let s = Math.max(head + 120, inc.rear - 3300);
@@ -155,13 +171,13 @@ export class Incidents {
     for (const v of inc.cas) {
       if (v.dead) continue;
       v.hazard = false; v.smoke = false; v.crashAng = 0; v.goShoulder = false;
-      if (v.isPlayer) { v.state = 'drive'; this.hooks.playerReleased(inc, inc.waited); }
+      if (v.isPlayer) { v.state = 'drive'; this.hooks.playerReleased(v, inc, inc.waited); }
       else { v.state = 'leave'; v.decideT = 0; v.vDes = Math.max(v.vDes, 230); }
     }
     for (const r of [inc.police, inc.tow]) {
       if (!r || r.dead) continue;
       r.stopAt = null; r.emergency = false; r.siren = false; r.resp = null;
-      r.dest = pick(this.net.stations).id; r.state = 'drive'; r.decideT = 0.5;
+      r.dest = this.rng.pick(this.net.stations).id; r.state = 'drive'; r.decideT = 0.5;
       this.tr.reroute(r);
     }
     inc.phase = 'clear'; inc.clearT = 7;
@@ -178,7 +194,7 @@ export class Incidents {
     const inc: Incident = {
       id: this.nextId++, kind, seg, cas, lanes: [], shoulder: false, phase: 'stopping', t: 0, stopT: 0, front: 0, rear: 0,
       policeAt: 0, towAt: 0, police: null, tow: null, policeHere: false, towHere: false,
-      repairT: 0, repairDur: (kind === 'accident' ? rand(12, 17) : rand(9, 13)) * (withPlayer ? bumperRepair() : 1), clearT: 0, withPlayer, blocks: [], done: false, waited: 0,
+      repairT: 0, repairDur: (kind === 'accident' ? this.rng.rand(12, 17) : this.rng.rand(9, 13)) * (withPlayer ? bumperRepairOf(this.bumperOf(cas.find((v) => v.isPlayer))) : 1), clearT: 0, withPlayer, blocks: [], done: false, waited: 0,
       waitFor: null,
     };
     this.list.push(inc);
@@ -186,7 +202,7 @@ export class Incidents {
   }
   private crash(v: Veh) {
     v.state = 'crashed'; v.hazard = true; v.smoke = true; v.pend = null; v.sig = 0; v.goShoulder = false; v.latT = null;
-    v.crashAng = (Math.random() < 0.5 ? -1 : 1) * rand(0.12, 0.34);
+    v.crashAng = (this.rng.next() < 0.5 ? -1 : 1) * this.rng.rand(0.12, 0.34);
     v.wantLayby = null;
   }
 
@@ -199,20 +215,20 @@ export class Incidents {
     return true;
   }
 
-  /** put a breakdown or crash on the player's own road, a few km ahead, so it is actually met */
-  private spawnAhead(): boolean {
-    const tr = this.tr, p = tr.player, seg = p.seg;
+  /** put a breakdown or crash on a driver's own road, a few km ahead, so it is actually met */
+  private spawnAhead(p: Veh): boolean {
+    const tr = this.tr, seg = p.seg;
     if (seg.kind !== 'motorway' || p.lane < 0 || p.lane >= seg.lanes || p.state === 'crashed') return false;
     if (this.list.some((i) => i.seg === seg && i.front > p.s - 600 && i.front < p.s + 6500)) return false;
     for (let tries = 0; tries < 8; tries++) {
-      const s = p.s + rand(2500, 5000);
+      const s = p.s + this.rng.rand(2500, 5000);
       if (s > seg.len - 2500) return false;
       if (!this.clearStretch(seg, s - 500, s + 500)) continue;
-      const lane = Math.floor(rand(0, seg.lanes - (seg.drop && s > seg.len - 2600 ? seg.drop : 0)));
-      const v = tr.spawnNPC(seg, s, false, lane, pick(['mite', 'taxi', 'pod', 'van', 'rig', 'tanker', 'long', 'bus'] as const));
+      const lane = Math.floor(this.rng.rand(0, seg.lanes - (seg.drop && s > seg.len - 2600 ? seg.drop : 0)));
+      const v = tr.spawnNPC(seg, s, false, lane, this.rng.pick(['mite', 'taxi', 'pod', 'van', 'rig', 'tanker', 'long', 'bus'] as const));
       if (!v) continue;
       v.age = 8;
-      if (Math.random() < 0.45) {
+      if (this.rng.next() < 0.45) {
         const o = tr.spawnNPC(seg, s + v.totLen + 22, false, lane, 'van');
         if (o) {
           o.age = 8;
@@ -223,7 +239,7 @@ export class Incidents {
       }
       const inc = this.create('breakdown', seg, [v], false);
       v.state = 'broken'; v.hazard = true; v.stopT = 7;
-      v.goShoulder = Math.random() < 0.6 && this.clearStretch(seg, s - 450, s + 1800);
+      v.goShoulder = this.rng.next() < 0.6 && this.clearStretch(seg, s - 450, s + 1800);
       inc.shoulder = v.goShoulder;
       return true;
     }
@@ -231,9 +247,10 @@ export class Incidents {
   }
 
   private trySpawn() {
-    const tr = this.tr, p = tr.player;
+    const tr = this.tr, p = this.nextDriver();
+    if (!p) return;
     if (this.list.filter((i) => !i.withPlayer && !i.done).length >= INC_CFG.maxActive) return;
-    if (Math.random() < 0.7 && this.spawnAhead()) return;
+    if (this.rng.next() < 0.7 && this.spawnAhead(p)) return;
     const cands: Veh[] = [];
     for (const v of tr.vs) {
       if (v.isPlayer || v.dead || v.state !== 'drive' || v.emergency || v.type === 'police' || v.type === 'tow') continue;
@@ -248,7 +265,7 @@ export class Incidents {
     }
     if (!cands.length) return;
     const ahead = cands.filter((v) => v.seg === p.seg && v.s > p.s + 1700 && v.s < p.s + 7000);
-    const v = pick(ahead.length && Math.random() < 0.75 ? ahead : cands);
+    const v = this.rng.pick(ahead.length && this.rng.next() < 0.75 ? ahead : cands);
     const seg = v.seg;
     // an accident needs a neighbour to crash into
     let partner: Veh | null = null;
@@ -258,23 +275,24 @@ export class Incidents {
       const side = Math.abs(o.lane - v.lane) === 1 && Math.abs(o.s - v.s) < 30;
       if (rearEnd || side) { partner = o; break; }
     }
-    if (partner && Math.random() < 0.5) {
+    if (partner && this.rng.next() < 0.5) {
       const inc = this.create('accident', seg, [v, partner], false);
       for (const c of inc.cas) this.crash(c);
     } else {
       const inc = this.create('breakdown', seg, [v], false);
       v.state = 'broken'; v.hazard = true; v.stopT = 7;
-      v.goShoulder = Math.random() < 0.6 && this.clearStretch(seg, v.s - 450, v.s + 1800);
+      v.goShoulder = this.rng.next() < 0.6 && this.clearStretch(seg, v.s - 450, v.s + 1800);
       inc.shoulder = v.goShoulder;
     }
   }
 
   /** a patrol car picks on a speeding ship near the player and pulls it over onto the hard shoulder */
   private tryTrafficStop() {
-    const tr = this.tr, vw = tr.view;
+    const tr = this.tr;
     const cops = tr.vs.filter((v) => v.type === 'police' && !v.emergency && v.state === 'drive' && !v.isPlayer && v.seg.kind === 'motorway' && v.lane >= 0 && v.lane < v.seg.lanes && v.age > 6);
-    for (let i = cops.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [cops[i], cops[j]] = [cops[j], cops[i]]; }
+    for (let i = cops.length - 1; i > 0; i--) { const j = Math.floor(this.rng.next() * (i + 1)); [cops[i], cops[j]] = [cops[j], cops[i]]; }
     for (const cop of cops) {
+      const vw = tr.nearestView(cop.x, cop.y);
       if (Math.hypot(cop.x - vw.x, cop.y - vw.y) > vw.r + 4200) continue;
       const seg = cop.seg;
       if (cop.s < 1500 || cop.s > seg.len - 2800) continue;
@@ -286,7 +304,7 @@ export class Incidents {
       }
       if (!off) continue;
       if (!this.clearStretch(seg, cop.s - 150, off.s + 1600)) continue;
-      off.state = 'stopped'; off.goShoulder = true; off.stopT = rand(9, 14); off.pend = null; off.giveUp = 0; off.partner = cop; cop.partner = off;
+      off.state = 'stopped'; off.goShoulder = true; off.stopT = this.rng.rand(9, 14); off.pend = null; off.giveUp = 0; off.partner = cop; cop.partner = off;
       cop.state = 'stopped'; cop.goShoulder = true; cop.stopT = off.stopT + 2; cop.siren = true; cop.pend = null; cop.giveUp = 0;
       return;
     }
@@ -298,8 +316,8 @@ export class Incidents {
     const seg = p.seg;
     const still = o.state === 'broken' || o.state === 'crashed' || o.state === 'stopped' || (o.stopAt !== null && o.v < 3);
     // a sustained scrape against something while a crew is already on its way must not spawn a second incident
-    if (this.playerIncident()) return;
-    const lim = bumperCrashAt();
+    if (this.playerIncident(p)) return;
+    const bumper = this.bumperOf(p), lim = bumperCrashAtOf(bumper);
     // the casualty of a breakdown or accident that is still being dealt with: any impact with it is a crash
     const orig = this.list.find((i) => !i.done && i.phase !== 'clear' && i.cas.includes(o)) ?? null;
     const wreck = !!orig && (o.state === 'broken' || o.state === 'crashed');
@@ -317,9 +335,15 @@ export class Incidents {
         if (orig.police) inc.waitFor = orig;
         else orig.waitFor = inc;
       }
-      this.tr.bumpCool = 8;
-      const fee = atFault ? Math.round((140 + Math.random() * 80) * bumperFee() / 5) * 5 : 0;
-      this.hooks.playerCrashed(inc, atFault, o, fee);
+      p.bumpCool = 8;
+      const fee = atFault ? Math.round((140 + this.rng.next() * 80) * bumperFeeOf(bumper) / 5) * 5 : 0;
+      this.hooks.playerCrashed(p, inc, atFault, o, fee);
+      // the other ship is another driver's rig: it is a casualty of the same scene, at fault when this one was not
+      if (o.isPlayer && cas.includes(o)) {
+        o.bumpCool = 8;
+        const oFee = atFault ? 0 : Math.round((140 + this.rng.next() * 80) * bumperFeeOf(this.bumperOf(o)) / 5) * 5;
+        this.hooks.playerCrashed(o, inc, !atFault, p, oFee);
+      }
       return;
     }
     // minor bump: nudge apart, keep driving
@@ -327,29 +351,29 @@ export class Incidents {
     if (same) { const rearV = p.s < o.s ? p : o, frontV = rearV === p ? o : p; rearV.s = frontV.s - frontV.totLen - 1.5; rearV.v = Math.min(rearV.v, frontV.v); }
     else p.lat += Math.sign(p.lat - o.lat || 1) * 5;
     p.v *= 0.8;
-    const fee = atFault ? Math.round((25 + Math.random() * 40) * bumperFee() / 5) * 5 : 0;
-    this.tr.bumpCool = 5;
-    this.hooks.bump(fee, atFault, o, wouldMajor);
+    const fee = atFault ? Math.round((25 + this.rng.next() * 40) * bumperFeeOf(bumper) / 5) * 5 : 0;
+    p.bumpCool = 5;
+    this.hooks.bump(p, fee, atFault, o, wouldMajor);
   }
 
   // ------------------------------------------------------------ the player runs dry
-  /** the player's own active incident (crash or breakdown), if any */
-  playerIncident(): Incident | null {
-    return this.list.find((i) => i.withPlayer && !i.done) ?? null;
+  /** a driver's own active incident (crash or breakdown), if any; any driver's when no rig is given */
+  playerIncident(rig?: Veh): Incident | null {
+    return this.list.find((i) => i.withPlayer && !i.done && (!rig || i.cas.includes(rig))) ?? null;
   }
   /**
    * Strand the player with an empty tank: a breakdown incident that reuses the crash flow (stop, police, rescue truck,
    * release). Returns null without creating anything when the player is already in an incident or is not on a
    * motorway running lane, so a fuel-depletion event can never dispatch a second crew.
    */
-  playerBreakdown(): Incident | null {
-    const p = this.tr.player, seg = p.seg;
-    if (p.state === 'crashed' || this.playerIncident()) return null;
+  playerBreakdown(p: Veh = this.tr.player): Incident | null {
+    const seg = p.seg;
+    if (p.state === 'crashed' || this.playerIncident(p)) return null;
     if (seg.kind !== 'motorway' || p.lane < 0 || p.lane >= seg.lanes) return null;
     const inc = this.create('breakdown', seg, [p], true);
     // the crashed state is what locks the controls and brings the rig to a halt; no smoke or crash angle for a dry tank
     p.state = 'crashed'; p.hazard = true; p.smoke = false; p.crashAng = 0; p.pend = null; p.sig = 0; p.goShoulder = false; p.latT = null; p.wantLayby = null;
-    this.tr.bumpCool = 8;
+    p.bumpCool = 8;
     return inc;
   }
 
@@ -403,10 +427,10 @@ export class Incidents {
       const c = Math.cos(h), s = Math.sin(h), nx = -s, ny = c;
       g.fillStyle(col, a);
       g.fillPoints([
-        new Phaser.Geom.Point(x - c * len / 2 - nx * wid / 2, y - s * len / 2 - ny * wid / 2),
-        new Phaser.Geom.Point(x + c * len / 2 - nx * wid / 2, y + s * len / 2 - ny * wid / 2),
-        new Phaser.Geom.Point(x + c * len / 2 + nx * wid / 2, y + s * len / 2 + ny * wid / 2),
-        new Phaser.Geom.Point(x - c * len / 2 + nx * wid / 2, y - s * len / 2 + ny * wid / 2),
+        { x: x - c * len / 2 - nx * wid / 2, y: y - s * len / 2 - ny * wid / 2 },
+        { x: x + c * len / 2 - nx * wid / 2, y: y + s * len / 2 - ny * wid / 2 },
+        { x: x + c * len / 2 + nx * wid / 2, y: y + s * len / 2 + ny * wid / 2 },
+        { x: x - c * len / 2 + nx * wid / 2, y: y - s * len / 2 + ny * wid / 2 },
       ], true);
     };
     // a scene can run over a join, where the section (and so the offset of a lane) changes
@@ -469,7 +493,7 @@ export class Incidents {
         if (v) {
           const q = onRoad(v.seg, v.s + 4, l0, -dir * 14);
           g.fillStyle(0xffb020, 1); g.fillCircle(q.x, q.y, 4.5); g.fillStyle(0xf2c9a0, 1); g.fillCircle(q.x, q.y, 2.3);
-          for (let k = 0; k < 4; k++) fx.dot(q.x + rand(-9, 9), q.y + rand(-9, 9), rand(0.8, 2.2), 0xbff4ff, 0.8);
+          for (let k = 0; k < 4; k++) fx.dot(q.x + drawRand(-9, 9), q.y + drawRand(-9, 9), drawRand(0.8, 2.2), 0xbff4ff, 0.8);
           fx.soft(q.x, q.y, 9, 0x7fdcff, 0.35 + 0.2 * Math.sin(time * 30));
         }
       }
@@ -481,6 +505,6 @@ export class Incidents {
       const ph = (time * 0.7 + k / 4 + v.id * 0.37) % 1;
       fx.soft(v.x + Math.sin(v.id + k * 2) * 6 + ph * 10, v.y + Math.cos(v.id * 1.3 + k) * 5 - ph * 12, 4 + ph * 10, 0xdde6f5, (1 - ph) * 0.16);
     }
-    if (Math.random() < 0.15) fx.dot(v.x + rand(-6, 6), v.y + rand(-6, 6), rand(1, 2.2), 0xffd27a, 0.7);
+    if (Math.random() < 0.15) fx.dot(v.x + drawRand(-6, 6), v.y + drawRand(-6, 6), drawRand(1, 2.2), 0xffd27a, 0.7);
   }
 }

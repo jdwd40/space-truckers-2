@@ -1,6 +1,7 @@
 import { Network, Seg, Trans, Goal, Aux, Services, Stop, LW, TAPER } from './network';
-import { clamp, rand, pick } from './geom';
-import { SPEEDS } from './state';
+import { clamp } from './geom';
+import { SPEEDS } from './sim/rules';
+import { unseeded, type RandomSource } from './sim/rng';
 
 /** Traffic tuning. Density scales both the initial fill and the ongoing spawn rate (1 = the original quiet highways). */
 export const TRAFFIC_CFG = {
@@ -51,6 +52,8 @@ const TR = 160, TSTEP = 3;
 export class Veh {
   static NID = 1;
   id = Veh.NID++;
+  /** which of the four far-vehicle update turns this ship takes: numbered per Traffic, so two worlds in one process step alike */
+  lod = 0;
   cab: number; w: number; trailers: number[] = []; totLen = 0;
   vDes: number; aMax: number; bComf = 150; maxBrake = 380; T: number;
   latT: number | null = null;
@@ -62,8 +65,8 @@ export class Veh {
   state: 'drive' | 'park' | 'parked' | 'leave' | 'fuel' | 'held' | 'broken' | 'crashed' | 'stopped' = 'drive';
   svc: Services | null = null; pump = -1; pumpDone = false; wait = 0;
   wantLayby: Aux | null = null; laybyChecked: Aux | null = null; slot = -1;
-  alpha = 0; dead = false; age = 0; local = false; variant = Math.floor(Math.random() * 6);
-  isPlayer: boolean; lights = false; gfx: any = null; decideT = Math.random() * 0.6;
+  alpha = 0; dead = false; age = 0; local = false; variant = 0;
+  isPlayer: boolean; lights = false; gfx: any = null; decideT = 0;
   hazard = false; siren = false; smoke = false; crashAng = 0; goShoulder = false; stopAt: number | null = null;
   ignoreBlock = false; emergency = false; reckless = false; squeeze = false; lastLC = -99; stopT = 0; giveUp = 0; resp: unknown = null; partner: Veh | null = null;
   /** Explicitly dispatched incident crew stay outside the ordinary population budget, even after release. */
@@ -75,11 +78,17 @@ export class Veh {
   /** far from the camera: planned and moved only every fourth step, with four times the step */
   far = false;
   /** Stagger graph searches rather than recomputing a route on every simulation step. */
-  routeRefresh = rand(8, 14);
-  constructor(public type: VType, public seg: Seg, public s: number, public lane: number, public v: number) {
+  routeRefresh = 10;
+  /** a driver's rig: the rules it drives by (the traffic's single `ctl` when null, as in solo) */
+  ctl: PlayerCtl | null = null;
+  /** seconds before this rig's next touch with another ship counts again */
+  bumpCool = 0;
+  constructor(public type: VType, public seg: Seg, public s: number, public lane: number, public v: number, rng: RandomSource = unseeded) {
     const sp = SPEC[type];
     this.cab = sp.cab; this.w = sp.w; this.aMax = sp.a; this.T = sp.T;
-    this.vDes = rand(sp.vmin, sp.vmax);
+    // drawn in the order the field initialisers once drew them, so a seeded run matches the old sequence
+    this.variant = rng.int(6); this.decideT = rng.next() * 0.6; this.routeRefresh = rng.rand(8, 14);
+    this.vDes = rng.rand(sp.vmin, sp.vmax);
     this.isPlayer = type === 'player';
     this.setTrailers(sp.trailers);
     this.lat = seg.laneLat(lane);
@@ -136,7 +145,12 @@ export interface PlayerCtl {
   onTrans(v: Veh, t: Trans): void;
   onBlocked(kind?: 'busy' | 'nolane', dir?: number): void;
   onRouteNeeded(v: Veh): void;
+  /** the rig's bumper upgrade level (0-3): what a hit does to it and costs; standard bumpers when absent */
+  bumper?(): number;
 }
+
+/** where traffic is kept alive around a driver */
+export interface View { x: number; y: number; r: number }
 
 interface Zone { x: number; y: number; r: number; w: number }
 /**
@@ -150,7 +164,10 @@ const onShoulderStrip = (v: Veh) => (v.goShoulder || v.emergency) && v.state !==
 
 export class Traffic {
   vs: Veh[] = [];
-  player!: Veh;
+  /** the drivers' rigs, one per driver; `player` is the first (the only one in solo) */
+  players: Veh[] = [];
+  get player(): Veh { return this.players[0]; }
+  set player(v: Veh) { this.players = [v]; }
   leaving = new Map<Services, Veh | null>();
   spawnT: number[] = [];
   localT = 0;
@@ -158,33 +175,55 @@ export class Traffic {
   gates: Gate[] = [];
   /** extra departures still owed by a convoy leaving a dock, per spawn segment */
   burst: number[] = [];
-  view = { x: 0, y: 0, r: 1500 };
+  /** where traffic is kept alive, one view per driver; `view` is the first (the only one in solo) */
+  views: View[] = [{ x: 0, y: 0, r: 1500 }];
+  get view(): View { return this.views[0]; }
+  set view(w: View) { this.views[0] = w; }
+  /** the view nearest (x, y), measured from its edge */
+  nearestView(x: number, y: number): View {
+    let best = this.views[0], bd = Infinity;
+    for (const w of this.views) { const d = Math.hypot(x - w.x, y - w.y) - w.r; if (d < bd) { bd = d; best = w; } }
+    return best;
+  }
   onAdd: (v: Veh) => void = () => {};
   onRemove: (v: Veh) => void = () => {};
   onCollide: (a: Veh, b: Veh, rv: number) => void = () => {};
-  clock = 0; bumpCool = 0;
+  clock = 0;
+  /** the first rig's bump cooldown (each rig has its own; solo callers read it here) */
+  get bumpCool(): number { return this.players[0]?.bumpCool ?? 0; }
+  set bumpCool(t: number) { if (this.players[0]) this.players[0].bumpCool = t; }
   /** update counter, for the far-traffic round robin */
   frame = 0;
+  /** ships ever added to this world, for the LOD slots */
+  added = 0;
   /** police on the road (kept as a counter: filtering every ship on each spawn was a hot spot) */
   policeN = 0;
   localSegs: Seg[];
-  constructor(public net: Network, public ctl: PlayerCtl) {
-    this.spawnT = net.spawnSegs.map(() => Math.random() * 3);
+  constructor(public net: Network, public ctl: PlayerCtl | null = null, public rng: RandomSource = unseeded) {
+    this.spawnT = net.spawnSegs.map(() => this.rng.next() * 3);
     this.burst = net.spawnSegs.map(() => 0);
     this.localSegs = net.segs.filter((s) => s.kind === 'motorway');
     this.zones.push({ x: 0, y: 0, r: 5200, w: 3 });
     for (const st of net.stations) this.zones.push({ x: st.x, y: st.y, r: 6000, w: st.id === 'terra' || st.id === 'kestrel' ? 3 : 2 });
   }
 
+  /** the rules a driver's rig drives by */
+  private ctlOf(v: Veh): PlayerCtl {
+    const c = v.ctl ?? this.ctl;
+    if (!c) throw new Error('a rig with no controller');
+    return c;
+  }
+
   // ---------- spawning ----------
   /** Explicit player / incident insertion. Ambient traffic must use the budgeted, safe spawnNPC path. */
   add(type: VType, seg: Seg, s: number, lane: number, v?: number): Veh {
-    const veh = new Veh(type, seg, s, lane, 0);
+    const veh = new Veh(type, seg, s, lane, 0, this.rng);
     veh.v = v ?? Math.min(veh.vDes, SPEEDS[seg.limitAt(s)]) * 0.9;
     veh.resetTrail();
     return this.register(veh);
   }
   private register(veh: Veh): Veh {
+    veh.lod = this.added++ & 3;
     this.vs.push(veh);
     veh.seg.veh.push(veh);
     if (veh.type === 'police') this.policeN++;
@@ -192,14 +231,14 @@ export class Traffic {
     return veh;
   }
   private randType(seg: Seg, hub = false): VType {
-    const r = Math.random();
+    const r = this.rng.next();
     if (seg.kind === 'avenue') return r < 0.23 ? 'mite' : r < 0.40 ? 'taxi' : r < 0.52 ? 'pod' : r < 0.65 ? 'van' : r < 0.83 ? 'shuttle' : r < 0.95 ? 'bus' : 'tow';
     if (r < 0.025 && this.policeN < TRAFFIC_CFG.maxPolice) return 'police';
     if (r < 0.08) return 'tow';
     // Passenger services have a real presence at hubs; industrial corridors remain predominantly freight.
     const passengerEnd = seg.trucky ? 0.17 : hub ? 0.30 : 0.21;
     if (r < passengerEnd) return r < 0.08 + (passengerEnd - 0.08) * 0.65 ? 'shuttle' : 'bus';
-    const q = Math.random();
+    const q = this.rng.next();
     if (r < passengerEnd + (seg.trucky ? TRAFFIC_CFG.truckShareTrucky : TRAFFIC_CFG.truckShare)) {
       return q < 0.31 ? 'rig' : q < 0.49 ? 'tanker' : q < 0.74 ? 'long' : 'train';
     }
@@ -246,7 +285,7 @@ export class Traffic {
     for (const v of this.vs) if (!v.dead && !v.isPlayer && !v.incidentResponder) { count++; if (v.local) locals++; }
     if (count >= TRAFFIC_CFG.maxVehicles || (local && locals >= TRAFFIC_CFG.maxLocals)) return false;
     // Background departures cannot consume the camera-local pool, even after a long session.
-    const reserve = Math.min(TRAFFIC_CFG.maxLocals, Math.ceil(TRAFFIC_CFG.nearTarget * TRAFFIC_CFG.hubBoost), Math.floor(TRAFFIC_CFG.maxVehicles * 0.4));
+    const reserve = Math.min(TRAFFIC_CFG.maxLocals, Math.ceil(TRAFFIC_CFG.nearTarget * TRAFFIC_CFG.hubBoost) * this.views.length, Math.floor(TRAFFIC_CFG.maxVehicles * (this.views.length > 1 ? 0.8 : 0.4)));
     return local || count - locals < TRAFFIC_CFG.maxVehicles - reserve;
   }
   spawnNPC(seg: Seg, s: number, local: boolean, forceLane?: number, forceType?: VType, tight = false, speed?: number): Veh | null {
@@ -254,10 +293,10 @@ export class Traffic {
     const q = seg.path.at(s);
     const type = forceType ?? this.randType(seg, this.busyAt(q.x, q.y) > 1);
     const n = seg.lanes;
-    let lane = Math.floor(Math.random() * n);
+    let lane = Math.floor(this.rng.next() * n);
     const heavy = type === 'rig' || type === 'long' || type === 'train' || type === 'tanker' || type === 'bus' || type === 'shuttle';
-    if (heavy && n > 1 && lane < n - 2) lane = n - 1 - Math.floor(Math.random() * Math.min(2, n - 1));
-    if ((type === 'pod' || type === 'sport') && n > 2) lane = Math.floor(Math.pow(Math.random(), 1.8) * n);
+    if (heavy && n > 1 && lane < n - 2) lane = n - 1 - Math.floor(this.rng.next() * Math.min(2, n - 1));
+    if ((type === 'pod' || type === 'sport') && n > 2) lane = Math.floor(Math.pow(this.rng.next(), 1.8) * n);
     if (forceLane !== undefined) lane = forceLane;
     else if (this.dropping(seg, lane, s) || this.deadLane(seg, lane, s)) lane = Math.max(0, n - 1 - Math.max(seg.drop, seg.gain));
     const len = SPEC[type].cab + SPEC[type].trailers.reduce((a, t) => a + t + HITCH, 0);
@@ -275,30 +314,30 @@ export class Traffic {
       if (other === undefined) return null;
       lane = other;
     }
-    const v = new Veh(type, seg, s, lane, 0);
+    const v = new Veh(type, seg, s, lane, 0, this.rng);
     v.v = speed ?? Math.min(v.vDes, SPEEDS[seg.limitAt(s)]) * 0.9;
     v.local = local;
     // a ship leaving a hangar is hidden by the hangar floor until it reaches the door, so it needs no fade-in: with one
     // it was still see-through a hundred units outside, right behind a rig that had just undocked
     if (seg.depStation) v.age = 0.8;
-    v.reckless = type === 'pod' || type === 'sport' ? Math.random() < 0.5 : Math.random() < 0.03;
+    v.reckless = type === 'pod' || type === 'sport' ? this.rng.next() < 0.5 : this.rng.next() < 0.03;
     if (seg.kind !== 'avenue') {
       const options = this.net.stations.filter((st) => st !== seg.depStation);
       if (!options.length) return null;
-      v.dest = pick(options).id;
+      v.dest = this.rng.pick(options).id;
       this.reroute(v);
       if (!v.goal) return null;
-      if (!local && type !== 'police' && Math.random() < (type === 'mite' ? 0.12 : 0.3)) this.pickServices(v);
+      if (!local && type !== 'police' && this.rng.next() < (type === 'mite' ? 0.12 : 0.3)) this.pickServices(v);
       if (!v.goal) return null;
     }
     this.register(v);
     const truck = type === 'rig' || type === 'long' || type === 'tanker' || type === 'train';
-    if (truck && forceType === undefined && seg.kind === 'motorway' && Math.random() < TRAFFIC_CFG.convoyChance) this.convoy(v);
+    if (truck && forceType === undefined && seg.kind === 'motorway' && this.rng.next() < TRAFFIC_CFG.convoyChance) this.convoy(v);
     return v;
   }
   /** a few more trucks of the same outfit close behind (or ahead, at a gate), cruising at the leader's speed */
   private convoy(lead: Veh) {
-    const seg = lead.seg, k = 1 + Math.floor(Math.random() * 2) + (Math.random() < 0.3 ? 1 : 0);
+    const seg = lead.seg, k = 1 + Math.floor(this.rng.next() * 2) + (this.rng.next() < 0.3 ? 1 : 0);
     const spacing = lead.totLen + 46;
     const ahead = lead.s - spacing * k < 250;
     for (let i = 1; i <= k; i++) {
@@ -306,7 +345,7 @@ export class Traffic {
       if (s < 40 || s > seg.len - 300 || this.inAux(seg, s)) break;
       const f = this.spawnNPC(seg, s, lead.local, lead.lane, lead.type, true);
       if (!f) break;
-      f.variant = lead.variant; f.vDes = lead.vDes * rand(0.985, 1.0); f.dest = lead.dest; f.svcTarget = null; f.reckless = false; f.T = 0.5;
+      f.variant = lead.variant; f.vDes = lead.vDes * this.rng.rand(0.985, 1.0); f.dest = lead.dest; f.svcTarget = null; f.reckless = false; f.T = 0.5;
       this.reroute(f);
       f.v = lead.v;
     }
@@ -315,7 +354,7 @@ export class Traffic {
     const segs = new Set<Seg>([v.seg, ...v.route.map((t) => t.to)]);
     const opts = this.net.services.filter((sv) => segs.has(sv.host) && (sv.host !== v.seg || sv.exit.fromS > v.s + 1500));
     if (!opts.length) return;
-    v.svcTarget = pick(opts);
+    v.svcTarget = this.rng.pick(opts);
     this.reroute(v);
   }
   goalsFor(v: Veh): Goal[] {
@@ -324,20 +363,25 @@ export class Traffic {
     return this.net.stationGoals(this.net.byId[v.dest]);
   }
   reroute(v: Veh) {
-    if (v.isPlayer) { this.ctl.onRouteNeeded(v); return; }
+    if (v.isPlayer) { this.ctlOf(v).onRouteNeeded(v); return; }
     const goals = this.goalsFor(v);
     if (!goals.length) { v.route = []; v.goal = null; return; }
     const side = v.lane >= v.seg.lanes ? 1 : v.lane < 0 ? -1 : 0;
     const r = this.net.route(v.seg, v.s, goals, side, true);
-    v.routeRefresh = rand(8, 14);
+    v.routeRefresh = this.rng.rand(8, 14);
     v.route = r ? r.trans : [];
     v.goal = r ? r.goal : null;
   }
   populate() {
-    const initialTarget = Math.min(TRAFFIC_CFG.initialLocals, TRAFFIC_CFG.maxLocals, Math.ceil(TRAFFIC_CFG.nearTarget * this.busyAt(this.view.x, this.view.y)), Math.floor(TRAFFIC_CFG.maxVehicles * 0.4));
-    for (let i = 0; i < TRAFFIC_CFG.initialLocals && this.spawnRoom(true); i++) {
-      if (this.vs.filter(v => !v.dead && v.local).length >= initialTarget) break;
-      this.spawnLocal(true);
+    // each driver's neighbourhood is filled in turn
+    let before = 0;
+    for (const vw of this.views) {
+      const initialTarget = before + Math.min(TRAFFIC_CFG.initialLocals, TRAFFIC_CFG.maxLocals, Math.ceil(TRAFFIC_CFG.nearTarget * this.busyAt(vw.x, vw.y)), Math.floor(TRAFFIC_CFG.maxVehicles * 0.4));
+      for (let i = 0; i < TRAFFIC_CFG.initialLocals && this.spawnRoom(true); i++) {
+        if (this.vs.filter(v => !v.dead && v.local).length >= initialTarget) break;
+        this.spawnLocal(true, vw);
+      }
+      before = this.vs.filter(v => !v.dead && v.local).length;
     }
     // Round-robin roads AND their sections: the larger graph must not spend its entire budget on M1.
     const roads = new Map<string, { seg: Seg; phase: number; remaining: number }[]>();
@@ -345,7 +389,7 @@ export class Traffic {
       if (seg.kind !== 'motorway' && seg.kind !== 'avenue') continue;
       const gap = (seg.kind === 'avenue' ? 300 : (seg.trucky ? 1900 : 520) / Math.max(0.5, seg.density)) / TRAFFIC_CFG.density / 1.4;
       const sections = roads.get(seg.road) ?? [];
-      sections.push({ seg, phase: Math.random(), remaining: Math.max(0, Math.ceil((seg.len - 600) / gap)) });
+      sections.push({ seg, phase: this.rng.next(), remaining: Math.max(0, Math.ceil((seg.len - 600) / gap)) });
       roads.set(seg.road, sections);
     }
     while (roads.size && this.spawnRoom(false)) {
@@ -366,22 +410,24 @@ export class Traffic {
       }
     }
   }
-  private spawnLocal(init = false) {
-    // Initial locals fill the player's neighbourhood, not random distant hubs. Later arrivals stay out of view.
-    const vw = this.view, near = init ? 0 : vw.r + 250, far = vw.r + 1900;
+  private spawnLocal(init = false, vw: View = this.view) {
+    // Initial locals fill the driver's neighbourhood, not random distant hubs. Later arrivals stay out of view.
+    const near = init ? 0 : vw.r + 250, far = vw.r + 1900;
     const cands = this.localSegs.filter((seg) => vw.x > seg.path.minX - far && vw.x < seg.path.maxX + far && vw.y > seg.path.minY - far && vw.y < seg.path.maxY + far);
     if (!cands.length) return;
     for (let tries = 0; tries < 5; tries++) {
-      const seg = pick(cands);
+      const seg = this.rng.pick(cands);
       const centre = seg.path.nearest(vw.x, vw.y).s;
       const lo = Math.max(400, centre - far), hi = Math.min(seg.len - 500, centre + far);
       if (hi <= lo) continue;
-      const s = rand(lo, hi);
+      const s = this.rng.rand(lo, hi);
       const p = seg.path.at(s);
       const d = Math.hypot(p.x - vw.x, p.y - vw.y);
       if (d < near || d > far || this.inAux(seg, s)) continue;
+      // never pop in where another driver can see it
+      if (!init && this.views.length > 1 && this.views.some((w) => Math.hypot(p.x - w.x, p.y - w.y) < w.r + 250)) continue;
       // quieter stretches between the hubs; haulage roads keep their own lower density
-      if (Math.random() > Math.min(1, this.busyAt(p.x, p.y)) * Math.max(0.5, seg.density)) continue;
+      if (this.rng.next() > Math.min(1, this.busyAt(p.x, p.y)) * Math.max(0.5, seg.density)) continue;
       this.spawnNPC(seg, s, true);
       return;
     }
@@ -402,16 +448,16 @@ export class Traffic {
     for (const sv of this.net.services) this.svcUpdate(sv);
     // level of detail: ships well outside the view take one big step every fourth update instead of four small ones
     this.frame++;
-    const vw = this.view, farR = vw.r + 2500, slot = this.frame & 3;
+    const slot = this.frame & 3;
     for (const v of this.vs) {
       if (v.dead) continue;
-      v.far = !v.isPlayer && (Math.abs(v.x - vw.x) > farR || Math.abs(v.y - vw.y) > farR);
-      if (v.far && (v.id & 3) !== slot) continue;
+      v.far = !v.isPlayer && this.views.every((vw) => Math.abs(v.x - vw.x) > vw.r + 2500 || Math.abs(v.y - vw.y) > vw.r + 2500);
+      if (v.far && v.lod !== slot) continue;
       this.plan(v);
     }
     for (const v of this.vs) {
       if (v.dead) continue;
-      if (v.far) { if ((v.id & 3) === slot) this.move(v, dt * 4); } else this.move(v, dt);
+      if (v.far) { if (v.lod === slot) this.move(v, dt * 4); } else this.move(v, dt);
     }
     // Transitions changed segment membership: decisions and spawns must see the current occupancy.
     this.indexVehicles();
@@ -430,7 +476,7 @@ export class Traffic {
           else v.routeRefresh = 2;
         }
         v.decideT -= dt;
-        if (v.decideT <= 0) { v.decideT = 0.35 + Math.random() * 0.3; this.decide(v); }
+        if (v.decideT <= 0) { v.decideT = 0.35 + this.rng.next() * 0.3; this.decide(v); }
         this.npcStates(v, dt);
       }
       this.pending(v, dt);
@@ -447,40 +493,42 @@ export class Traffic {
       const dock = sp.seg.kind !== 'avenue';
       if (dock && this.burst[i] > 0) {
         // a convoy rolling out of the hangar: ships leave a second or so apart at a crawl and bunch up on the way out
-        this.spawnT[i] = rand(0.7, 1.2);
+        this.spawnT[i] = this.rng.rand(0.7, 1.2);
         if (this.spawnNPC(sp.seg, 25, false, undefined, undefined, false, 70)) this.burst[i]--;
         return;
       }
-      this.spawnT[i] = (sp.rate * rand(0.6, 1.5) * (dock ? 1.05 : 1)) / TRAFFIC_CFG.density;
-      if (dock && Math.random() < 0.22) this.burst[i] = 2 + Math.floor(Math.random() * 4);
+      this.spawnT[i] = (sp.rate * this.rng.rand(0.6, 1.5) * (dock ? 1.05 : 1)) / TRAFFIC_CFG.density;
+      if (dock && this.rng.next() < 0.22) this.burst[i] = 2 + Math.floor(this.rng.next() * 4);
       this.spawnNPC(sp.seg, 25, false);
     });
     this.localT -= dt;
     if (this.localT <= 0) {
       this.localT = 0.12;
-      const vw = this.view, far = vw.r + 1900;
-      let locals = 0, near = 0;
-      for (const v of this.vs) {
-        if (v.dead || v.isPlayer) continue;
-        if (v.local) locals++;
-        if (Math.abs(v.x - vw.x) < far && Math.abs(v.y - vw.y) < far && Math.hypot(v.x - vw.x, v.y - vw.y) < far) near++;
-      }
-      const want = TRAFFIC_CFG.nearTarget * this.busyAt(vw.x, vw.y);
-      if (near < want && locals < TRAFFIC_CFG.maxLocals && this.spawnRoom(true)) {
-        this.spawnLocal();
-        if (near < want * 0.6) this.spawnLocal();
+      for (const vw of this.views) {
+        const far = vw.r + 1900;
+        let locals = 0, near = 0;
+        for (const v of this.vs) {
+          if (v.dead || v.isPlayer) continue;
+          if (v.local) locals++;
+          if (Math.abs(v.x - vw.x) < far && Math.abs(v.y - vw.y) < far && Math.hypot(v.x - vw.x, v.y - vw.y) < far) near++;
+        }
+        const want = TRAFFIC_CFG.nearTarget * this.busyAt(vw.x, vw.y);
+        if (near < want && locals < TRAFFIC_CFG.maxLocals && this.spawnRoom(true)) {
+          this.spawnLocal(false, vw);
+          if (near < want * 0.6) this.spawnLocal(false, vw);
+        }
       }
     }
   }
 
   // ---------- dock gates ----------
-  addGate(seg: Seg, s: number) { this.gates.push({ seg, s, t: rand(0.5, 2), busy: 0, calm: rand(25, 90), held: 0 }); }
+  addGate(seg: Seg, s: number) { this.gates.push({ seg, s, t: this.rng.rand(0.5, 2), busy: 0, calm: this.rng.rand(25, 90), held: 0 }); }
 
   private gateUpdate(dt: number) {
     for (const g of this.gates) {
       g.t -= dt; g.calm -= dt;
       if (g.busy > 0) g.busy -= dt;
-      else if (g.calm <= 0) { g.busy = rand(8, 16); g.calm = rand(70, 150); }
+      else if (g.calm <= 0) { g.busy = this.rng.rand(8, 16); g.calm = this.rng.rand(70, 150); }
       let next: Veh | null = null, held = 0;
       for (const v of g.seg.veh) { // sorted by s, so the last match is the ship at the head of the queue
         if (v.isPlayer || v.emergency || v.resp || v.state !== 'drive' || v.gateDone === g) continue;
@@ -493,7 +541,7 @@ export class Traffic {
       // wave the head of the queue through once it is at (or crawling up to) the barrier; a free gate admits on arrival
       if (next && g.t <= 0 && (next.s > g.s - 90 || next.v < 30)) {
         next.gate = null; next.gateDone = g; next.stopAt = null;
-        g.t = g.busy > 0 ? rand(2.4, 4.2) : rand(0.9, 1.8);
+        g.t = g.busy > 0 ? this.rng.rand(2.4, 4.2) : this.rng.rand(0.9, 1.8);
       }
     }
   }
@@ -517,7 +565,7 @@ export class Traffic {
 
   private stopApplies(v: Veh, st: Stop): boolean {
     const state = st.sig.state(st.group);
-    if (v.isPlayer) return this.ctl.obeySignal(v, st, state);
+    if (v.isPlayer) return this.ctlOf(v).obeySignal(v, st, state);
     if (state === 'G') return false;
     if (state === 'R') return true;
     return st.s - v.s > (v.v * v.v) / (2 * v.bComf * 1.3);
@@ -615,7 +663,7 @@ export class Traffic {
         }
       }
     }
-    if (v.isPlayer) { const e = this.ctl.extraGap(v); if (e < gap) { gap = Math.max(0.5, e); lv = 0; } }
+    if (v.isPlayer) { const e = this.ctlOf(v).extraGap(v); if (e < gap) { gap = Math.max(0.5, e); lv = 0; } }
     return { gap, lv };
   }
 
@@ -623,7 +671,7 @@ export class Traffic {
     const seg = v.seg;
     if (v.state === 'crashed') { v.acc = v.v > 0.5 ? -430 : 0; v.braking = true; v.leadGap = Infinity; return; }
     let vd: number;
-    if (v.isPlayer) vd = this.ctl.desired(v);
+    if (v.isPlayer) vd = this.ctlOf(v).desired(v);
     else {
       vd = Math.min(v.vDes, SPEEDS[seg.limitAt(v.s)] * (FAST[v.type] ?? 1));
       if (v.emergency) vd = v.vDes;
@@ -647,7 +695,7 @@ export class Traffic {
       const ss = 9 + Math.max(0, v.v * v.T + (v.v * dv) / (2 * Math.sqrt(v.aMax * v.bComf)));
       a -= v.aMax * (ss / gap) ** 2;
     }
-    if (v.isPlayer) { const bm = this.ctl.brakeMin(v); if (bm !== null) a = Math.min(a, bm); }
+    if (v.isPlayer) { const bm = this.ctlOf(v).brakeMin(v); if (bm !== null) a = Math.min(a, bm); }
     if (vd === 0 && v.v < 25) a = Math.min(a, -60);
     v.acc = clamp(a, v.isPlayer ? -v.maxBrake : -700, v.aMax);
     v.braking = v.acc < -35 || (v.v < 4 && vd < 5);
@@ -681,7 +729,7 @@ export class Traffic {
     v.alpha = clamp(al, 0, 1);
     if (!v.isPlayer && (seg.arrStation || seg.despawn) && !seg.endT && v.s > seg.len - 15) v.dead = true;
     if (v.local && !v.isPlayer && v.age > 3 && v.state === 'drive' && !v.emergency) {
-      const dx = v.x - this.view.x, dy = v.y - this.view.y, dd = Math.hypot(dx, dy);
+      const vw = this.nearestView(v.x, v.y), dx = v.x - vw.x, dy = v.y - vw.y, dd = Math.hypot(dx, dy);
       // locals are recycled once they are well out of sight, or out of sight and driving away
       const away = dx * Math.cos(v.h) + dy * Math.sin(v.h) > 0;
       if (dd > this.view.r + 2600 || (dd > this.view.r + 500 && away)) v.dead = true;
@@ -736,7 +784,7 @@ export class Traffic {
       this.releasePump(v);
       if (!v.isPlayer) { v.svcTarget = null; v.route = []; this.reroute(v); return; }
     }
-    if (v.isPlayer) this.ctl.onTrans(v, t);
+    if (v.isPlayer) this.ctlOf(v).onTrans(v, t);
     if (v.route.length && v.route[0] === t) v.route.shift();
     else if (v.route.length || v.goal) this.reroute(v);
   }
@@ -783,12 +831,12 @@ export class Traffic {
       v.stopT -= dt;
       if (v.stopT <= 0) { v.goShoulder = false; v.state = 'leave'; v.siren = false; v.decideT = 0; v.stopAt = null; v.partner = null; }
     }
-    if (seg.svc && v.pump >= 0 && !v.pumpDone && v.state === 'drive' && v.v < 3 && v.s > seg.svc.pumpS - 18) { v.state = 'fuel'; v.wait = rand(3, 6.5); }
+    if (seg.svc && v.pump >= 0 && !v.pumpDone && v.state === 'drive' && v.v < 3 && v.s > seg.svc.pumpS - 18) { v.state = 'fuel'; v.wait = this.rng.rand(3, 6.5); }
     if (v.state === 'fuel') { v.wait -= dt; if (v.wait <= 0) { v.state = 'drive'; v.pumpDone = true; } }
     if (v.state === 'park' && v.lane !== seg.lanes && v.pend === null) { this.freeSlot(v); v.state = 'drive'; v.wantLayby = null; }
     if (v.state === 'park' && v.lane === seg.lanes && v.v < 2 && v.slot >= 0) {
       const z = seg.auxAt(v.s, 1);
-      if (z && z.slots && v.s > z.slots[v.slot].s - 26) { v.state = 'parked'; v.wait = rand(5, 14); }
+      if (z && z.slots && v.s > z.slots[v.slot].s - 26) { v.state = 'parked'; v.wait = this.rng.rand(5, 14); }
       else if (!z) { this.freeSlot(v); v.state = 'leave'; }
     }
     if (v.state === 'parked') { v.wait -= dt; if (v.wait <= 0) { this.freeSlot(v); v.state = 'leave'; v.wantLayby = null; v.decideT = 0; } }
@@ -868,7 +916,7 @@ export class Traffic {
           // a held player only ever go to the outer edge (#51)
           const ok = seg.stripAt(p) === 'emergency' ? seg.admits(p, v.emergency ? 'emergency' : 'through')
             : (z && v.s < z.s1 - 25) || ((v.goShoulder || (v.isPlayer && v.state === 'held')) && p === seg.lanes) || seg.admits(p, v.emergency ? 'emergency' : 'through');
-          if (!ok) { v.pend = null; if (v.isPlayer) this.ctl.onBlocked('nolane'); }
+          if (!ok) { v.pend = null; if (v.isPlayer) this.ctlOf(v).onBlocked('nolane'); }
         }
       }
     }
@@ -876,7 +924,7 @@ export class Traffic {
       v.pendT -= dt;
       if (v.pendT <= 0) {
         if (this.safe(v, v.pend)) {
-          v.lane = v.pend; v.pend = null; v.lcCool = (v.reckless ? 1.0 : 2.5) + Math.random() * 2; v.lastLC = this.clock; v.squeeze = false;
+          v.lane = v.pend; v.pend = null; v.lcCool = (v.reckless ? 1.0 : 2.5) + this.rng.next() * 2; v.lastLC = this.clock; v.squeeze = false;
           // a stop gives up only after a while without progress: crossing ten lanes to the shoulder takes longer than that (#51)
           if (v.goShoulder) v.giveUp = 0;
         }
@@ -886,7 +934,7 @@ export class Traffic {
           if (v.pendWait > (v.pendMand ? (v.isPlayer ? (aux ? 3.5 : 1.4) : 12) : 2.5)) {
             const dir = Math.sign(v.pend - v.lane);
             v.pend = null; v.squeeze = false;
-            if (v.isPlayer) this.ctl.onBlocked(aux ? 'nolane' : 'busy', dir);
+            if (v.isPlayer) this.ctlOf(v).onBlocked(aux ? 'nolane' : 'busy', dir);
           }
         }
       }
@@ -896,21 +944,22 @@ export class Traffic {
     else if (!seg.freeLat) v.sig = Math.sign(v.targetLat() - v.lat);
   }
 
-  /** the player's rig touching another ship: report it to the incident manager */
+  /** a driver's rig touching another ship: report it to the incident manager */
   private collide(dt: number) {
-    const p = this.player;
-    if (!p || p.dead || p.state === 'crashed') return;
-    if (this.bumpCool > 0) { this.bumpCool -= dt; return; }
-    const seg = p.seg;
-    if (seg.kind !== 'motorway' && seg.kind !== 'ramp') return;
-    for (const o of seg.veh) {
-      if (o === p || o.dead || o.alpha < 0.6) continue;
-      if (Math.abs(o.lat - p.lat) > (o.w + p.w) / 2 - 1.5) continue;
-      if (p.s < o.s - o.totLen + 1 || o.s < p.s - p.totLen + 1) continue;
-      const rv = Math.hypot(p.v - o.v, p.latVel - o.latVel);
-      this.bumpCool = 2.5;
-      this.onCollide(p, o, rv);
-      break;
+    for (const p of this.players) {
+      if (p.dead || p.state === 'crashed') continue;
+      if (p.bumpCool > 0) { p.bumpCool -= dt; continue; }
+      const seg = p.seg;
+      if (seg.kind !== 'motorway' && seg.kind !== 'ramp') continue;
+      for (const o of seg.veh) {
+        if (o === p || o.dead || o.alpha < 0.6) continue;
+        if (Math.abs(o.lat - p.lat) > (o.w + p.w) / 2 - 1.5) continue;
+        if (p.s < o.s - o.totLen + 1 || o.s < p.s - p.totLen + 1) continue;
+        const rv = Math.hypot(p.v - o.v, p.latVel - o.latVel);
+        p.bumpCool = 2.5;
+        this.onCollide(p, o, rv);
+        break;
+      }
     }
   }
 
@@ -970,7 +1019,7 @@ export class Traffic {
         const d = z.s0 - v.s;
         if (d > 150 && d < 900) {
           v.laybyChecked = z;
-          if (Math.random() < (v.trailers.length ? 0.35 : 0.12) && z.slots!.some((sl) => !sl.occ)) v.wantLayby = z;
+          if (this.rng.next() < (v.trailers.length ? 0.35 : 0.12) && z.slots!.some((sl) => !sl.occ)) v.wantLayby = z;
         }
       }
     }
@@ -996,7 +1045,7 @@ export class Traffic {
     if (v.lane < n - 1 && !leftExitSoon && !this.dropping(seg, v.lane + 1, v.s + 1500) && !this.deadLane(seg, v.lane + 1, v.s)) {
       const ahead = this.laneGapAhead(v, v.lane + 1);
       const keen = fastOne ? 0.04 : v.type === 'mite' || v.type === 'police' || v.type === 'taxi' ? 0.25 : 0.7;
-      if (ahead > v.v * 4 + 140 && !leadSlow && this.safe(v, v.lane + 1) && Math.random() < keen) this.ask(v, v.lane + 1, false);
+      if (ahead > v.v * 4 + 140 && !leadSlow && this.safe(v, v.lane + 1) && this.rng.next() < keen) this.ask(v, v.lane + 1, false);
     }
   }
 }

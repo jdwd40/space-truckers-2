@@ -1,64 +1,117 @@
 import { vi } from 'vitest';
-import { WorldScene, STATION_R } from './world';
-import { Network, type Station } from './network';
-import { Traffic } from './traffic';
-import { edgeS } from './render';
+import { WorldScene } from './world';
+import { Network, type Station, type Seg } from './network';
+import { Sim, Driver, STEP, newDriverState, type DriverState, type SimEvent } from './sim/sim';
 import { G, type Job } from './state';
-import { board } from './test-phaser';
 
-/** the world's fixed simulation step, in seconds */
-export const STEP = 0.02;
+export { STEP };
+
+/** the career the headless tests start from: one delivery done, no money, a full tank, no upgrades, ready to drive */
+export function starterState(): DriverState {
+  return { ...newDriverState(), deliveries: 1, money: 0, earned: 0, fuel: 1, pax: 0, job: null, mode: 'drive', braking: true, speedSet: 0 };
+}
+/** put a career's values into a state in place (the solo globals keep their identity, and `up` stays the same object) */
+export function resetState(st: DriverState, to: DriverState = starterState()) {
+  const { up, ...rest } = to;
+  Object.assign(st, rest);
+  Object.assign(st.up, up);
+}
+
+export interface HeadlessOptions {
+  /** the simulation's seed (every run of a test sees the same world) */
+  seed?: number;
+  /** keep the AI traffic (off by default: a rig alone on the roads drives the same every time) */
+  traffic?: boolean;
+  /** keep the incidents (off by default) */
+  incidents?: boolean;
+  /** place roadworks (off by default) */
+  roadworks?: boolean | number;
+  /** the driver's state: the solo globals `G` by default, so the tests see what the HUD sees */
+  state?: DriverState;
+}
 
 /**
- * A headless world for driving tests (with Phaser stubbed by `test-phaser`): the real network, no AI traffic and no
- * incidents, and a starter rig (one small trailer, no upgrades, a full tank) waiting at the first gate of station `at`.
+ * A headless world for driving tests: the real network in a seeded `Sim`, no AI traffic and no incidents unless asked
+ * for, and a starter rig (no trailer yet, no upgrades, a full tank) waiting at the first gate of station `at`. The solo
+ * `WorldScene` is attached around it with Phaser stubbed (load `test-phaser` with
+ * `vi.mock('phaser', async () => (await import('./test-phaser')).phaserStub)`), so what the HUD and the map read from
+ * the scene is what the simulation holds.
  */
-export function headlessWorld(at: string) {
+export function headlessWorld(at: string, opts: HeadlessOptions = {}) {
   vi.stubGlobal('window', {});
-  vi.spyOn(Math, 'random').mockReturnValue(0.99); // no remote pickups on the board
-  const scene = new WorldScene(), net = new Network();
-  scene.net = net;
-  scene.traffic = new Traffic(net, scene);
-  scene.traffic.localT = Infinity; scene.traffic.spawnT.fill(Infinity);
-  scene.inc = { update() {}, hazardAhead: () => null, playerIncident: () => null, laneBlockedAhead: () => false, inSlowZone: () => false } as any;
-  (scene as any).favours = { onExit() {}, onDocked() {}, prompt: () => '' };
+  const sim = new Sim({ seed: opts.seed ?? 7, roadworks: opts.roadworks ?? false });
+  if (!opts.traffic) { sim.traffic.localT = Infinity; sim.traffic.spawnT.fill(Infinity); }
+  if (!opts.incidents) sim.inc.spawnT = sim.inc.stopT = Infinity;
+  const net = sim.net, station = net.byId[at];
+  const st = opts.state ?? G;
+  if (st === G) resetState(G);
+  const driver = sim.addDriver('test', st, station);
+  if (opts.traffic) sim.populate();
+  const scene = new WorldScene();
+  scene.attach(sim); scene.attachDriver(driver);
+  scene.favours = { prompt: () => '', onExit() {}, onDocked() {}, act() {}, update() {}, draw() {} } as any;
   vi.spyOn(scene as any, 'drawRoute').mockImplementation(() => {});
   vi.spyOn(scene as any, 'buildUnits').mockImplementation(() => {});
-  for (const st of net.stations) for (const seg of st.arr) scene.dockS.set(seg, edgeS(seg, st, STATION_R, true) - 70);
-  const station = net.byId[at];
-  scene.player = scene.traffic.add('player', station.dep[0], 150, station.dep[0].lanes - 1, 0);
-  scene.traffic.player = scene.player;
-  scene.player.gfx = {};
-  scene.baseAMax = scene.player.aMax;
-  scene.station = station;
-  (scene as any).computeCosts();
-  G.deliveries = 1; G.earned = 0; G.money = 0; G.fuel = 1; G.pax = 0;
-  return { scene, net, station };
+  vi.spyOn(scene as any, 'addVis').mockImplementation(() => {});
+  vi.spyOn(scene as any, 'drawPax').mockImplementation(() => {});
+  driver.veh.gfx = {};
+  return { scene, sim, driver, net, station, player: driver.veh };
 }
+export type Headless = ReturnType<typeof headlessWorld>;
 
 /** the first contract the job board at `from` offers to deliver to station `toId`, in the starter rig's cargo class */
 export function boardContract(scene: WorldScene, from: Station, toId: string): Job {
-  board.first = toId;
+  // the board shuffles its destinations; put the wanted one first for this board only
+  const shuffle = vi.spyOn(scene.sim.rng, 'shuffle').mockImplementation(<T,>(a: readonly T[]) => [...a].sort((x, y) => Number((y as { id: string }).id === toId) - Number((x as { id: string }).id === toId)));
   const job = scene.makeJobs(from)[0];
+  shuffle.mockRestore();
   job.cls = 0;
   return job;
 }
 
 /** drive at the posted limit: pick the speed setting for the lowest limit within braking distance ahead */
 export function holdLimit(scene: WorldScene) {
-  const p = scene.player, ahead = scene.net.place(p.seg, p.s + 450);
-  G.braking = false;
-  G.speedSet = Math.min(p.seg.limitAt(p.s), ahead.seg.limitAt(ahead.s));
+  const p = scene.player, ahead = scene.net.place(p.seg, p.s + 450), st = scene.driver.st;
+  st.braking = false;
+  st.speedSet = Math.min(p.seg.limitAt(p.s), ahead.seg.limitAt(ahead.s));
 }
 
-/** one step of the world: due timers, then what the driver does (`drive`), the traffic, the contract clock and the rig */
-export function tick(scene: WorldScene, drive: (scene: WorldScene) => void, dt = STEP) {
-  for (const q of scene.pending) q.t -= dt;
-  const due = scene.pending.filter((q) => q.t <= 0);
-  if (due.length) { scene.pending = scene.pending.filter((q) => q.t > 0); for (const q of due) q.fn(); }
+/** one step of the world: what the driver does (`drive`), then the simulation, then the scene applies the events */
+export function tick(scene: WorldScene, drive: (scene: WorldScene) => void = () => {}, dt = STEP) {
   drive(scene);
-  const p = scene.player, prevS = p.s, prevSeg = p.seg;
-  scene.traffic.update(dt);
-  if (G.job && G.mode === 'drive') G.job.elapsed += dt;
-  (scene as any).playerLogic(dt, prevS, prevSeg);
+  scene.sim.step(dt);
+  scene.drainEvents();
+}
+
+/** step for up to `seconds`, stopping early once `until` holds; returns whether it did */
+export function stepUntil(scene: WorldScene, seconds: number, until?: () => boolean, drive: (scene: WorldScene) => void = () => {}) {
+  for (let t = 0; t < seconds; t += STEP) {
+    tick(scene, drive);
+    if (until?.()) return true;
+  }
+  return false;
+}
+
+/** put the rig somewhere on the road, driving, as if it had got there itself */
+export function placeRig(scene: WorldScene, seg: Seg, s: number, v = 215, lane = seg.lanes - 1) {
+  const p = scene.player;
+  p.seg = seg; p.s = s; p.lane = lane; p.lat = seg.laneLat(lane); p.v = v; p.pend = null; p.sig = 0; p.state = 'drive';
+  p.resetTrail(); p.prevSeg = null; p.prevS = 0; p.enterS = s;
+  scene.driver.pstate = 'drive'; scene.driver.station = null;
+  scene.driver.st.mode = 'drive'; scene.driver.st.braking = false; scene.driver.st.speedSet = 3;
+  scene.computeRoute(false);
+}
+
+/** a map point just beside a road's centre line, a fraction `f` of the way along it */
+export function onRoad(net: Network, name: string, f: number) {
+  const c = net.roads.find((r) => r.name === name)!.c, q = c.at(c.len * f);
+  return { x: q.x + 20, y: q.y + 10 };
+}
+
+/** collect the events of a driver as they happen */
+export function recordEvents(driver: Driver): SimEvent[] {
+  const out: SimEvent[] = [];
+  const emit = driver.emit.bind(driver);
+  driver.emit = (e) => { out.push(e); emit(e); };
+  return out;
 }

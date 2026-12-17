@@ -1,25 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-vi.mock('phaser', () => ({ default: { Events: { EventEmitter: class { emit() {} } }, Scene: class {} } }));
-import { WorldScene } from './world';
-import { Network } from './network';
-import { Traffic } from './traffic';
+vi.mock('phaser', async () => (await import('./test-phaser')).phaserStub);
+import type { WorldScene } from './world';
 import { G } from './state';
+import { headlessWorld, placeRig } from './test-world';
 
 /** a headless world with the rig driving on M1 among real traffic, on a screen of the given size */
 function drivingWorld(width = 1280, height = 720) {
-  const scene = new WorldScene(), net = new Network();
+  const { scene, net } = headlessWorld('terra');
   const seg = net.roads.find((r) => r.name === 'M1')!.f[1];
-  scene.net = net;
-  scene.traffic = new Traffic(net, scene);
-  scene.player = scene.traffic.add('player', seg, 3000, seg.lanes - 1, 250);
-  scene.traffic.player = scene.player;
+  G.mode = 'drive';
+  G.job = { from: 'terra', to: 'jove', stage: 'deliver', cls: 0, elapsed: 12.5 } as any;
+  placeRig(scene, seg, 3000, 250);
   for (let i = 0; i < 6; i++) scene.traffic.add('van', seg, 3400 + i * 300, i % seg.lanes, 200);
-  scene.pstate = 'drive';
   const cam = { width, height, zoom: 0.9, rotation: 1.2, midPoint: { x: scene.player.x, y: scene.player.y } };
   (scene as any).cameras = { main: cam };
   (scene as any).scale = { width, height };
-  G.mode = 'drive';
-  G.job = { from: 'terra', to: 'jove', stage: 'deliver', cls: 0, elapsed: 12.5 } as any;
   scene.after(3, () => {});
   return { scene, net, cam };
 }
@@ -34,7 +29,7 @@ function snapshot(scene: WorldScene, cam: { zoom: number; rotation: number; midP
   };
 }
 
-afterEach(() => { G.paused = false; G.job = null; G.mode = 'title'; vi.restoreAllMocks(); });
+afterEach(() => { G.paused = false; G.job = null; G.mode = 'title'; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('sector map in the headless world', () => {
   it('pauses the simulation and camera while open and resumes exactly where it was on close', () => {
