@@ -84,4 +84,39 @@ describe('two drivers in one simulation', () => {
     expect(b.veh.state).not.toBe('crashed');
     expect(['drive', 'docking']).toContain(b.pstate); // wherever its own run has got to
   }, 120_000);
+
+  it('credits both drivers once when their rigs crash into each other: each clock gets its extra time, the fee lands on the one at fault', () => {
+    const w = run(31, 1), [a, b] = w.drivers;
+    // both rigs driving on the same stretch of road, b stopped in a's lane just ahead
+    const seg = a.veh.seg;
+    for (const d of w.drivers) { d.st.mode = 'drive'; d.pstate = 'drive'; d.station = null; d.st.job = { id: `${d.id}-job`, cargo: 'Crates', from: 'harbor', to: 'kestrel', cls: 0, pay: 100, dist: 1000, stage: 'deliver', target: 300, elapsed: 0 } as never; }
+    b.veh.seg.veh.splice(b.veh.seg.veh.indexOf(b.veh), 1);
+    b.veh.seg = seg; b.veh.s = a.veh.s + 60; b.veh.lane = a.veh.lane; b.veh.lat = seg.laneLat(b.veh.lane); b.veh.v = 0; b.veh.resetTrail(); seg.veh.push(b.veh);
+    b.st.braking = true; b.st.speedSet = 0;
+    a.st.braking = false; a.st.speedSet = 5; a.veh.v = 250; a.veh.resetTrail();
+    w.sim.traffic.localT = Infinity; w.sim.traffic.spawnT.fill(Infinity); w.sim.inc.spawnT = w.sim.inc.stopT = Infinity;
+    const got = w.drivers.map(() => [] as SimEvent[]);
+    const moneyBefore = w.drivers.map((d) => d.st.money);
+    let released = 0;
+    for (let i = 0; i < 20000 && released < 2; i++) {
+      w.sim.step(STEP);
+      w.drivers.forEach((d, j) => { for (const e of d.drain()) { got[j].push(e); if (e.kind === 'toast' && /All fixed/.test(e.msg)) released++; } });
+    }
+    expect(released).toBe(2);
+    const inc = w.sim.inc.list.find((i) => i.cas.includes(a.veh))!;
+    expect(inc.cas).toEqual([a.veh, b.veh]);
+    for (const [j, d] of w.drivers.entries()) {
+      const toasts = got[j].filter((e) => e.kind === 'toast').map((e) => (e as { msg: string }).msg);
+      expect(toasts.filter((m) => m.startsWith('💥 Accident')), d.id).toHaveLength(1);
+      expect(toasts.filter((m) => /All fixed/.test(m)), d.id).toHaveLength(1);
+      expect(got[j].filter((e) => e.kind === 'track' && e.name === 'death'), d.id).toHaveLength(1);
+      expect(d.st.job!.target, d.id).toBe(325);
+      expect(d.veh.state, d.id).toBe('drive');
+    }
+    // a ran into b from behind: a pays, b does not
+    expect(a.st.money).toBeLessThan(moneyBefore[0]);
+    expect(b.st.money).toBe(moneyBefore[1]);
+    expect(a.st.fines).toBeGreaterThan(0);
+    expect(b.st.fines).toBe(0);
+  }, 120_000);
 });

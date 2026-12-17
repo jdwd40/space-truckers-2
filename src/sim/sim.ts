@@ -939,8 +939,8 @@ export class Sim {
       for (const seg of st.dep) this.traffic.addGate(seg, edgeS(seg, st, STATION_R, false) + 170);
     }
     this.inc = new Incidents(this.net, this.traffic, {
-      playerCrashed: (inc, atFault, other, fee) => this.driverOf(inc.cas.find((v) => v.isPlayer))?.onCrashed(inc, atFault, other, fee),
-      playerReleased: (inc) => this.driverOf(inc.cas.find((v) => v.isPlayer))?.onReleased(inc),
+      playerCrashed: (rig, inc, atFault, other, fee) => this.driverOf(rig)?.onCrashed(inc, atFault, other, fee),
+      playerReleased: (rig, inc) => this.driverOf(rig)?.onReleased(inc),
       bump: (rig, fee, atFault, _o, saved) => this.driverOf(rig)?.onBump(fee, atFault, saved),
     });
     this.computeCosts();

@@ -29,24 +29,32 @@ What used to be `WorldScene` fields, the global `G` and the single `Traffic.play
   `Traffic.view` remain as accessors for the first driver.
 - `Veh.ctl`: the controller of a rig (its `Driver`), so each rig follows its own driver's settings.
 - `Veh.bumpCool`: the collision cool-down, per rig.
-- `Incidents` takes the rig in every hook (`bump(rig, …)`), picks the driver an incident is staged for in turn, and
-  dispatches responders and traffic stops relative to the nearest view. `playerIncident(rig)` and
-  `playerBreakdown(rig)` take the rig.
+- `Incidents` takes the rig in every hook (`playerCrashed(rig, …)`, `playerReleased(rig, …)`, `bump(rig, …)`), once
+  per player rig involved: when two drivers' rigs crash into each other both are casualties of the one scene, each
+  driver gets its own crash and release (and its own +25 s), and the fee lands on the one at fault. It picks the driver
+  an incident is staged for in turn, and dispatches responders and traffic stops relative to the nearest view.
+  `playerIncident(rig)` and `playerBreakdown(rig)` take the rig.
 - World time is `Sim.clk`; a driver's timers (`after`) run on it and freeze when the host pauses.
 
 ## Adapter boundaries
 
 `WorldScene` (`src/world.ts`) is the solo adapter. It owns drawing, the camera, zones, favours, outposts and set
 pieces, the escort sprite, telemetry and the HUD bus. It creates the `Sim`, adds the one driver bound to `G`, and
-each frame steps the simulation in fixed steps, then applies the drained events (`handle`). Its former rule methods
+each frame calls `advance(dt)`: the fixed steps owed for the frame, then the drained events applied to the
+presentation (`handle`). `advance` is the seam the tests drive the scene through. Its former rule methods
 are thin delegates to the `Driver` so the UI, radio, sector map and route panel keep calling `scene.setSpeed`,
 `scene.acceptJob`, `scene.routeComparison` and the rest unchanged.
 
 The headless tests build the same scene around a `Sim` with Phaser stubbed (`src/test-world.ts`), so what the HUD
-reads is what the simulation holds. `src/sim/parity.test.ts` runs one seeded input trace through the bare `Sim` and
-through the adapter and compares, step by step: position, lane and pending lane change, speed, trailers, the
-driver's state, the lanes closed by roadworks and incidents, the traffic around the rig, the incident list and every
-event. `src/sim/two-drivers.test.ts` runs two drivers on different roads in one world.
+reads is what the simulation holds. `src/sim/parity.test.ts` runs one scripted, seeded scenario (Harbor Prime to
+Kestrel Station among traffic, incidents and roadworks: a lay-by stop that loads hitch-hikers, a collision with a
+ship stopped in the lane, the wait for the crew and the release, docking and delivery) through the bare `Sim` and
+through the scene's own inputs (`setSpeed`, `laneChange`, `acceptJob`) and `advance` at 20 ms frames, and compares
+step by step: position, lane and pending lane change, speed, trailers, the driver's state and contract, the lanes
+closed by roadworks and incidents, the traffic around the rig, the incident list and every event. It asserts each
+of those outcomes happened. The same file checks pause through `G.paused` and the legacy `spacetrucker-v1` profile
+through the adapter. `src/sim/two-drivers.test.ts` runs two drivers on different roads in one world, and two rigs in
+one crash.
 
 ## Presentation-only differences
 

@@ -24,10 +24,10 @@ export interface Incident {
   /** another incident the crews deal with first; no police or rescue truck is dispatched for this one until it is released */
   waitFor: Incident | null;
 }
-/** what happens to a driver's rig: the rig is the casualty in `inc.cas` that is a player, or `rig` for a bump */
+/** what happens to a driver's rig: called once per player rig involved, with that rig */
 export interface IncHooks {
-  playerCrashed(inc: Incident, atFault: boolean, other: Veh | null, fee: number): void;
-  playerReleased(inc: Incident, waited: number): void;
+  playerCrashed(rig: Veh, inc: Incident, atFault: boolean, other: Veh | null, fee: number): void;
+  playerReleased(rig: Veh, inc: Incident, waited: number): void;
   bump(rig: Veh, fee: number, atFault: boolean, other: Veh, saved: boolean): void;
 }
 
@@ -171,7 +171,7 @@ export class Incidents {
     for (const v of inc.cas) {
       if (v.dead) continue;
       v.hazard = false; v.smoke = false; v.crashAng = 0; v.goShoulder = false;
-      if (v.isPlayer) { v.state = 'drive'; this.hooks.playerReleased(inc, inc.waited); }
+      if (v.isPlayer) { v.state = 'drive'; this.hooks.playerReleased(v, inc, inc.waited); }
       else { v.state = 'leave'; v.decideT = 0; v.vDes = Math.max(v.vDes, 230); }
     }
     for (const r of [inc.police, inc.tow]) {
@@ -337,7 +337,13 @@ export class Incidents {
       }
       p.bumpCool = 8;
       const fee = atFault ? Math.round((140 + this.rng.next() * 80) * bumperFeeOf(bumper) / 5) * 5 : 0;
-      this.hooks.playerCrashed(inc, atFault, o, fee);
+      this.hooks.playerCrashed(p, inc, atFault, o, fee);
+      // the other ship is another driver's rig: it is a casualty of the same scene, at fault when this one was not
+      if (o.isPlayer && cas.includes(o)) {
+        o.bumpCool = 8;
+        const oFee = atFault ? 0 : Math.round((140 + this.rng.next() * 80) * bumperFeeOf(this.bumperOf(o)) / 5) * 5;
+        this.hooks.playerCrashed(o, inc, !atFault, p, oFee);
+      }
       return;
     }
     // minor bump: nudge apart, keep driving

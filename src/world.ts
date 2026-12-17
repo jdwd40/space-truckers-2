@@ -675,6 +675,16 @@ export class WorldScene extends Phaser.Scene {
   }
 
   // ----------------------------------------------------------- main loop
+  /** a frame's worth of simulation: fixed steps owed for `dt` seconds, then the events applied to the presentation */
+  advance(dt: number) {
+    this.acc += dt;
+    let n = 0;
+    while (this.acc >= STEP && n < 2) { this.sim.step(STEP); this.acc -= STEP; n++; }
+    if (n === 0 && this.acc > 0) { this.sim.step(this.acc); this.acc = 0; }
+    if (this.acc > STEP) this.acc = STEP;
+    this.drainEvents();
+  }
+
   override update(_t: number, dms: number) {
     if (G.paused) return;
     const dt = Math.min(0.05, dms / 1000);
@@ -688,12 +698,7 @@ export class WorldScene extends Phaser.Scene {
     // fixed 50 Hz simulation steps, at most two per frame, so a slow frame cannot double the simulation cost; the rest
     // of the time is carried over (capped at one step, so a long stall never turns into a burst). A frame that
     // owes less than a step still simulates what it owes, so the rig never stands still for a frame at 60 fps.
-    this.acc += dt;
-    let n = 0;
-    while (this.acc >= STEP && n < 2) { this.sim.step(STEP); this.acc -= STEP; n++; }
-    if (n === 0 && this.acc > 0) { this.sim.step(this.acc); this.acc = 0; }
-    if (this.acc > STEP) this.acc = STEP;
-    this.drainEvents();
+    this.advance(dt);
     this.routeRedraw -= dt;
     if (this.routeRedraw <= 0) { this.routeRedraw = 1; this.drawRoute(); }
     this.updateCamera(dt);
