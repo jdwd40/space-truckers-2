@@ -221,14 +221,14 @@ describe('expanded haulage network', () => {
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
-  it('adds two signed interstation roads with live gates and preserves every station pair', () => {
+  it('adds the signed interstation roads with live gates and preserves every station pair', () => {
     const warn = vi.spyOn(console, 'warn');
     const net = new Network();
     // interstation roads run from gate to gate; a link road (Kestrel Link) ends at a junction instead
     const added = net.roads.filter((r) => r.f[0].depStation && r.f[r.f.length - 1].arrStation && !(r.name in originalProfiles));
-    expect(added).toHaveLength(2);
-    expect(new Set(added.map((r) => r.name)).size).toBe(2);
-    expect(net.stations).toHaveLength(7);
+    expect(added).toHaveLength(4); // Polar Express, Ember Belt, and Aurum's Gilt Road and Bullion Way
+    expect(new Set(added.map((r) => r.name)).size).toBe(4);
+    expect(net.stations).toHaveLength(8);
     for (const rd of added) for (const chain of [rd.f, rd.r]) {
       const first = chain[0], last = chain[chain.length - 1];
       expect(first.depStation!.dep).toContain(first);
