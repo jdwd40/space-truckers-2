@@ -104,6 +104,8 @@ Build one playable delivery loop first. Two clients join, one hauls water, one s
 
 ### Decisions to record before dependent work
 
+The persistent-world decisions (access, spawn, disconnects, quiet time, restarts and role changes) are recorded in [ADR 0002](adr/0002-persistent-world.md).
+
 - World access, initial role, admission capacity, operating cadence, restart downtime, disconnect grace and any restrictions on switching during live obligations.
 - Who wins simultaneous delivery and inspection, how to handle a disconnected suspect, what evidence makes an arrest valid, and which officer receives a shared reward. Start with the compatible parts of #37.
 - Which colony produces each commodity, secondary lane widths, emergency access points and economy balancing. Use the proposals above for prototypes. Keep tuning in data and document changes against playtest results.
