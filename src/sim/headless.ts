@@ -33,7 +33,8 @@ const note = (d: { id: string }, e: SimEvent) => {
 };
 const t0 = performance.now();
 let ticks = 0, worst = 0;
-for (let t = 0; t < seconds; t += STEP) {
+const total = Math.round(seconds / STEP);
+for (let n = 0; n < total; n++) {
   drivers.forEach((d, i) => bots[i](d, ticks));
   const a = performance.now();
   sim.step(STEP);
