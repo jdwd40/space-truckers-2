@@ -100,9 +100,9 @@ Run these in order, with two browser clients and a controllable clock.
 
 ## Reuse from PR #31
 
-Recorded on 17 December 2026: [PR #31](https://github.com/jdwd40/space-truckers-2/pull/31) is **open, not a draft, not merged**, from `feat/sector-map-corridor` into `main`, head `8664135`, mergeable with a passing check. Review of that head requested two fixes (waypoint arrival and route cancellation). Issues #20–#30 stay open until it merges. Nothing below is on `main` yet, so integrate it by merging the PR; do not rewrite it.
+Recorded on 17 December 2026: [PR #31](https://github.com/jdwd40/space-truckers-2/pull/31) is **merged** into `main` from head `8c678f5` (merge commit `df2e9ae`), including the waypoint arrival and route cancellation fixes its review requested. It closed #20–#30. Use this work; do not rewrite it.
 
-- **Use directly once merged:** legal-time routing and [ADR 0001](https://github.com/jdwd40/space-truckers-2/blob/feat/sector-map-corridor/docs/adr/0001-corridor-speed-by-posted-limit.md), the Harbor–Glacier corridor and Kestrel Link, Fuel & Repair, the Police HQ spur with entry and exit both ways, waypoints, route comparison, sector map geometry and inspection, and their tests.
+- **Use directly:** legal-time routing and [ADR 0001](0001-corridor-speed-by-posted-limit.md), the Harbor–Glacier corridor and Kestrel Link, Fuel & Repair, the Police HQ spur with entry and exit both ways, waypoints, route comparison, sector map geometry and inspection, and their tests.
 - **Still to integrate for the expansion:** role change and vehicle issue at HQ ([#60](https://github.com/jdwd40/space-truckers-2/issues/60)); a map that does not pause in multiplayer (the pause belongs at the solo `WorldScene` boundary); per-driver route and waypoint state ([#46](https://github.com/jdwd40/space-truckers-2/issues/46)); replacing the headless tests' Phaser stub with a simulation that needs none (#46).
 
 ## Unresolved tuning
