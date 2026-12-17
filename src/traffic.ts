@@ -145,6 +145,9 @@ interface Zone { x: number; y: number; r: number; w: number }
  */
 export interface Gate { seg: Seg; s: number; t: number; busy: number; calm: number; held: number }
 
+/** on the outer shoulder for its own reasons (pulling over, or a responder), not to visit a lay-by */
+const onShoulderStrip = (v: Veh) => (v.goShoulder || v.emergency) && v.state !== 'park' && v.state !== 'parked';
+
 export class Traffic {
   vs: Veh[] = [];
   player!: Veh;
@@ -570,7 +573,8 @@ export class Traffic {
     // aux lane ends
     if (v.lane >= seg.lanes || v.lane < 0) {
       const z = seg.auxAt(v.s, v.lane < 0 ? -1 : 1);
-      if (z && z.type !== 'exit') {
+      // a ship pulling over, or a responder, on the hard shoulder carries on past a lay-by: it is not using it (#51)
+      if (z && z.type !== 'exit' && !(z.type === 'layby' && onShoulderStrip(v))) {
         let d = z.s1 - 8 - v.s;
         if ((v.state === 'park' || v.state === 'parked') && v.slot >= 0 && z.slots) d = Math.max(0.5, z.slots[v.slot].s - v.s);
         if (d < gap) { gap = Math.max(0.5, d); lv = 0; }
@@ -693,6 +697,7 @@ export class Traffic {
         for (const z of seg.aux) {
           if (z.side !== side || v.s < z.s1 || v.s - ds - 1 > z.s1) continue;
           if (z.type === 'exit') { this.apply(v, z.trans!, v.s - z.s1); applied = true; break; }
+          if (z.type === 'layby' && onShoulderStrip(v)) continue;
           if (!v.isPlayer || z.type === 'merge') { v.lane = side > 0 ? seg.lanes - 1 : 0; v.pend = null; }
         }
         if (applied) continue;
@@ -859,8 +864,10 @@ export class Traffic {
         const p = v.pend;
         if (p >= seg.lanes || p < 0) {
           const z = seg.auxAt(v.s + 20, p < 0 ? -1 : 1);
-          // a responder may take a super-spaceway's emergency lane; through traffic never may (#51)
-          const ok = (z && v.s < z.s1 - 25) || (v.isPlayer && v.state === 'held') || v.goShoulder || seg.admits(p, v.emergency ? 'emergency' : 'through');
+          // only a responder may take a super-spaceway's emergency lane, whatever else the ship is doing; pulling over and
+          // a held player only ever go to the outer edge (#51)
+          const ok = seg.stripAt(p) === 'emergency' ? seg.admits(p, v.emergency ? 'emergency' : 'through')
+            : (z && v.s < z.s1 - 25) || ((v.goShoulder || (v.isPlayer && v.state === 'held')) && p === seg.lanes) || seg.admits(p, v.emergency ? 'emergency' : 'through');
           if (!ok) { v.pend = null; if (v.isPlayer) this.ctl.onBlocked('nolane'); }
         }
       }

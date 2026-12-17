@@ -322,6 +322,50 @@ describe('driving the fixture', () => {
     }
   });
 
+  it('refuses the emergency lane to a ship pulling over or a held player, even when asked', () => {
+    seed();
+    for (const state of ['stopped', 'broken'] as const) {
+      const net = fixture(), seg = road(net).f[1], tr = sim(net);
+      const v = tr.add('rig', seg, 2400, 0, 150);
+      v.state = state; v.goShoulder = true; v.stopAt = 4800; v.stopT = 60;
+      let minLane = v.lane;
+      tr.ask(v, -1, true);
+      run(tr, 1, () => { minLane = Math.min(minLane, v.lane, v.pend ?? 0); });
+      expect(minLane, state).toBe(0);
+    }
+    blocked.length = 0;
+    const net = fixture(), seg = road(net).f[1], tr = sim(net);
+    const player = tr.add('player', seg, 3000, 0, 0);
+    tr.player = player; player.state = 'held';
+    tr.ask(player, -1, true);
+    run(tr, 1);
+    expect(player.lane).toBe(0);
+    expect(blocked).toContain('nolane');
+  });
+
+  it('carries a shoulder stop on past the lay-by to its stopping point', () => {
+    seed();
+    for (const occupied of [false, true]) {
+      const net = fixture(), seg = road(net).f[1], tr = sim(net), lb = net.laybys[0];
+      if (occupied) {
+        // a visitor parked in the lay-by's first slot
+        const z = lb.aux, slot = 0, at = z.slots![slot].s;
+        const p = tr.add('van', seg, at, seg.lanes, 0);
+        p.state = 'parked'; p.slot = slot; p.wantLayby = z; z.slots![slot].occ = p; p.vDes = 0;
+      }
+      // already on the shoulder before the lay-by, told to stop beyond it
+      const v = tr.add('rig', seg, 500, seg.lanes, 140);
+      v.state = 'stopped'; v.goShoulder = true; v.stopAt = 1940; v.stopT = 60;
+      let left = false;
+      run(tr, 25, () => { if (v.lane !== seg.lanes || v.pend !== null) left = true; });
+      // it never leaves the shoulder at the lay-by's end
+      expect(left, `occupied ${occupied}`).toBe(false);
+      expect(v.lane, `occupied ${occupied}`).toBe(seg.lanes);
+      expect(Math.abs(v.s - 1940), `occupied ${occupied}: stopped at ${v.s | 0}`).toBeLessThan(25);
+      expect(v.v).toBeLessThan(5);
+    }
+  });
+
   it('never opens the emergency lane or the shoulder to traffic when running lanes are closed', () => {
     seed();
     TRAFFIC_CFG.convoyChance = 0;

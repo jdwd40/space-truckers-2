@@ -30,6 +30,8 @@ Each reserved strip is one lane wide. Neither counts as a lane. Lane numbers, sp
   Every use returns to a running lane afterwards.
 - Over a section join, a vehicle in the emergency lane or on the shoulder stays there. Any other vehicle takes the nearest running lane.
 - A directed stop gives up only after 10 s without progress, not 10 s in total. Crossing ten lanes to the shoulder takes longer than that.
+- Only a responder may enter the emergency lane, whatever else the vehicle is doing. Pulling over and a held player only ever go to the outer edge.
+- A vehicle pulling over, or a responder, on the shoulder carries on past a lay-by. The lay-by's end does not stop it or move it back into the running lanes.
 
 ## Not decided here
 
