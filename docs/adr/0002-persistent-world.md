@@ -23,7 +23,7 @@ Kept from the earlier work: server authority, accounts with separate careers, of
 ## Admission and first spawn
 
 - Registering needs the world's unguessable invite link, which the operator can replace. A registered account then joins by logging in. This keeps play among friends without session links.
-- A join is refused with "world full" at admission capacity. Players in a grace period count; held vehicles of players past it do not. A refused player keeps all obligations.
+- A join is refused with "world full" at admission capacity. Players in a grace period count; held vehicles of players past it do not. A player in a grace period who reconnects, or a newer connection replacing the same account's live one, reuses that account's slot and is never refused for capacity. A refused player keeps all obligations.
 - A new account spawns once: a trucker, docked at Harbor Prime, with no contract.
 
 ## Disconnect and rejoin
@@ -57,7 +57,12 @@ The world turns quiet when nobody is connected, every grace period has ended and
 
 - World time stops during downtime. Nothing is produced, consumed or expired, so an outage costs no player anything.
 - Every ledger entry and obligation change is committed as it happens, exactly once ([#47](https://github.com/jdwd40/space-truckers-2/issues/47)). Positions and traffic are checkpointed periodically and may rewind by up to one checkpoint interval. A committed outcome never rewinds.
-- After a restart every player is treated as just disconnected, and the rules above apply.
+- Grace periods are counted in world time and saved, with each connection's loss, as they happen. After a restart:
+  - a player whose live connection the restart interrupted counts as just disconnected, with a fresh grace period;
+  - a player already disconnected keeps only the grace period they had left;
+  - a player whose grace period had ended holds no slot.
+
+  The disconnect rules above apply to all three.
 
 ## Configuration
 
@@ -80,7 +85,9 @@ Server configuration, not constants. The first build records the measure beside 
 Run these in order, with two browser clients and a controllable clock.
 
 1. **Water delivery** ([#48](https://github.com/jdwd40/space-truckers-2/issues/48), [#57](https://github.com/jdwd40/space-truckers-2/issues/57)). Client A accepts water from Glacier Outpost for Terra Nova. Client B sees the same truck on the road. On delivery both see Terra Nova's water stock rise by the contract quantity, A is paid the quoted amount once, and B's next comparable offer is no higher.
-2. **Quiet period and restart** ([#49](https://github.com/jdwd40/space-truckers-2/issues/49)). Both leave with a second delivery under way. Advance world time, restart the authority and rejoin. Stocks, pay, the contract and the truck reconcile, and nothing is paid twice.
+2. **Quiet period and restart** ([#49](https://github.com/jdwd40/space-truckers-2/issues/49)). Both leave with a second delivery under way. Advance world time, restart the authority and rejoin. Stocks, pay, the contract and the truck reconcile, and nothing is paid twice. Also check, with the world at admission capacity:
+   - a player in a grace period rejoins, and a newer connection replaces a live one, without "world full";
+   - after a restart, an interrupted live player has a fresh grace period, an already-disconnected player has only what remained, and an expired player holds no slot.
 3. **Compliant stop** ([#66](https://github.com/jdwd40/space-truckers-2/issues/66), [#67](https://github.com/jdwd40/space-truckers-2/issues/67), [#68](https://github.com/jdwd40/space-truckers-2/issues/68)). B changes role at HQ and orders A to stop. A stops at the stopping place, is inspected and released, with no penalty to either. Repeat with A disconnecting after the order: the truck is held, and the same outcome is recorded once. Escalation and pursuit come after this passes.
 
 ## Where the remaining design lands
