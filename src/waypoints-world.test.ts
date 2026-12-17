@@ -1,19 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('phaser', () => ({ default: { Events: { EventEmitter: class { emit() {} } }, Scene: class {} } }));
 import { WorldScene } from './world';
-import { Network } from './network';
+import { Network, type Seg } from './network';
 import { Traffic } from './traffic';
 import { G, save } from './state';
 
 /** a headless world with a rig on Harbor Run eastbound, 1 km from its start, hauling Harbor Prime to Glacier Outpost */
-function worldOnHarborRun(job: object | null = { from: 'harbor', to: 'glacier', stage: 'deliver', cls: 0 }) {
+function worldOnHarborRun(job: object | null = { from: 'harbor', to: 'glacier', stage: 'deliver', cls: 0 }, start?: (net: Network) => { seg: Seg; s: number }) {
   vi.stubGlobal('window', {});
   const scene = new WorldScene(), net = new Network();
-  const rd = net.roads.find((r) => r.name === 'Harbor Run')!, seg = rd.f[0];
+  const rd = net.roads.find((r) => r.name === 'Harbor Run')!, at = start?.(net) ?? { seg: rd.f[0], s: 1000 }, seg = at.seg;
   scene.net = net;
   scene.traffic = new Traffic(net, scene);
   scene.traffic.localT = 1e6; scene.traffic.spawnT.fill(1e6);
-  scene.player = scene.traffic.add('player', seg, 1000, 1, 215);
+  scene.player = scene.traffic.add('player', seg, at.s, seg.lanes - 1, 215);
   scene.traffic.player = scene.player;
   scene.pstate = 'drive';
   scene.inc = { hazardAhead: () => null, playerIncident: () => null, laneBlockedAhead: () => false, inSlowZone: () => false } as any;
@@ -159,6 +159,49 @@ describe('waypoints in the world', () => {
     expect(p.seg.road).toBe('Kestrel Link');
     expect(roadsOn(scene)).toContain('Polar Express');
     expect(scene.player.goal!.seg.arrStation).toBe(net.byId.harbor);
+  });
+
+  describe('arrival', () => {
+    /**
+     * a rig 900 m before the Harbor Pumps exit, with a waypoint on the Harbor Run carriageway `past` metres beyond that
+     * exit (set on the carriageway itself: a map pin there would snap to the pump road running alongside)
+     */
+    function beforePumps(past: number) {
+      const w = worldOnHarborRun(undefined, (net) => { const sv = net.services.find((x) => x.name === 'Harbor Pumps')!; return net.place(sv.host, sv.exit.fromS - 900); });
+      const sv = w.net.services.find((x) => x.name === 'Harbor Pumps')!, at = w.net.place(sv.host, sv.exit.fromS + past), q = at.seg.path.at(at.s);
+      w.scene.waypoint = { x: q.x, y: q.y, via: [{ seg: at.seg, s: at.s }] };
+      w.scene.computeRoute(false);
+      return { ...w, sv, at };
+    }
+
+    it('keeps a waypoint beyond an exit the rig actually takes before it', () => {
+      const { scene, p, step, sv } = beforePumps(500);
+      scene.laneChange(1);
+      expect(step(60, () => p.seg === sv.exit.to)).toBe(true);
+      // on the pump ramp, with the waypoint still ahead on Harbor Run
+      expect(scene.waypoint).not.toBeNull();
+      step(1);
+      expect(scene.waypoint).not.toBeNull();
+    });
+
+    it('clears the waypoint when the rig drives over it, and not before', () => {
+      const { scene, p, step, at } = beforePumps(500);
+      expect(step(120, () => p.seg === at.seg && p.s >= at.s - 60)).toBe(true);
+      expect(scene.waypoint).not.toBeNull();
+      expect(step(5, () => scene.waypoint === null)).toBe(true);
+      expect(p.seg).toBe(at.seg);
+      expect(p.s).toBeGreaterThanOrEqual(at.s - 30);
+    });
+
+    it('clears a waypoint just before the end of a carriageway as the rig drives off its end', () => {
+      const { scene, net, p, step } = worldOnHarborRun();
+      const q = p.seg.path.at(p.seg.len - 40);
+      expect(scene.setWaypoint(q.x + 20, q.y + 10)).toBe(true);
+      const start = p.seg;
+      expect(step(120, () => p.seg !== start)).toBe(true);
+      expect(net.place(start, start.len).seg).toBe(start);
+      expect(scene.waypoint).toBeNull();
+    });
   });
 
   it('replaces a route picked from the comparison, and is replaced by one', () => {

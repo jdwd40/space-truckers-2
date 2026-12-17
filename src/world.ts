@@ -847,11 +847,23 @@ export class WorldScene extends Phaser.Scene implements PlayerCtl {
     if (gate && st) this.depart(gate, st.id, !G.braking);
     else this.computeRoute(false);
   }
-  /** the rig has driven over the waypoint (on any carriageway it can be reached on) since the last frame */
+  /**
+   * The rig has driven over the waypoint (on any carriageway it can be reached on) since the last frame: the stretch of
+   * that carriageway it covered this frame reaches the waypoint. Joining the carriageway, or leaving it, is judged by where
+   * it joined or left (the transition's position), so an exit taken before the waypoint keeps it, as does joining beyond
+   * it. A waypoint up to 200 m behind where the rig is, or joined, counts as reached.
+   */
   private reachedWaypoint(prevS: number, prevSeg: Seg): boolean {
     const p = this.player;
-    return !!this.waypoint?.via.some((g) => (p.seg === g.seg && p.s >= g.s - 30 && (prevSeg !== g.seg || prevS < g.s + 200)) ||
-      (prevSeg === g.seg && prevS < g.s && p.seg !== g.seg));
+    return !!this.waypoint?.via.some((g) => {
+      if (p.seg === g.seg) {
+        // the stretch covered on this carriageway this frame starts where the frame began, or where the rig joined it
+        const from = prevSeg === g.seg ? prevS : p.prevSeg === prevSeg ? p.enterS : p.s;
+        return p.s >= g.s - 30 && from < g.s + 200;
+      }
+      // left the carriageway this frame: reached only if it drove on to (or past) the waypoint before the transition
+      return prevSeg === g.seg && p.prevSeg === g.seg && prevS < g.s && p.prevS >= g.s - 30;
+    });
   }
   /** whether the sat-nav is leading to the contract's next station (not a fuel stop or repair bay) */
   private jobBound() { return !!G.job && !this.fuelTarget && !this.repairTarget?.bay; }
@@ -879,8 +891,18 @@ export class WorldScene extends Phaser.Scene implements PlayerCtl {
       const other = found[1 - i], avoid = new Set(other ? other.roads.filter((rd) => !o.roads.includes(rd)) : []);
       return { ...o, eta: job.elapsed + o.route.cost + START_STOP_TIME, avoid };
     });
-    const picked = this.routeChoice ? options.findIndex((o) => o.name === this.routeChoice!.name) : -1;
-    return { deadline: job.target, elapsed: job.elapsed, picked, options };
+    return { deadline: job.target, elapsed: job.elapsed, picked: this.pickedOption(options), options };
+  }
+  /**
+   * Which compared option the picked route is: the one with its name, or, once the roads it was told apart by are behind
+   * the rig (past a pass-through station the remaining route is named afresh), the first option that keeps off every road
+   * the choice avoids. -1 with no choice, or when no option keeps to it.
+   */
+  private pickedOption(options: ComparedRoute[]): number {
+    const choice = this.routeChoice;
+    if (!choice) return -1;
+    const byName = options.findIndex((o) => o.name === choice.name);
+    return byName >= 0 ? byName : options.findIndex((o) => o.roads.every((rd) => !choice.avoid.has(rd)));
   }
   /** follow option i of the route comparison until arrival, completion or cancellation */
   pickRoute(i: number) {

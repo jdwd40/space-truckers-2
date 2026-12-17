@@ -68,6 +68,20 @@ describe('route comparison in the headless world', () => {
     expect([scene.player.seg.road, ...scene.player.route.map((t) => t.to.road)]).not.toContain('Polar Express');
   });
 
+  it('still shows the Kestrel choice as picked after the pass-through, so one tap cancels it', () => {
+    const { scene, net, glacier } = contractWorld();
+    scene.pickRoute(1);
+    scene.depart(net.byId.kestrel, glacier.id, true);
+    // from Frost Line the remaining route is named afresh, but the choice is still the one being followed
+    const cmp = scene.routeComparison()!;
+    expect(cmp.options.map((o) => o.name)).not.toContain('Via Kestrel Station');
+    expect(cmp.picked).toBeGreaterThanOrEqual(0);
+    expect(cmp.options[cmp.picked].roads).not.toContain('Polar Express');
+    scene.clearRouteChoice();
+    expect(scene.routeChoice).toBeNull();
+    expect(scene.routeComparison()!.picked).toBe(-1);
+  });
+
   it('drops the choice when it is cancelled, going back to the fastest route', () => {
     const { scene, net, glacier } = contractWorld();
     scene.pickRoute(1);
