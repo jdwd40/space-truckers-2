@@ -50,6 +50,15 @@ describe('exit guidance for a rig on a ten-lane road', () => {
     expect(exitGuidance(approach({ d: 2000, side: -1, lane: 9 })).range![0]).toBe(0);
   });
 
+  it('only says "move now" once the rig\'s own lane is no longer a comfortable start, so prompt and lanes agree', () => {
+    for (const lane of [0, 3, 7]) for (let d = 20000; d > 500; d -= 100) {
+      const g = exitGuidance(approach({ lane, d }));
+      if (g.phase === 'prepare') expect(g.lanes[lane]).toBe(true);
+      if (g.phase === 'now' && g.changes > 1) expect(g.lanes[lane]).toBe(false);
+      if (g.phase === 'now') expect(g.range).not.toBeNull();
+    }
+  });
+
   it('calls an exit too late rather than suggest a last-second cut across the lanes', () => {
     const need = requiredDistance(approach(), 10, QUICK_LANE_CHANGE_TIME, 0.4);
     expect(exitGuidance(approach({ d: need - 1 })).phase).toBe('late');

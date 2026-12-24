@@ -87,7 +87,10 @@ export function exitGuidance(a: ExitApproach): ExitGuidance {
   const changes = changesNeeded(a.lanes, a.lane, a.side);
   const required = requiredDistance(a, changes);
   const warnAt = Math.max(MIN_WARNING, required * 1.35 + 600);
-  const decideAt = required * 1.15;
+  // a lane is a comfortable start while the distance left covers its lane changes with a margin; "move now" is when the
+  // rig's own lane stops being one, so the urgent prompt and the lanes drawn always agree
+  const comfortable = (k: number) => requiredDistance(a, k) * 1.15;
+  const decideAt = comfortable(changes);
   const open = Array.from({ length: a.lanes }, (_, i) => !!a.open[i]);
   const inAux = changes === 0;
   let phase: GuidancePhase;
@@ -97,13 +100,12 @@ export function exitGuidance(a: ExitApproach): ExitGuidance {
   else if (a.d < warnAt) phase = 'prepare';
   else phase = 'early';
   if (phase === 'early' || phase === 'late' || phase === 'blocked') return { phase, changes, warnAt, decideAt, lanes: open, range: span(open) };
-  // the lanes from which the exit is still comfortably reachable: contiguous open lanes inward from the edge
-  const v = Math.max(MIN_SPEED, a.speed);
-  const spare = a.d - EXIT_CUTOFF - brakeExcess(a.speed, a.exitSpeed, a.bComf, a.auxLen) - v * REACTION_TIME * (phase === 'now' ? 0.5 : 1);
-  const reach = Math.max(0, Math.floor(spare / (v * LANE_CHANGE_TIME)) - 1);
+  // the usable lanes: contiguous open lanes inward from the edge that are still a comfortable start
   const lanes = open.map(() => false);
   const edge = edgeLane(a.lanes, a.side);
-  for (let k = 0, l = edge; k <= reach && l >= 0 && l < a.lanes && open[l]; k++, l -= a.side) lanes[l] = true;
+  for (let l = edge; l >= 0 && l < a.lanes && open[l] && a.d >= comfortable(changesNeeded(a.lanes, l, a.side)); l -= a.side) lanes[l] = true;
+  // in the exit lane, or so close that even the edge lane is past comfortable: the edge lane is the one to be in
+  if (!lanes.includes(true) && open[edge]) lanes[edge] = true;
   return { phase, changes, warnAt, decideAt, lanes, range: span(lanes) };
 }
 

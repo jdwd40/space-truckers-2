@@ -42,6 +42,8 @@ export class UIScene extends Phaser.Scene {
   quoteOpen = false;
   navC = { x: 0, y: 0, R: 100 };
   banner = { x: 0, y: 0, w: 0, h: 0 };
+  /** the sat-nav banner's own scale: larger than the rest of the HUD on a narrow portrait screen, where it would be unreadable (#54) */
+  bu = 1;
   last: Record<string, string> = {};
   pendingBoard: { st: Station; jobs: Job[]; summary: any } | null = null;
   // "Entering <zone>" title card: shown when driving, queued otherwise, never repeated for the same zone within 60 s
@@ -254,13 +256,18 @@ export class UIScene extends Phaser.Scene {
     this.navRing.fillStyle(0x1c2a52, 1); this.navRing.fillRoundedRect(this.navC.x - 36 * u, this.navC.y - NR - 12 * u, 72 * u, 20 * u, 8 * u);
     R.add(this.txt(this.navC.x, this.navC.y - NR - 2 * u, 'SAT-NAV', 11, '#9fe9ff', true, [0.5, 0.5]));
     // nav banner
-    const bW = 330 * u, bH = 118 * u;
-    this.banner = { x: W - 14 * u - bW, y: this.navC.y - NR - 26 * u - bH, w: bW, h: bH };
+    // On a narrow portrait screen the HUD scale bottoms out and the banner text would be a few pixels high: give the banner
+    // the screen's width and move it up under the job card, clear of the rig (which sits low on the screen) and the controls.
+    const portrait = W < H * 0.8;
+    const bu = this.bu = portrait ? Math.max(u, Math.min(1.1, (W - 16) / 330)) : u;
+    const bW = 330 * bu, bH = 118 * bu;
+    this.banner = portrait ? { x: (W - bW) / 2, y: 232 * u, w: bW, h: bH } : { x: W - 14 * u - bW, y: this.navC.y - NR - 26 * u - bH, w: bW, h: bH };
     R.add(this.panel(this.banner.x, this.banner.y, bW, bH, 0.94));
     this.navG = this.add.graphics(); R.add(this.navG);
-    this.navTitle = this.txt(this.banner.x + 92 * u, this.banner.y + 12 * u, '', 18, '#ffffff'); R.add(this.navTitle);
-    this.navSub = this.txt(this.banner.x + 92 * u, this.banner.y + 38 * u, '', 13, '#9fe9ff', false); R.add(this.navSub);
-    this.navDist = this.txt(this.banner.x + 44 * u, this.banner.y + 90 * u, '', 15, '#ffe27a', true, [0.5, 0.5]); R.add(this.navDist);
+    const btxt = (x: number, y: number, size: number, color: string, bold = true, origin: [number, number] = [0, 0]) => this.txt(x, y, '', size, color, bold, origin).setFontSize(Math.round(size * bu));
+    this.navTitle = btxt(this.banner.x + 92 * bu, this.banner.y + 12 * bu, 18, '#ffffff'); R.add(this.navTitle);
+    this.navSub = btxt(this.banner.x + 92 * bu, this.banner.y + 38 * bu, 13, '#9fe9ff', false); R.add(this.navSub);
+    this.navDist = btxt(this.banner.x + 44 * bu, this.banner.y + 90 * bu, 15, '#ffe27a', true, [0.5, 0.5]); R.add(this.navDist);
     // warning chip
     this.warnBox = this.add.container(W / 2, by - 84 * u);
     const wg = this.add.graphics();
@@ -333,7 +340,7 @@ export class UIScene extends Phaser.Scene {
   }
 
   private drawNavArrow(g: Phaser.GameObjects.Graphics, x: number, y: number, size: number, arrow: number | 'U' | 'dock' | 'fuel' | 'warn') {
-    const u = this.u;
+    const u = this.bu; // drawn on the sat-nav banner, at its scale
     g.fillStyle(arrow === 'warn' ? 0xd88a1a : 0x1f7a4c, 1); g.fillRoundedRect(x - size / 2, y - size / 2, size, size, 10 * u);
     g.lineStyle(size * 0.13, 0xffffff, 1); g.fillStyle(0xffffff, 1);
     if (arrow === 'U') {
@@ -539,7 +546,7 @@ export class UIScene extends Phaser.Scene {
       const nk = `${nav.title}|${nav.sub}|${Math.round(nav.dist / 50)}|${nav.lanes?.join()}|${nav.aux}|${p.pend ?? p.lane}|${String(nav.arrow)}|${tone}`;
       if (this.last.nav !== nk) {
         this.last.nav = nk;
-        const b = this.banner;
+        const b = this.banner, u = this.bu;
         // both lines shrink to fit the banner rather than run off its right edge
         const fit = (t: Phaser.GameObjects.Text, s: string) => {
           t.setScale(1).setText(s);
