@@ -422,6 +422,63 @@ describe("an outcome the database will not take yet", () => {
   }, 60_000);
 });
 
+describe("reconnecting while an outcome waits for the database", () => {
+  /** ada takes a job while the database refuses writes, disconnects, and comes back before it is committed */
+  async function backBeforeCommit(dir: string) {
+    const w = await boot(dir);
+    const ada = await register(w, "ada");
+    const adaId = accountIdOf(w, "ada");
+    const a = await connect(w, ada);
+    const welcome = (await until(() => ofType(a, "welcome")[0])) as unknown as WelcomeMsg;
+    const job = welcome.snap.ev.find((e) => e.kind === "board")!.jobs!.find((j) => !j.locked)!;
+    w.failCommits = true;
+    a.ws.send(JSON.stringify({ t: "ping", c: 1 }));
+    a.ws.send(JSON.stringify({ t: "in", seq: 1, tick: w.engine.tick, a: { k: "accept", job: job.id } }));
+    await until(() => {
+      advance(w, 20);
+      return w.host.stats.heldSnapshots > 0;
+    });
+    expect(w.persistence.world.contractsFor(adaId)).toHaveLength(0);
+    a.ws.close();
+    await until(() => w.host.connections === 0);
+    const back = await connect(w, ada);
+    await new Promise((r) => setTimeout(r, 100));
+    advance(w, 500);
+    await new Promise((r) => setTimeout(r, 100));
+    // no welcome, so nothing of the uncommitted job reaches the driver
+    expect(ofType(back, "welcome")).toHaveLength(0);
+    expect(ofType(back, "snap")).toHaveLength(0);
+    expect(w.host.stats.heldJoins).toBe(1);
+    return { w, ada, adaId, back, job };
+  }
+
+  it("welcomes the driver once the outcome is committed, and not before", async () => {
+    const { w, adaId, back, job } = await backBeforeCommit(tempDir());
+    w.failCommits = false;
+    advance(w, 40);
+    const wel = (await until(() => ofType(back, "welcome")[0])) as unknown as WelcomeMsg;
+    expect(wel.snap.me.st.job?.id).toBe(job.id);
+    expect(w.persistence.world.contractsFor(adaId).map((c) => c.status)).toEqual(["accepted"]);
+    back.ws.send(JSON.stringify({ t: "ping", c: 1 }));
+    await until(() => {
+      advance(w, 50);
+      return ofType(back, "snap").length > 2;
+    });
+  }, 60_000);
+
+  it("leaves no trace of it if the process dies first", async () => {
+    const dir = tempDir();
+    const { w, ada, adaId } = await backBeforeCommit(dir);
+    await shut(w, false);
+    const r = await boot(dir);
+    expect(r.persistence.world.contractsFor(adaId)).toHaveLength(0);
+    expect(seatOf(r, "ada")).toMatchObject({ contractId: null, st: { job: null } });
+    const c = await connect(r, ada);
+    const wel = (await until(() => ofType(c, "welcome")[0])) as unknown as WelcomeMsg;
+    expect(wel.snap.me.st.job).toBeNull();
+  }, 60_000);
+});
+
 describe("admission capacity with grace periods", () => {
   it("keeps a slot for a valid reconnect and a replacing connection, frees it when the grace period ends, and after a restart", async () => {
     const dir = tempDir();

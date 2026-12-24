@@ -31,6 +31,8 @@ interface Conn {
   readonly token: string;
   lastHeard: number;
   checkedAt: number;
+  /** set while the join waits for this driver's uncommitted outcomes (no welcome yet): see admit */
+  joining: SeatProfile | null;
 }
 
 export interface HostOptions {
@@ -63,6 +65,8 @@ export interface HostStats {
   droppedSnapshots: number;
   /** snapshots held back from a driver while an outcome of theirs waits to be committed */
   heldSnapshots: number;
+  /** joins that waited for the driver's uncommitted outcomes before their welcome */
+  heldJoins: number;
   /** #49 lifecycle */
   mode: "active" | "quiet";
   quietSteps: number;
@@ -103,7 +107,7 @@ export class AuthorityHost {
   /** seats whose save waits for their driver's outcomes to be committed */
   #unsaved = new Set<string>();
   readonly stats: HostStats = {
-    ticks: 0, lateTicks: 0, maxTickMs: 0, sentBytes: 0, droppedSnapshots: 0, heldSnapshots: 0,
+    ticks: 0, lateTicks: 0, maxTickMs: 0, sentBytes: 0, droppedSnapshots: 0, heldSnapshots: 0, heldJoins: 0,
     mode: "active", quietSteps: 0, wakes: 0, checkpoints: 0, outcomes: 0, keepFailures: 0, lastWakeMs: 0, maxWakeMs: 0,
   };
 
@@ -286,6 +290,10 @@ export class AuthorityHost {
     this.#commitPending();
     const due = this.#engine.snapshotDue();
     for (const conn of this.#conns.values()) {
+      if (conn.joining) {
+        if (!this.#pending.some((o) => o.key === conn.key)) this.#join(conn);
+        continue;
+      }
       // decided before the snapshot is made: making one hands over this connection's events, routes and ship looks,
       // so a reader too slow for it keeps them for the next one; so does a driver with an outcome not yet committed
       const held = due && this.#pending.some((o) => o.key === conn.key);
@@ -319,19 +327,24 @@ export class AuthorityHost {
       this.#conns.delete(key);
       this.#bye(existing.ws, "replaced");
     }
-    const conn: Conn = { ws, key, token, lastHeard: now, checkedAt: now };
+    const conn: Conn = { ws, key, token, lastHeard: now, checkedAt: now, joining: profile };
     this.#conns.set(key, conn);
-    const welcome = this.#engine.connect(key, profile);
-    // kept as it joins, so a restart before the next checkpoint still knows the driver was here (a fresh grace period)
-    this.#saveSeat(key);
-    this.#send(conn, welcome);
-    if (waking) {
+    // the welcome carries the seat as it is: never ahead of what is committed. A driver back while an outcome of
+    // theirs waits for the database joins once it is through (each tick tries again); until then their seat stays
+    // away (a connection it replaces lets it go) and they are sent nothing
+    if (this.#pending.some((o) => o.key === key)) this.#commitPending();
+    if (this.#pending.some((o) => o.key === key)) {
+      if (existing && !existing.joining) this.#disconnect(key);
+      this.stats.heldJoins++;
+    } else this.#join(conn);
+    if (waking && !conn.joining) {
       this.stats.lastWakeMs = performance.now() - t0;
       this.stats.maxWakeMs = Math.max(this.stats.maxWakeMs, this.stats.lastWakeMs);
     }
     ws.on("message", (data, isBinary) => {
       if (this.#conns.get(key) !== conn) return;
       conn.lastHeard = this.#opts.now();
+      if (conn.joining) return; // nothing to act on before the welcome
       if (isBinary) {
         this.#close(conn, "protocol");
         return;
@@ -349,9 +362,19 @@ export class AuthorityHost {
     ws.on("close", () => {
       if (this.#conns.get(key) !== conn) return;
       this.#conns.delete(key);
-      this.#disconnect(key);
+      if (!conn.joining) this.#disconnect(key);
     });
     ws.on("error", () => ws.terminate());
+  }
+
+  /** The seat joins: the engine takes the driver back and the welcome goes out. */
+  #join(conn: Conn): void {
+    const profile = conn.joining!;
+    conn.joining = null;
+    const welcome = this.#engine.connect(conn.key, profile);
+    // kept as it joins, so a restart before the next checkpoint still knows the driver was here (a fresh grace period)
+    this.#saveSeat(conn.key);
+    this.#send(conn, welcome);
   }
 
   /** Ends `key`'s connection if it was opened with the login `token` (signing out that login, not another one). */
@@ -408,7 +431,8 @@ export class AuthorityHost {
   #close(conn: Conn, why: ByeReason): void {
     if (this.#conns.get(conn.key) === conn) {
       this.#conns.delete(conn.key);
-      this.#disconnect(conn.key, why === "signed-out");
+      // a connection still waiting to join holds nothing to let go, unless signing out gives up the grace period
+      if (!conn.joining || why === "signed-out") this.#disconnect(conn.key, why === "signed-out");
     }
     this.#bye(conn.ws, why);
   }

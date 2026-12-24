@@ -99,6 +99,7 @@ The first join wakes the world once. It applies only the time since the last ste
 - **The commit boundary:** the host commits a tick's outcomes before it sends that tick's snapshots. An outcome the database cannot take is retried in order every tick. Until it goes through:
   - its driver gets no snapshots (`heldSnapshots`);
   - their seat is not saved on joining or disconnecting (the save follows once the outcome is committed);
+  - if they reconnect, the join itself waits: the engine does not take them back and no welcome is sent until the outcome is committed (`heldJoins`);
   - no checkpoint is written.
 
   If the process dies meanwhile, the database still holds the contract as accepted together with the seat that carries it, so the job can be finished and paid once.
