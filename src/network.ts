@@ -1401,7 +1401,8 @@ export class Network {
     return out;
   }
 
-  private describeRoute(start: Goal, route: Route): RouteOption {
+  /** a route's roads, docks, cameras and facilities, as a comparison row describes it */
+  describeRoute(start: Goal, route: Route): RouteOption {
     const parts = this.routeStretches(route, start.seg, start.s);
     const on = (seg: Seg, s: number) => parts.some((p) => p.seg === seg && s >= p.s0 && s <= p.s1);
     const byRoad = new Map<string, number>(), roads: string[] = [];

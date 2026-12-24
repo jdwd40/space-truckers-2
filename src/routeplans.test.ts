@@ -48,3 +48,17 @@ describe('route plans for the sector map card', () => {
     expect(marginText(-45)).toBe('0:45 late');
   });
 });
+
+import { waypointPlan } from './routeplans';
+describe('the waypoint row', () => {
+  it('costs the followed route the same way as the policy rows', () => {
+    const from = { seg: net.byId.terra.dep[0], s: 150 }, goals = net.stationGoals(net.byId.jove);
+    const r = net.route(from.seg, from.s, goals)!;
+    const row = waypointPlan(net, from, r.trans, r.goal, 20, 500)!;
+    expect(row.label).toBe('Via your waypoint');
+    expect(row.distance).toBeCloseTo(r.distance, 0);
+    expect(row.time).toBeCloseTo(net.routeTime(r, from.seg, from.s).time);
+    expect(row.margin).toBeCloseTo(500 - row.eta);
+    expect(waypointPlan(net, from, [], null, 0, 0)).toBeNull();
+  });
+});

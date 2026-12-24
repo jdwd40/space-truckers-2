@@ -3,7 +3,7 @@ import type { SectorMapScene } from './sectormap';
 import type { RouteComparison } from './world';
 import { FONT, strokeRoute } from './render';
 import { dist, ROUTE_POLICIES, type Goal, type Route, type Station } from './network';
-import { marginText, POLICY_LABEL, routePlans, type RoutePlan, type RoutePlans } from './routeplans';
+import { marginText, POLICY_LABEL, routePlans, waypointPlan, type RoutePlan, type RoutePlans } from './routeplans';
 
 /** the route the sat-nav follows is cyan, as on the rest of the map; the other rows each have their own colour */
 const FOLLOWED = 0x3ff0ff;
@@ -96,6 +96,9 @@ export class RoutePanel {
     // a row is followed through the contract's own route choice when it drives the way one of those options does
     const legacyIdx = (p: RoutePlan) => job ? job.options.findIndex((o) => sig(o.start, o.route) === sig(p.option.start, p.option.route)) : -1;
     const followedNow = this.followed();
+    // following a waypoint to the contract's colony: that route first, as the followed row
+    const p = w.player;
+    const via = job && w.waypoint && p?.seg ? waypointPlan(w.net, { seg: p.seg, s: p.s }, p.route, p.goal, job.elapsed, job.deadline) : null;
     this.rows = plans.plans.map((plan, i) => {
       const li = legacyIdx(plan);
       const follow = li < 0 ? null : () => {
@@ -104,13 +107,15 @@ export class RoutePanel {
       };
       return { plan, follow };
     });
+    const viaRow = via ? { plan: via, follow: null } : null;
 
     const W = map.scale.width, H = map.scale.height, u = map.u, narrow = W < 640;
     const pad = 12 * u, rowH = (narrow ? 50 : 60) * u, gap = 5 * u, headH = 44 * u;
     const cw = narrow ? W - 2 * pad : Math.min(460 * u, W - 2 * pad);
     const foot = this.footText(target, job, plans);
     const footH = foot ? 34 * u : 8 * u;
-    const ch = headH + plans.plans.length * (rowH + gap) + footH;
+    const nRows = plans.plans.length + (viaRow ? 1 : 0);
+    const ch = headH + nRows * (rowH + gap) + footH;
     const x = pad, y = H - ch - (narrow ? 44 * u : pad);
     const c = this.box = map.add.container(x, y); map.chrome.add(c);
     const res = Math.min(2, window.devicePixelRatio || 1);
@@ -126,8 +131,10 @@ export class RoutePanel {
     c.add(back);
     c.add(txt(14 * u, 10 * u, `ROUTES TO ${target.name.toUpperCase()}`, 14, '#ffffff'));
     if (job) c.add(txt(cw - 14 * u, 12 * u, `deadline ${clock(job.deadline)}`, 13, '#ffd23c').setOrigin(1, 0));
-    this.rows.forEach(({ plan, follow }, i) => {
-      const ry = headH + i * (rowH + gap), on = i === followedNow, col = this.colour(i);
+    const drawn = viaRow ? [viaRow, ...this.rows] : this.rows;
+    drawn.forEach(({ plan, follow }, j) => {
+      const isVia = plan === via, i = viaRow ? j - 1 : j;
+      const ry = headH + j * (rowH + gap), on = isVia || i === followedNow, col = isVia ? 0xff4fd8 : this.colour(i);
       const rg = map.add.graphics();
       rg.fillStyle(on ? 0x1d3a5c : 0x18234a, 1); rg.fillRoundedRect(8 * u, ry, cw - 16 * u, rowH, 9 * u);
       rg.lineStyle((on ? 2.5 : 1.5) * u, on ? col : 0x2c3f73, 1); rg.strokeRoundedRect(8 * u, ry, cw - 16 * u, rowH, 9 * u);
@@ -140,9 +147,10 @@ export class RoutePanel {
       // the merged label when it fits beside the ETA, else the row's own policy and how many more it serves
       const lead = `${follow ? `${i + 1}  ` : ''}${on ? '✓ ' : ''}`, room = cw - 48 * u - wt.width - 12 * u;
       const ht = txt(30 * u, ry + 7 * u, lead + plan.label, narrow ? 13 : 14, hex(col));
-      if (ht.width > room) ht.setText(lead + POLICY_LABEL[plan.policies[0]] + (plan.policies.length === ROUTE_POLICIES.length ? ' · all agree' : plan.policies.length > 1 ? ` +${plan.policies.length - 1} more` : ''));
+      if (ht.width > room && plan.policies.length) ht.setText(lead + POLICY_LABEL[plan.policies[0]] + (plan.policies.length === ROUTE_POLICIES.length ? ' · all agree' : plan.policies.length > 1 ? ` +${plan.policies.length - 1} more` : ''));
       c.add(ht);
-      const dock = plan.passThroughTime ? ` · docks ${o.passThrough.map((st) => st.name).join(', ')} (+${Math.round(plan.passThroughTime)} s)` : '';
+      const docks = [...new Set(o.passThrough)].map((st) => { const n = o.passThrough.filter((x) => x === st).length; return n > 1 ? `${st.name} ×${n}` : st.name; });
+      const dock = plan.passThroughTime ? ` · docks ${docks.join(', ')} (+${Math.round(plan.passThroughTime)} s)` : '';
       const cams = `${o.cameras.length} camera${o.cameras.length === 1 ? '' : 's'}`;
       const line = narrow ? `${dist(plan.distance)} · ${o.roads.join(' › ')}${dock}` : `${dist(plan.distance)} · ${o.roads.join(' › ')} · ${cams}${dock}`;
       const sub = txt(30 * u, ry + 27 * u, line, narrow ? 11 : 12, '#b4c6ee', false);

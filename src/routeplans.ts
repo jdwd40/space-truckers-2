@@ -1,4 +1,4 @@
-import type { Goal, Network, RoutePolicy, RouteOption } from './network';
+import type { Goal, Network, RoutePolicy, RouteOption, Trans } from './network';
 import { ROUTE_POLICIES } from './network';
 
 /** Seconds a rig spends pulling away from a gate; it matches START_STOP_TIME in the sim (#55 keeps ETAs comparable). */
@@ -65,4 +65,20 @@ export function routePlans(net: Network, starts: Goal[], goals: Goal[], elapsed:
 export function marginText(margin: number): string {
   const t = Math.abs(margin), s = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
   return margin >= 0 ? `${s} spare` : `${s} late`;
+}
+
+/**
+ * The row for the route the sat-nav is following through the driver's waypoint: the remaining route from the rig, with
+ * the same ETA, distance, docking time and margin as the policy rows. Null when there is no planned route.
+ */
+export function waypointPlan(net: Network, from: Goal, route: readonly Trans[], goal: Goal | null, elapsed: number, deadline: number): RoutePlan | null {
+  if (!goal) return null;
+  const r = { trans: [...route], goal };
+  const { time, passThroughTime } = net.routeTime(r, from.seg, from.s);
+  const distance = net.routeStretches(r, from.seg, from.s).reduce((d, p) => d + Math.max(0, p.s1 - p.s0), 0);
+  const eta = elapsed + time;
+  return {
+    policies: [], label: 'Via your waypoint', option: net.describeRoute(from, { ...r, cost: time, distance }),
+    eta, time, distance, passThroughTime, margin: deadline - eta,
+  };
 }
