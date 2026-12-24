@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,6 +24,14 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
+      - name: Keep the checked build for deployment
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
 
   # The game build keeps Node 22. The server targets Node 26 (#34): it needs
   # node:sqlite, crypto.argon2 and type stripping, so it is checked separately.
@@ -38,3 +47,62 @@ jobs:
       - run: npm ci
       - run: npm run typecheck:server
       - run: npm run test:server
+
+  # Deploys the exact build checked above to https://space-truckers.jdwd40.com.
+  # The SSH key is restricted on the VPS to /usr/local/bin/spacetruckers-receive
+  # (status | deploy <sha> | rollback); it cannot open a shell.
+  deploy:
+    needs: [verify, server]
+    if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: space-truckers-production
+      cancel-in-progress: false
+    env:
+      HOST: 213.165.91.221
+      SITE: space-truckers.jdwd40.com
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-${{ github.sha }}
+          path: dist
+
+      - name: Configure SSH key and pinned host key
+        env:
+          DEPLOY_KEY: ${{ secrets.SPACETRUCKERS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.SPACETRUCKERS_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/ssh"
+          printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/ssh/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+          ssh-keygen -y -f "$RUNNER_TEMP/ssh/key" >/dev/null
+
+      - name: Upload release, switch atomically, verify (rollback on mismatch)
+        run: |
+          set -euo pipefail
+          ssh_opts=(-p 4020 -i "$RUNNER_TEMP/ssh/key" -o IdentitiesOnly=yes -o BatchMode=yes
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$RUNNER_TEMP/ssh/known_hosts" -o ConnectTimeout=20)
+          remote="spacetruckers-deploy@$HOST"
+          test -s dist/index.html
+          tar -C dist -czf - . | ssh "${ssh_opts[@]}" "$remote" "deploy $GITHUB_SHA"
+          # the live entry point must be byte-identical to this build (pinned to the VPS IP, DNS-independent)
+          want=$(sha256sum dist/index.html | cut -d' ' -f1)
+          got=
+          for i in 1 2 3 4 5; do
+            got=$(curl -fsSL --max-time 20 --resolve "$SITE:80:$HOST" --resolve "$SITE:443:$HOST" \
+              "http://$SITE/index.html?v=$GITHUB_SHA" | sha256sum | cut -d' ' -f1) || got=
+            [ "$got" = "$want" ] && break
+            sleep 3
+          done
+          if [ "$got" != "$want" ]; then
+            echo "::error::live index.html does not match the build; rolling back"
+            ssh "${ssh_opts[@]}" "$remote" rollback || true
+            exit 1
+          fi
+          ssh "${ssh_opts[@]}" "$remote" status
+
+      - name: Remove SSH files
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/ssh"
