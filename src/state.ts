@@ -46,7 +46,11 @@ export const G = {
   up: UP,
 };
 
+/** whether progress is kept in this browser; a shared drive's progress is the server's (#48) */
+let saving = true;
+export function setSaving(on: boolean): void { saving = on; }
 export function save(): void {
+  if (!saving) return;
   try {
     localStorage.setItem('spacetrucker-v1', JSON.stringify({ money: G.money, earned: G.earned, deliveries: G.deliveries, hints: G.hintsSeen, up: UP }));
   } catch { /* ignore */ }

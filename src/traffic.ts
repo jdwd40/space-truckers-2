@@ -85,6 +85,11 @@ export class Veh {
   ctl: PlayerCtl | null = null;
   /** seconds before this rig's next touch with another ship counts again */
   bumpCool = 0;
+  /**
+   * Placed from the authority's snapshots on a multiplayer client (#48): the traffic never plans, moves, steers or
+   * recycles it, but every other ship sees it (leader, safe, laneFree), so the predicted rig queues behind it.
+   */
+  ghost = false;
   constructor(public type: VType, public seg: Seg, public s: number, public lane: number, public v: number, rng: RandomSource = unseeded) {
     const sp = SPEC[type];
     this.cab = sp.cab; this.w = sp.w; this.aMax = sp.a; this.T = sp.T;
@@ -452,13 +457,13 @@ export class Traffic {
     this.frame++;
     const slot = this.frame & 3;
     for (const v of this.vs) {
-      if (v.dead) continue;
+      if (v.dead || v.ghost) continue;
       v.far = !v.isPlayer && this.views.every((vw) => Math.abs(v.x - vw.x) > vw.r + 2500 || Math.abs(v.y - vw.y) > vw.r + 2500);
       if (v.far && v.lod !== slot) continue;
       this.plan(v);
     }
     for (const v of this.vs) {
-      if (v.dead) continue;
+      if (v.dead || v.ghost) continue;
       if (v.far) { if (v.lod === slot) this.move(v, dt * 4); } else this.move(v, dt);
     }
     // Transitions changed segment membership: decisions and spawns must see the current occupancy.
@@ -466,7 +471,7 @@ export class Traffic {
     this.collide(dt);
     let routeSearches = 0;
     for (const v of this.vs) {
-      if (v.dead) continue;
+      if (v.dead || v.ghost) continue;
       v.lcCool -= dt;
       if (!v.isPlayer) {
         v.routeRefresh -= dt;
@@ -533,7 +538,7 @@ export class Traffic {
       else if (g.calm <= 0) { g.busy = this.rng.rand(8, 16); g.calm = this.rng.rand(70, 150); }
       let next: Veh | null = null, held = 0;
       for (const v of g.seg.veh) { // sorted by s, so the last match is the ship at the head of the queue
-        if (v.isPlayer || v.emergency || v.resp || v.state !== 'drive' || v.gateDone === g) continue;
+        if (v.isPlayer || v.ghost || v.emergency || v.resp || v.state !== 'drive' || v.gateDone === g) continue;
         if (v.s > g.s + 4) { if (v.gate === g) { v.gate = null; v.stopAt = null; } continue; }
         if (v.s < g.s - 2600) continue;
         if (v.gate !== g) { v.gate = g; v.stopAt = g.s; }
@@ -796,8 +801,8 @@ export class Traffic {
   private svcUpdate(sv: Services) {
     const entry = sv.exit.to;
     const cands: Veh[] = [];
-    for (let i = sv.seg.veh.length - 1; i >= 0; i--) { const o = sv.seg.veh[i]; if (o.pump < 0 && !o.pumpDone) cands.push(o); }
-    for (let i = entry.veh.length - 1; i >= 0; i--) { const o = entry.veh[i]; if (o.s > entry.len - 260 && this.endFor(o, entry)?.to === sv.seg) cands.push(o); }
+    for (let i = sv.seg.veh.length - 1; i >= 0; i--) { const o = sv.seg.veh[i]; if (o.pump < 0 && !o.pumpDone && !o.ghost) cands.push(o); }
+    for (let i = entry.veh.length - 1; i >= 0; i--) { const o = entry.veh[i]; if (!o.ghost && o.s > entry.len - 260 && this.endFor(o, entry)?.to === sv.seg) cands.push(o); }
     for (const c of cands) {
       const order = sv.pumps.map((p, i) => i).sort((a, b) => Math.abs(sv.seg.laneLat(a)) - Math.abs(sv.seg.laneLat(b)));
       const free = order.find((i) => !sv.pumps[i].occ);

@@ -1,0 +1,229 @@
+/**
+ * The multiplayer wire protocol (#48): what a browser may send the authority, what the authority sends back, and the
+ * strict parser every client message goes through. Pure data and functions: it runs in the browser, in the authority
+ * engine and in tests alike.
+ *
+ * Messages are JSON text frames. A client only ever sends controls for its own rig; it never names an account, a
+ * vehicle or a driver, because the connection already belongs to one signed-in account (the server binds it at the
+ * WebSocket upgrade). Snapshots are per viewer: a driver's own career, contract, fuel and money go only to that driver,
+ * and other drivers' rigs carry only what anyone on the road can see.
+ */
+
+export const PROTOCOL = 1;
+
+/** Bounds on what a client may send and what one snapshot may hold. */
+export const LIMITS = {
+  /** bytes in one client frame */
+  maxClientMessageBytes: 1024,
+  /** sustained inputs per second, and the burst a client may spend at once */
+  inputsPerSecond: 30,
+  inputBurst: 45,
+  /** an input stamped this many ticks before the authority's tick is stale and refused */
+  maxInputLagTicks: 50,
+  /** an input stamped this many ticks ahead of the authority is refused: the client's clock is wrong */
+  maxInputLeadTicks: 50,
+  /** largest sequence number and tick a client may send */
+  maxSeq: 2 ** 31 - 1,
+  maxTick: 2 ** 40,
+  /** other ships in one snapshot, nearest first */
+  maxSnapshotVehicles: 220,
+  /** how far from a driver's rig other ships are sent */
+  aoiRadius: 4400,
+  /** refused messages tolerated per connection before the server closes it */
+  maxRefusalsPerMinute: 120,
+} as const;
+
+/** a control the driver of a rig asks for */
+export type Action =
+  | { k: 'speed'; n: number }
+  | { k: 'brake' }
+  | { k: 'lane'; d: -1 | 1 }
+  | { k: 'accept'; job: string }
+  | { k: 'quote'; ok: boolean }
+  | { k: 'waypoint'; x: number; y: number }
+  | { k: 'unwaypoint' };
+
+/**
+ * `in`: one control. `seq` numbers a connection's inputs from 1 upwards; `tick` is the authority tick the client's
+ * prediction applied it at. `ping` measures the round trip.
+ */
+export type ClientMsg =
+  | { t: 'in'; seq: number; tick: number; a: Action }
+  | { t: 'ping'; c: number };
+
+export type RefusalCode = 'bad-request' | 'forbidden-field' | 'duplicate' | 'stale' | 'early' | 'illegal' | 'rate';
+
+/** Field names that would let a message pick whose rig it controls. A connection only ever controls its own. */
+export const IDENTITY_FIELDS = ['account', 'accountId', 'user', 'userId', 'driver', 'driverId', 'vehicle', 'vid', 'veh', 'rig', 'seat', 'name'];
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isInt = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= lo && v <= hi;
+const isNum = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+/** a job on a board is named `<from>-<to>` by station id */
+export const JOB_ID = /^[a-z]{2,16}-[a-z]{2,16}$/;
+
+export type Parsed = { ok: true; msg: ClientMsg } | { ok: false; code: RefusalCode; why: string; seq: number | null };
+
+function onlyKeys(o: Record<string, unknown>, allowed: string[]): { code: RefusalCode; key: string } | null {
+  for (const key of Object.keys(o)) {
+    if (allowed.includes(key)) continue;
+    return { code: IDENTITY_FIELDS.includes(key) ? 'forbidden-field' : 'bad-request', key };
+  }
+  return null;
+}
+
+function parseAction(a: unknown): Action | string {
+  if (!isRecord(a) || typeof a.k !== 'string') return 'a control needs k';
+  const extra = (keys: string[]) => { const bad = onlyKeys(a, ['k', ...keys]); return bad ? `unexpected field ${bad.key}` : null; };
+  switch (a.k) {
+    case 'speed': return extra(['n']) ?? (isInt(a.n, 1, 5) ? { k: 'speed', n: a.n } : 'speed n must be 1–5');
+    case 'brake': return extra([]) ?? { k: 'brake' };
+    case 'lane': return extra(['d']) ?? (a.d === -1 || a.d === 1 ? { k: 'lane', d: a.d } : 'lane d must be -1 or 1');
+    case 'accept': return extra(['job']) ?? (typeof a.job === 'string' && JOB_ID.test(a.job) ? { k: 'accept', job: a.job } : 'accept needs a job id');
+    case 'quote': return extra(['ok']) ?? (typeof a.ok === 'boolean' ? { k: 'quote', ok: a.ok } : 'quote ok must be true or false');
+    case 'waypoint': return extra(['x', 'y']) ?? (isNum(a.x, -1e6, 1e6) && isNum(a.y, -1e6, 1e6) ? { k: 'waypoint', x: a.x, y: a.y } : 'waypoint needs x and y');
+    case 'unwaypoint': return extra([]) ?? { k: 'unwaypoint' };
+    default: return `unknown control ${String(a.k).slice(0, 20)}`;
+  }
+}
+
+/**
+ * Parse one client frame. Never throws: anything malformed, oversized, carrying an unknown field or naming an
+ * identity comes back as a refusal with its code. Validation against the world (sequence, tick window, whether the
+ * driver may do that now) is the authority's.
+ */
+export function parseClientMessage(raw: string): Parsed {
+  const refuse = (code: RefusalCode, why: string, seq: number | null = null): Parsed => ({ ok: false, code, why, seq });
+  if (typeof raw !== 'string') return refuse('bad-request', 'text frames only');
+  if (raw.length > LIMITS.maxClientMessageBytes) return refuse('bad-request', 'message too large');
+  let m: unknown;
+  try { m = JSON.parse(raw); } catch { return refuse('bad-request', 'not JSON'); }
+  if (!isRecord(m)) return refuse('bad-request', 'a message is an object');
+  const seq = isInt(m.seq, 1, LIMITS.maxSeq) ? m.seq : null;
+  if (m.t === 'ping') {
+    const bad = onlyKeys(m, ['t', 'c']);
+    if (bad) return refuse(bad.code, `unexpected field ${bad.key}`);
+    return isNum(m.c, 0, 1e15) ? { ok: true, msg: { t: 'ping', c: m.c } } : refuse('bad-request', 'ping needs c');
+  }
+  if (m.t !== 'in') return refuse('bad-request', 'unknown message type');
+  const bad = onlyKeys(m, ['t', 'seq', 'tick', 'a']);
+  if (bad) return refuse(bad.code, `unexpected field ${bad.key}`, seq);
+  if (seq === null) return refuse('bad-request', 'seq must be a positive integer');
+  if (!isInt(m.tick, 0, LIMITS.maxTick)) return refuse('bad-request', 'tick must be a non-negative integer', seq);
+  const a = parseAction(m.a);
+  if (typeof a === 'string') return refuse(isRecord(m.a) && Object.keys(m.a).some((k) => IDENTITY_FIELDS.includes(k)) ? 'forbidden-field' : 'bad-request', a, seq);
+  return { ok: true, msg: { t: 'in', seq, tick: m.tick, a } };
+}
+
+// ------------------------------------------------------------------ server to client
+
+/** vehicle kinds by index on the wire */
+export const VTYPES = ['mite', 'van', 'rig', 'long', 'train', 'police', 'player', 'pod', 'sport', 'taxi', 'bus', 'tanker', 'tow', 'shuttle'] as const;
+export const VSTATES = ['drive', 'park', 'parked', 'leave', 'fuel', 'held', 'broken', 'crashed', 'stopped'] as const;
+export const FLAG = { braking: 1, hazard: 2, siren: 4, smoke: 8, emergency: 16 } as const;
+/** `pend` on the wire when there is no pending lane change */
+export const NO_PEND = -99;
+
+/**
+ * One ship's motion: [id, seg, s, lat, v, lane, pend, sig, flags, state, alpha, crashAng]. Positions are in the
+ * coordinates of section `seg` (an index into `Network.segs`).
+ */
+export type VehTuple = [number, number, number, number, number, number, number, number, number, number, number, number];
+/** what does not change about a ship, sent the first time a viewer sees it: [id, type, variant, trailer lengths] */
+export type MetaTuple = [number, number, number, number[]];
+
+/** another driver's rig: what anyone on the road can see, and the driver's public name */
+export interface RigRec {
+  id: number; name: string;
+  seg: number; s: number; lat: number; v: number; lane: number; pend: number; sig: number; flags: number; state: number;
+  trailers: number[];
+}
+
+/** what a driver's own presentation needs about their rig and career; sent only to that driver */
+export interface SelfRec {
+  id: number;
+  seg: number; s: number; lat: number; v: number; lane: number; pend: number; sig: number; flags: number; state: number;
+  /** distance driven, for reconciling across section joins; `epoch` changes whenever the authority moves the rig outright */
+  odo: number; epoch: number;
+  trailers: number[]; aMax: number; bComf: number; maxBrake: number;
+  /** the planned route, as transition ids, sent when `routeV` changes */
+  routeV: number; route?: number[]; goal?: [number, number] | null;
+  pstate: string; station: string | null;
+  st: {
+    money: number; earned: number; deliveries: number; fuel: number; speedSet: number; braking: boolean;
+    job: unknown; mode: 'title' | 'board' | 'drive'; fines: number; warned: boolean; pax: number; paxFrom: string;
+    up: { tank: number; bumper: number; cab: number };
+  };
+  nav: unknown; hazardMsg: string; limit: number; remain: number; redAhead: boolean; autoHold: boolean;
+  routeDiverted: boolean; waypoint: [number, number] | null; quote: unknown; armed: boolean;
+  /** the repair bay has quoted and the rig is leaving it; the lay-by slot the rig is pulling into */
+  bayDone: boolean; slotS: number | null;
+}
+
+/** an incident on the road, as every driver sees it */
+export interface IncRec {
+  id: number; kind: 'breakdown' | 'accident'; seg: number; lanes: number[]; shoulder: boolean; phase: string;
+  front: number; rear: number; cas: number[]; police: number; tow: number; policeHere: boolean; towHere: boolean;
+  repairT: number; withPlayer: boolean; blocks: [number, number, number, number][];
+}
+
+/** a driver's own event, with world references replaced by ids */
+export type EvWire =
+  | { kind: 'toast'; msg: string; color?: string; dur?: number }
+  | { kind: 'hint'; key: string; msg: string }
+  | { kind: 'hintHide' }
+  | { kind: 'sfx'; name: string }
+  | { kind: 'shake'; dur: number; amount: number }
+  | { kind: 'board'; station: string; jobs: unknown[]; result: unknown }
+  | { kind: 'police'; reason: string; fine: number }
+  | { kind: 'repairQuote'; quote: unknown }
+  | { kind: 'docked'; station: string }
+  | { kind: 'trans'; trans: number }
+  | { kind: 'depart'; seg: number }
+  | { kind: 'rigChanged' }
+  | { kind: 'routeChanged' };
+
+export interface Snap {
+  t: 'snap'; tick: number;
+  /** the last input sequence number the authority has applied or refused for this connection */
+  ack: number;
+  me: SelfRec;
+  rigs: RigRec[];
+  vehs: VehTuple[];
+  meta: MetaTuple[];
+  incs: IncRec[];
+  /** passengers waiting at each lay-by, by index into `Network.laybys` */
+  pax: number[];
+  ev: EvWire[];
+}
+
+export interface Welcome {
+  t: 'welcome'; v: typeof PROTOCOL;
+  tick: number; step: number; tickHz: number; snapshotHz: number;
+  you: { id: number; name: string };
+  /** a fingerprint of the road network: the client refuses to play a world built differently */
+  net: string;
+  seed: number;
+  /** roadworks: [seg, s0, s1, closed lanes] */
+  works: [number, number, number, number[]][];
+  /** each signal's phase clock at `tick` */
+  signals: number[];
+  snap: Snap;
+}
+
+export type ServerMsg =
+  | Welcome
+  | Snap
+  | { t: 'refused'; seq: number | null; code: RefusalCode; why: string }
+  | { t: 'pong'; c: number; tick: number }
+  | { t: 'bye'; why: 'replaced' | 'timeout' | 'full' | 'protocol' | 'signed-out' | 'shutdown' };
+
+/** round to a step so a snapshot carries no more precision than the client can use */
+export const q = (x: number, k = 10) => Math.round(x * k) / k;
+
+/** a fingerprint of a network's shape: section count, transition count and total length */
+export function netFingerprint(net: { segs: { len: number; lanes: number }[]; trans: unknown[] }): string {
+  let len = 0, lanes = 0;
+  for (const s of net.segs) { len += s.len; lanes += s.lanes; }
+  return `${net.segs.length}:${net.trans.length}:${lanes}:${Math.round(len)}`;
+}
