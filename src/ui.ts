@@ -7,7 +7,7 @@ import { sfx } from './audio';
 import { ZoneDef } from './zones';
 import { radio } from './radio';
 import { FONT } from './render';
-import { satNavGuidance, type SatNavGuidance, type GuidanceTone } from './guidance';
+import { satNavGuidance, InsteadCache, type SatNavGuidance, type GuidanceTone } from './guidance';
 import type { Trans } from './network';
 
 const PANEL = 0x111a33, EDGE = 0x3c5a9a, CYAN = 0x5ad8ff;
@@ -316,8 +316,8 @@ export class UIScene extends Phaser.Scene {
     g.lineStyle(3 * u, 0x5ad8ff, 1); g.lineBetween(x + 6 * u, y - 6 * u, x + 12 * u, y - 2 * u); g.lineBetween(x + 12 * u, y - 2 * u, x + 12 * u, y + 9 * u);
   }
 
-  /** where the sat-nav goes if an exit is missed, worked out once per exit: the route on from just past it */
-  private insteadOf: { exit: Trans; text: string } | null = null;
+  /** where the sat-nav goes if an exit is missed: the route on from just past it, refreshed while the warning shows */
+  private insteadOf = new InsteadCache();
   /** the lane guidance for the next exit, from the route the simulation is following (advisory only, #54) */
   private exitGuidance(nav: NonNullable<WorldScene['nav']>): SatNavGuidance | null {
     const w = this.world, p = w.player;
@@ -329,12 +329,13 @@ export class UIScene extends Phaser.Scene {
       open: (seg, l, s) => !t.laneClosed(seg, l, s) && !t.deadLane(seg, l, s) && !t.dropping(seg, l, s),
       exitSpeed: (exit) => SPEEDS[exit.to.limit] ?? SPEEDS[3],
       instead: (exit) => {
-        if (this.insteadOf?.exit !== exit) {
-          const r = w.waypoint ? null : net.route(exit.from, exit.fromS + 2, w.driver.goals(), 0, true);
+        const goals = w.driver.goals();
+        const key = `${w.waypoint ? 'wp' : ''}|${goals.map((g) => `${g.seg.id}:${Math.round(g.s)}`).join()}`;
+        return this.insteadOf.get(exit, key, this.time.now, () => {
+          const r = w.waypoint ? null : net.route(exit.from, exit.fromS + 2, goals, 0, true);
           const via = r?.trans.find((x) => x.type === 'exit');
-          this.insteadOf = { exit, text: via ? `new route via ${via.label}` : 'the sat-nav reroutes from here' };
-        }
-        return this.insteadOf.text;
+          return via ? `new route via ${via.label}` : 'the sat-nav reroutes from here';
+        });
       },
     });
   }
@@ -540,7 +541,7 @@ export class UIScene extends Phaser.Scene {
     // nav banner
     const base = w.nav;
     const guide = base ? this.exitGuidance(base) : null;
-    const nav = base && guide ? { ...base, title: guide.title, sub: guide.sub, lanes: guide.lanes, aux: guide.aux, dist: guide.d } : base;
+    const nav = base && guide ? { ...base, title: guide.title, sub: guide.sub, lanes: guide.lanes, aux: guide.aux, dist: guide.d, arrow: guide.arrow } : base;
     const tone: GuidanceTone = guide?.tone ?? 'calm';
     if (nav) {
       const nk = `${nav.title}|${nav.sub}|${Math.round(nav.dist / 50)}|${nav.lanes?.join()}|${nav.aux}|${p.pend ?? p.lane}|${String(nav.arrow)}|${tone}`;

@@ -120,12 +120,13 @@ describe('sat-nav guidance on the live super-spaceways', () => {
     const prep = satNavGuidance(at(early.guidance.warnAt - 50))!;
     expect(prep.tone).toBe('prepare');
     expect(prep.sub).toContain(`Start moving ${exit.side > 0 ? 'right' : 'left'}`);
+    // the exit lane is drawn only once a press there would take this exit, not while still kilometres away
+    expect(prep.aux).toBe(0);
     // past the decision point the usable lanes are spelled out, and the far lane is no longer among them
     const mid = satNavGuidance(at(6000))!;
     expect(mid.tone).toBe('urgent');
     expect(mid.sub).toMatch(/lanes \d+–10/);
     expect(mid.lanes[far]).toBe(false);
-    expect(prep.aux).toBe(exit.side);
     const now = satNavGuidance(at(prep.guidance.decideAt - 50))!;
     expect(now.tone).toBe('urgent');
     expect(now.title).toContain(`Move ${exit.side > 0 ? 'right' : 'left'} now`);

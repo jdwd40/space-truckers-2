@@ -145,6 +145,8 @@ export type GuidanceTone = 'calm' | 'prepare' | 'urgent' | 'missed';
 /** what the sat-nav banner shows for the next exit */
 export interface SatNavGuidance {
   title: string; sub: string; lanes: boolean[]; aux: number; tone: GuidanceTone;
+  /** the banner's main arrow: the exit's direction only when that is the instruction, straight on otherwise */
+  arrow: number | 'U';
   guidance: ExitGuidance; exit: Trans; d: number;
 }
 
@@ -182,6 +184,32 @@ export function turnOffsBefore(seg: Seg, s: number, route: readonly Trans[], exi
 
 const ORDINAL = ['', '', '2nd', '3rd', '4th', '5th', '6th'];
 
+/**
+ * The exit or lay-by lane a press towards `side` from the edge running lane would take right now, by the same rule the
+ * driver's lane input uses: the zone the rig is alongside (until 40 short of its end), else the nearest one starting
+ * within 1100 ahead, which the input arms. Null when such a press would do nothing.
+ */
+export function edgePressTarget(seg: Seg, s: number, side: 1 | -1): Aux | null {
+  const usable = (a: Aux | null) => !!a && (a.type === 'exit' || a.type === 'layby');
+  const z = seg.auxAt(s + 40, side) || seg.auxAt(s, side);
+  if (z && usable(z) && s < z.s1 - 40) return z;
+  return seg.aux.filter((a) => a.side === side && usable(a) && a.s0 > s && a.s0 - s < 1100).sort((a, b) => a.s0 - b.s0)[0] ?? null;
+}
+
+/**
+ * Where the sat-nav goes instead of an exit, cached while the warning shows but worked out again when the exit or the
+ * goals change, or every `ttl` ms, so a closure or incident on the first alternative is picked up.
+ */
+export class InsteadCache {
+  private last: { exit: Trans; goals: string; at: number; text: string } | null = null;
+  constructor(private ttl = 2000) {}
+  get(exit: Trans, goals: string, now: number, compute: () => string): string {
+    const c = this.last;
+    if (!c || c.exit !== exit || c.goals !== goals || now - c.at >= this.ttl) this.last = { exit, goals, at: now, text: compute() };
+    return this.last!.text;
+  }
+}
+
 /** advisory banner text and lane arrows for the next exit on the rig's carriageway, or null when there is none to guide */
 export function satNavGuidance(i: SatNavInput): SatNavGuidance | null {
   const next = nextCarriagewayExit(i.seg, i.s, i.route);
@@ -203,25 +231,31 @@ export function satNavGuidance(i: SatNavInput): SatNavGuidance | null {
   const before = turnOffsBefore(i.seg, i.s, i.route, exit);
   const nth = 1 + before.filter((b) => b.aux.type === 'exit').length;
   const exitDir = nth > 1 ? `${ORDINAL[nth] ?? `${nth}th`} exit ${dir}` : `exit ${dir}`;
-  const alongside = before.find((b) => b.d0 <= 120 && b.d1 > 0);
+  // what a press at the edge would take now: the wrong turn-off is called out, and the exit lane is only drawn as the
+  // way to go when a press there takes this exit
+  const pressed = edgePressTarget(i.seg, i.s, exit.side);
+  const atEdge = i.seg.kind === 'motorway' && i.lane === edgeLane(i.seg.lanes, exit.side);
+  const alongside = atEdge && pressed && pressed !== a ? before.find((b) => b.aux === pressed) ?? { aux: pressed, label: pressed.trans?.label ?? 'exit' } : null;
   const label = exit.svc ? `Fuel stop: ${exit.svc.name}` : exit.kind === 'uturn' ? `Turn back to ${exit.label}` : exit.label;
   const range = laneRangeText(g.range, seg.lanes);
   const to = i.destination ? ` · for ${i.destination}` : '';
-  const aux = g.phase === 'prepare' || g.phase === 'now' ? exit.side : 0;
+  const aux = (g.phase === 'prepare' || g.phase === 'now') && pressed === a ? exit.side : 0;
+  const turn: number | 'U' = exit.kind === 'uturn' ? 'U' : exit.side > 0 ? 45 : -45;
+  const arrow = alongside ? 0 : turn;
   const not = alongside ? `Not this ${alongside.aux.type === 'layby' ? 'lay-by' : `exit (${alongside.label})`} · ` : '';
   const Dir = exitDir[0].toUpperCase() + exitDir.slice(1);
   switch (g.phase) {
-    case 'early': return { title: label, sub: `${not}${Dir}${to}`, lanes: g.lanes, aux: 0, tone: 'calm', guidance: g, exit, d };
+    case 'early': return { title: label, sub: `${not}${Dir}${to}`, lanes: g.lanes, aux: 0, tone: 'calm', arrow, guidance: g, exit, d };
     case 'prepare': {
       const sub = not ? `${not}${exitDir}` : range === 'any lane' ? `Start moving ${dir} · ${exitDir}${to}` : `Get in ${range} · ${exitDir}${to}`;
-      return { title: label, sub, lanes: g.lanes, aux, tone: 'prepare', guidance: g, exit, d };
+      return { title: label, sub, lanes: g.lanes, aux, tone: 'prepare', arrow, guidance: g, exit, d };
     }
     case 'now': {
       const title = g.changes <= 1 ? `${Dir} — ${label}` : `Move ${dir} now — ${g.changes - 1} lane${g.changes > 2 ? 's' : ''}`;
       const sub = not ? `${not}${g.changes <= 1 ? 'stay in lane' : range}` : g.changes <= 1 ? `Keep ${dir} into the exit lane${to}` : `${label} · ${range} · ${exitDir}`;
-      return { title, sub, lanes: g.lanes, aux: not && g.changes <= 1 ? 0 : aux, tone: 'urgent', guidance: g, exit, d };
+      return { title, sub, lanes: g.lanes, aux, tone: 'urgent', arrow, guidance: g, exit, d };
     }
-    case 'late': return { title: `Too late for ${label}`, sub: `Stay in your lane · ${i.instead(exit)}`, lanes: g.lanes, aux: 0, tone: 'missed', guidance: g, exit, d };
-    case 'blocked': return { title: `No open way to ${label}`, sub: `Lanes closed · ${i.instead(exit)}`, lanes: g.lanes, aux: 0, tone: 'missed', guidance: g, exit, d };
+    case 'late': return { title: `Too late for ${label}`, sub: `Stay in your lane · ${i.instead(exit)}`, lanes: g.lanes, aux: 0, tone: 'missed', arrow: 0, guidance: g, exit, d };
+    case 'blocked': return { title: `No open way to ${label}`, sub: `Lanes closed · ${i.instead(exit)}`, lanes: g.lanes, aux: 0, tone: 'missed', arrow: 0, guidance: g, exit, d };
   }
 }
