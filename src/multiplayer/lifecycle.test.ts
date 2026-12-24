@@ -139,6 +139,37 @@ describe('the quiet world', () => {
   }, 60_000);
 });
 
+describe('waking', () => {
+  it('drops incidents that had no driver with their lane closures, keeps the roadworks, and frees what the old traffic held', () => {
+    const a = new Authority({ seed: 11, graceSeconds: 1 });
+    const { drive } = hired(a);
+    const ambient = () => a.sim.inc.list.filter((i) => !i.withPlayer && !i.done && i.blocks.length > 0);
+    let t = 0;
+    while (!ambient().length && t < 600) { run(a, 1, drive); t++; }
+    const dropped = ambient();
+    expect(dropped.length).toBeGreaterThan(0);
+    const closures = dropped.flatMap((i) => i.blocks);
+    const segs = a.sim.net.segs;
+    const works = () => segs.flatMap((g) => g.blocks.filter((b) => (b.inc as { kind?: string }).kind === 'roadworks'));
+    const works0 = works();
+    expect(works0.length).toBeGreaterThan(0);
+    const old = a.sim.traffic.vs.filter((v) => !v.isPlayer);
+    a.disconnect('a1', true);
+    run(a, 0.1);
+    expect(a.isQuiet()).toBe(true);
+    a.quietStep(60_000);
+    a.wake();
+    const left = segs.flatMap((g) => g.blocks);
+    for (const b of closures) expect(left).not.toContain(b);
+    expect(works()).toEqual(works0);
+    expect(left.every((b) => (b.inc as { kind?: string }).kind === 'roadworks' || a.sim.inc.list.includes(b.inc as never))).toBe(true);
+    const vs = new Set(a.sim.traffic.vs);
+    expect(old.every((v) => v.dead && !vs.has(v))).toBe(true);
+    for (const v of a.sim.traffic.leaving.values()) if (v) expect(vs.has(v)).toBe(true);
+    for (const g of segs) for (const v of g.veh) expect(vs.has(v)).toBe(true);
+  }, 60_000);
+});
+
 describe('a checkpoint', () => {
   it('brings each driver back where they were, with the grace period the restart leaves them', () => {
     const a = new Authority({ seed: 11, graceSeconds: 10 });

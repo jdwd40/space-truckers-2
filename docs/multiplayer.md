@@ -89,13 +89,19 @@ Disconnecting never pays, charges, cancels or moves anything, and the driver's r
 | Active | Anyone connected, any grace period running, or a rig still in a crash | 50 Hz ticks and snapshots. Outcomes are committed as they happen; checkpoints every `ST_CHECKPOINT_INTERVAL_SECONDS` of world time |
 | Quiet | Nobody connected, every grace period over, every rig held | No ticks; the host's timer runs once a second. One quiet step per `ST_QUIET_INTERVAL_SECONDS`, each followed by a checkpoint |
 
-A quiet step (`Authority.quietStep`) advances the clock, held rigs' contract clocks, signal phases, lay-by passengers and the later systems (`WorldSystem`: colonies, freight, dispatch) in one go, replaying no driving frames. Traffic, and incidents without a driver, stand still and are drawn afresh when the world wakes; their positions may differ. World time is kept in whole ticks, with any remainder carried to the next step, so one long gap and many short intervals give the same clock, contracts and outcomes (tested).
+A quiet step (`Authority.quietStep`) advances the clock, held rigs' contract clocks, signal phases, lay-by passengers and the later systems (`WorldSystem`: colonies, freight, dispatch) in one go, replaying no driving frames. Traffic, and incidents without a driver, stand still and are drawn afresh when the world wakes; their positions may differ. Waking tears down what was dropped as normal cleanup would: lane closures of dropped incidents and dock departure turns of dropped ships are released, and roadworks stay. World time is kept in whole ticks, with any remainder carried to the next step, so one long gap and many short intervals give the same clock, contracts and outcomes (tested).
 
 The first join wakes the world once. It applies only the time since the last step, redraws the traffic, then runs at full rate. Joins arriving together share that one wake.
 
 ### What is kept, and when
 
-- **Outcomes** are committed as they happen, exactly once, each in one transaction with the driver's seat. An outcome is a contract taken (`contract:<id>:accepted`), its delivery and pay (`contract:<id>:delivered`), or any other change of money (`drive:<seat>:<tick>`: fines, fares, fuel, repairs). An outcome the database cannot take is retried in order every tick, and no checkpoint is written until it is through.
+- **Outcomes** are committed as they happen, exactly once. An outcome is a contract taken (`contract:<id>:accepted`), its delivery and pay (`contract:<id>:delivered`), or any other change of money (`drive:<seat>:<tick>`: fines, fares, fuel, repairs). Each tick's outcomes commit in one transaction with the driver's seat as it stood at the end of that tick, never a later one.
+- **The commit boundary:** the host commits a tick's outcomes before it sends that tick's snapshots. An outcome the database cannot take is retried in order every tick. Until it goes through:
+  - its driver gets no snapshots (`heldSnapshots`);
+  - their seat is not saved on joining or disconnecting (the save follows once the outcome is committed);
+  - no checkpoint is written.
+
+  If the process dies meanwhile, the database still holds the contract as accepted together with the seat that carries it, so the job can be finished and paid once.
 - **Seats** are saved when a driver joins or disconnects, so the grace period survives a crash, and with every checkpoint. Each copy carries a revision, and the newest wins.
 - **The checkpoint** holds the world's clock, the step that led to it (`active`, `quiet`, `catch-up`), signal phases, the world seed and system state. It commits with every seat in one transaction; a failed checkpoint leaves the previous one standing.
 

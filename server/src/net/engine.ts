@@ -44,7 +44,7 @@ export interface EngineCheckpoint extends EngineWorldState {
 }
 
 /** A game event the server commits once, by its event ID. */
-export type EngineOutcome =
+export type EngineOutcome = (
   | {
       readonly t: "accept";
       readonly key: string;
@@ -60,7 +60,10 @@ export type EngineOutcome =
       readonly amount: number;
       readonly reason: string;
       readonly contractId: string | null;
-    };
+    }) & {
+    /** the seat at the end of the tick the outcome happened in, to commit with it */
+    readonly seat?: EngineSeatState;
+  };
 
 export interface Engine {
   readonly protocol: number;

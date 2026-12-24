@@ -53,7 +53,7 @@ export interface Checkpoint extends WorldState {
 }
 
 /** a game event that changes a career or an obligation: committed by the host once, by its event id */
-export type Outcome =
+export type Outcome = (
   | {
       t: 'accept'; key: string; eventId: string; tick: number;
       contract: { id: string; from: string; to: string; cargo: string; pay: number; targetSeconds: number };
@@ -63,7 +63,14 @@ export type Outcome =
       reason: 'delivery' | 'fine' | 'fare' | 'services';
       /** delivery: the contract it settles */
       contractId: string | null;
-    };
+    })
+  & {
+    /**
+     * the driver's seat at the end of the tick the outcome happened in, committed with it: never a later state, so a
+     * seat in the database never runs ahead of what the books say (a delivery not yet committed leaves the job on it)
+     */
+    seat?: SeatState;
+  };
 
 /**
  * A world system that is not traffic (colony stock, AI freight, dispatch, pursuit: later issues). It advances in quiet

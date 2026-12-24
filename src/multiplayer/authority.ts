@@ -215,10 +215,24 @@ export class Authority {
   wake() {
     if (!this.trafficStale) return;
     this.trafficStale = false;
-    const tr = this.sim.traffic;
-    tr.vs = tr.vs.filter((v) => v.isPlayer);
-    for (const seg of this.sim.net.segs) seg.veh = seg.veh.filter((v) => v.isPlayer);
-    this.sim.inc.list = this.sim.inc.list.filter((i) => i.withPlayer);
+    const tr = this.sim.traffic, inc = this.sim.inc;
+    // incidents without a driver go, with their lane closures (as when they clear); roadworks stay
+    const kept = inc.list.filter((i) => i.withPlayer);
+    for (const i of inc.list) {
+      if (i.withPlayer) continue;
+      for (const b of i.blocks) { const k = b.seg.blocks.indexOf(b); if (k >= 0) b.seg.blocks.splice(k, 1); }
+      i.blocks.length = 0;
+      i.done = true;
+    }
+    inc.list = kept;
+    // the traffic goes, and with it whatever it held: places on the road and dock departure turns
+    const keep = new Set(tr.vs.filter((v) => v.isPlayer));
+    for (const i of kept) for (const v of [...i.cas, i.police, i.tow]) if (v) keep.add(v);
+    for (const v of tr.vs) if (!keep.has(v)) v.dead = true;
+    tr.vs = tr.vs.filter((v) => keep.has(v));
+    for (const [sv, v] of tr.leaving) if (v && !keep.has(v)) tr.leaving.set(sv, null);
+    tr.burst = tr.burst.map(() => 0);
+    for (const seg of this.sim.net.segs) seg.veh = seg.veh.filter((v) => keep.has(v));
     this.sim.populate();
   }
 
@@ -320,6 +334,8 @@ export class Authority {
       if (!seat.connected) this.holdIfFree(seat);
       if (seat.graceUntil !== null && this.tick >= seat.graceUntil) { seat.graceUntil = null; seat.rev++; }
     }
+    // each outcome goes with its seat as it stands at the end of this tick
+    for (let i = this.outcomes.length - 1; i >= 0 && !this.outcomes[i].seat; i--) this.outcomes[i].seat = this.seatState(this.outcomes[i].key)!;
   }
 
   /** money the driver's rules paid or charged this tick, as an outcome to commit once */

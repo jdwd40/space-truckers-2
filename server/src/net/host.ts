@@ -17,9 +17,9 @@ import type { WorldStep } from "../world.ts";
 
 /** Where the host keeps the world: the database in the server, a fake in tests. */
 export interface WorldKeeping {
-  /** Commits outcomes, each with its seat, exactly once. */
+  /** Commits one tick's outcomes, with the seats they carry, exactly once, all or none. */
   commit(engine: Engine, outcomes: readonly EngineOutcome[]): void;
-  /** Saves one seat as it is now (a disconnect: its grace period starts). */
+  /** Saves one seat as it is now (a join, or a disconnect: its grace period starts). */
   saveSeat(engine: Engine, key: string): void;
   /** Saves the world and every seat, recording the step that led here. */
   checkpoint(engine: Engine, step: WorldStep): void;
@@ -61,6 +61,8 @@ export interface HostStats {
   maxTickMs: number;
   sentBytes: number;
   droppedSnapshots: number;
+  /** snapshots held back from a driver while an outcome of theirs waits to be committed */
+  heldSnapshots: number;
   /** #49 lifecycle */
   mode: "active" | "quiet";
   quietSteps: number;
@@ -98,8 +100,10 @@ export class AuthorityHost {
   #stopping = false;
   /** outcomes not yet committed (a failed commit is retried, in order, every tick) */
   #pending: EngineOutcome[] = [];
+  /** seats whose save waits for their driver's outcomes to be committed */
+  #unsaved = new Set<string>();
   readonly stats: HostStats = {
-    ticks: 0, lateTicks: 0, maxTickMs: 0, sentBytes: 0, droppedSnapshots: 0,
+    ticks: 0, lateTicks: 0, maxTickMs: 0, sentBytes: 0, droppedSnapshots: 0, heldSnapshots: 0,
     mode: "active", quietSteps: 0, wakes: 0, checkpoints: 0, outcomes: 0, keepFailures: 0, lastWakeMs: 0, maxWakeMs: 0,
   };
 
@@ -211,7 +215,12 @@ export class AuthorityHost {
     if (this.#timer) this.#schedule();
   }
 
-  /** Commits outcomes in order; one that fails stays, with those after it, for the next tick. */
+  /**
+   * Commits outcomes a tick at a time, in order; a tick that fails stays, with
+   * those after it, for the next try. Nothing ahead of an uncommitted outcome
+   * reaches the database or its driver: seat saves wait (#saveSeat), so do
+   * checkpoints (#save) and that driver's snapshots (tickOnce).
+   */
   #commitPending(): void {
     const fresh = this.#engine.drainOutcomes();
     this.stats.outcomes += fresh.length;
@@ -222,10 +231,26 @@ export class AuthorityHost {
       return;
     }
     while (this.#pending.length) {
-      const o = this.#pending[0]!;
-      if (!this.#keep("commit", () => keeper.commit(this.#engine, [o]))) return;
-      this.#pending.shift();
+      const tick = this.#pending[0]!.tick;
+      let n = 1;
+      while (n < this.#pending.length && this.#pending[n]!.tick === tick) n++;
+      const batch = this.#pending.slice(0, n);
+      if (!this.#keep("commit", () => keeper.commit(this.#engine, batch))) return;
+      this.#pending.splice(0, n);
     }
+    for (const key of [...this.#unsaved]) this.#saveSeat(key);
+  }
+
+  /** A seat as it is now, unless an outcome of its driver is still uncommitted: then once that is through. */
+  #saveSeat(key: string): void {
+    const keeper = this.#opts.keeper;
+    if (!keeper || this.#stopping) return;
+    if (this.#pending.some((o) => o.key === key)) {
+      this.#unsaved.add(key);
+      return;
+    }
+    this.#unsaved.delete(key);
+    if (!this.#keep("seat", () => keeper.saveSeat(this.#engine, key))) this.#unsaved.add(key);
   }
 
   #checkpoint(kind: WorldStep["kind"]): void {
@@ -257,16 +282,18 @@ export class AuthorityHost {
   tickOnce(): void {
     const t0 = performance.now();
     this.#engine.step();
+    // what happened this tick is committed before anyone is told of it
+    this.#commitPending();
     const due = this.#engine.snapshotDue();
     for (const conn of this.#conns.values()) {
       // decided before the snapshot is made: making one hands over this connection's events, routes and ship looks,
-      // so a reader too slow for it keeps them for the next one
-      const snap = due && conn.ws.bufferedAmount <= this.#opts.maxBufferedBytes;
-      if (due && !snap) this.stats.droppedSnapshots++;
+      // so a reader too slow for it keeps them for the next one; so does a driver with an outcome not yet committed
+      const held = due && this.#pending.some((o) => o.key === conn.key);
+      const snap = due && !held && conn.ws.bufferedAmount <= this.#opts.maxBufferedBytes;
+      if (held) this.stats.heldSnapshots++;
+      else if (due && !snap) this.stats.droppedSnapshots++;
       for (const msg of this.#engine.outbox(conn.key, snap)) this.#send(conn, msg);
     }
-    // what happened this tick is committed before the next one runs
-    this.#commitPending();
     if (this.#engine.worldMs() - this.#checkpointMs >= this.#opts.checkpointIntervalMs) this.#checkpoint("active");
     this.stats.ticks++;
     this.stats.maxTickMs = Math.max(this.stats.maxTickMs, performance.now() - t0);
@@ -296,7 +323,7 @@ export class AuthorityHost {
     this.#conns.set(key, conn);
     const welcome = this.#engine.connect(key, profile);
     // kept as it joins, so a restart before the next checkpoint still knows the driver was here (a fresh grace period)
-    this.#keep("seat", () => this.#opts.keeper?.saveSeat(this.#engine, key));
+    this.#saveSeat(key);
     this.#send(conn, welcome);
     if (waking) {
       this.stats.lastWakeMs = performance.now() - t0;
@@ -389,6 +416,6 @@ export class AuthorityHost {
   /** The engine lets the seat go; its grace period is saved as it starts (not while shutting down: see stop). */
   #disconnect(key: string, leaving = false): void {
     this.#engine.disconnect(key, leaving);
-    if (!this.#stopping) this.#keep("seat", () => this.#opts.keeper?.saveSeat(this.#engine, key));
+    this.#saveSeat(key);
   }
 }

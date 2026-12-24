@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import type { NetConfig } from "../src/net/config.ts";
-import { loadEngine, type Engine, type EngineCheckpoint } from "../src/net/engine.ts";
+import { loadEngine, type Engine, type EngineCheckpoint, type EngineOutcome, type EngineSeatState } from "../src/net/engine.ts";
 import { createGameServer } from "../src/net/gateway.ts";
 import { AuthorityHost, CLOSE_CODES } from "../src/net/host.ts";
 import { WorldKeeper } from "../src/net/keeper.ts";
@@ -36,6 +36,12 @@ interface World {
   wall: TestClock;
   /** set to make the next checkpoint fail before it commits */
   failNextCheckpoint: boolean;
+  /** set to make outcome commits fail (the database refusing writes) */
+  failCommits: boolean;
+  /** outcomes handed to the host with the engine's next ones */
+  inject: EngineOutcome[];
+  /** the engine's seat as the host sees it, changed (to stand in for an outcome the test injected) */
+  seatAs: Map<string, (s: EngineSeatState) => EngineSeatState>;
 }
 
 interface Opts {
@@ -57,7 +63,7 @@ afterEach(async () => {
 async function boot(dir: string, o: Opts = {}, wall = new TestClock()): Promise<World> {
   const config = testConfig(dir);
   const persistence = await openTest(config);
-  const w = { failNextCheckpoint: false } as World;
+  const w = { failNextCheckpoint: false, failCommits: false, inject: [], seatAs: new Map() } as unknown as World;
   const keeper = new WorldKeeper(persistence, {
     now: wall.now,
     beforeCheckpointCommit: () => {
@@ -69,15 +75,34 @@ async function boot(dir: string, o: Opts = {}, wall = new TestClock()): Promise<
   });
   const restore = keeper.restorePoint();
   const createEngine = await loadEngine(ENGINE);
-  const engine = createEngine({ seed: SEED, graceSeconds: o.graceSeconds ?? 120, ...(restore ? { restore } : {}) });
-  if (restore) keeper.catchUp(engine, o.catchUpSeconds ?? 0);
+  const real = createEngine({ seed: SEED, graceSeconds: o.graceSeconds ?? 120, ...(restore ? { restore } : {}) });
+  if (restore) keeper.catchUp(real, o.catchUpSeconds ?? 0);
+  const engine: Engine = {
+    ...real,
+    drainOutcomes: () => [...real.drainOutcomes(), ...w.inject.splice(0)],
+    seatState: (key) => {
+      const ss = real.seatState(key);
+      const f = w.seatAs.get(key);
+      return ss && f ? f(ss) : ss;
+    },
+  };
+  Object.defineProperty(engine, "tick", { get: () => real.tick });
+  const keeping = {
+    commit: (e: Engine, os: readonly EngineOutcome[]) => {
+      if (w.failCommits) throw new Error("database is locked");
+      keeper.commit(e, os);
+    },
+    saveSeat: (e: Engine, key: string) => keeper.saveSeat(e, key),
+    checkpoint: (e: Engine, step: Parameters<WorldKeeper["checkpoint"]>[1]) => keeper.checkpoint(e, step),
+  };
   const clock = { t: 0 };
   const host = new AuthorityHost(engine, {
     tickHz: 50,
     capacity: o.capacity ?? 8,
     timeoutMs: 600_000,
     now: () => clock.t,
-    keeper,
+    keeper: keeping,
+    onKeepError: () => {},
     checkpointIntervalMs: o.checkpointMs ?? 10_000,
     quietIntervalMs: o.quietMs ?? 60_000,
   });
@@ -328,6 +353,72 @@ describe("restarts", () => {
     await shut(w2, false);
     const w3 = await boot(dir, { catchUpSeconds: 30 }, wall); // no time has passed since the catch-up's checkpoint
     expect(w3.persistence.world.worldRow().lastStep?.toMs).toBe(r2.lastStep!.toMs);
+  }, 60_000);
+});
+
+describe("an outcome the database will not take yet", () => {
+  /** ada's contract is committed; then her delivery happens in the engine while the database refuses writes */
+  async function deliveryUncommitted(dir: string) {
+    const w = await boot(dir, { checkpointMs: 1000 });
+    const ada = await register(w, "ada");
+    const adaId = accountIdOf(w, "ada"), key = `a${adaId}`;
+    const a = await joinAndHire(w, ada, adaId);
+    a.ws.send(JSON.stringify({ t: "ping", c: 1 }));
+    advance(w, 1500);
+    const contract = w.persistence.world.contractsFor(adaId)[0]!;
+    const funds = w.persistence.careers.get(adaId)!.trucker.funds;
+    const before = w.engine.seatState(key)!;
+    expect(before.contractId).toBe(contract.id);
+    // what the engine holds after the delivery: no job, no contract, paid
+    const paid = (ss: EngineSeatState): EngineSeatState => ({ ...ss, rev: ss.rev + 1, contractId: null, st: { ...ss.st, job: null, money: funds + 900 } });
+    w.failCommits = true;
+    w.seatAs.set(key, paid);
+    w.inject.push({ t: "money", key, eventId: `contract:${contract.id}:delivered`, tick: w.engine.tick, amount: 900, reason: "delivery", contractId: contract.id, seat: paid(before) });
+    const snaps = ofType(a, "snap").length;
+    advance(w, 1000);
+    // the driver is not told of it, and nothing is saved past it
+    expect(w.host.stats.heldSnapshots).toBeGreaterThan(0);
+    expect(ofType(a, "snap").length).toBe(snaps);
+    return { w, a, adaId, key, contract, funds };
+  }
+
+  it("keeps the obligation when the driver disconnects and the process dies before it is committed", async () => {
+    const dir = tempDir();
+    const { w, a, adaId, contract, funds } = await deliveryUncommitted(dir);
+    a.ws.close();
+    await until(() => w.host.connections === 0);
+    advance(w, 200);
+    const kept = w.persistence.world.players().find((p) => p.accountId === adaId)!.state as EngineSeatState;
+    expect(kept.contractId).toBe(contract.id);
+    expect(kept.st.job).not.toBeNull();
+    await shut(w, false);
+    const r = await boot(dir);
+    const s = seatOf(r, "ada");
+    expect(s.contractId).toBe(contract.id);
+    expect((s.st.job as { id: string } | null)?.id).toBe((kept.st.job as { id: string }).id);
+    expect(s.st.money).toBe(funds);
+    expect(r.persistence.world.contract(contract.id)).toMatchObject({ status: "accepted", accountId: adaId });
+    expect(r.persistence.careers.get(adaId)!.trucker.funds).toBe(funds);
+    expect(auditLedger(r.persistence.store)).toEqual([]);
+  }, 60_000);
+
+  it("commits it once the database takes writes again, then saves the seat, and pays once across a restart", async () => {
+    const dir = tempDir();
+    const { w, a, adaId, contract, funds } = await deliveryUncommitted(dir);
+    a.ws.close();
+    await until(() => w.host.connections === 0);
+    advance(w, 200);
+    w.failCommits = false;
+    advance(w, 200);
+    expect(w.persistence.world.contract(contract.id)).toMatchObject({ status: "delivered" });
+    const kept = w.persistence.world.players().find((p) => p.accountId === adaId)!.state as EngineSeatState;
+    expect(kept).toMatchObject({ contractId: null, connected: false, st: { job: null } });
+    await shut(w, false);
+    const r = await boot(dir);
+    expect(seatOf(r, "ada")).toMatchObject({ contractId: null, st: { job: null, money: funds + 900 } });
+    expect(r.persistence.careers.get(adaId)!.trucker.funds).toBe(funds + 900);
+    expect(settledCount(r, `contract:${contract.id}:delivered`)).toBe(1);
+    expect(auditLedger(r.persistence.store)).toEqual([]);
   }, 60_000);
 });
 

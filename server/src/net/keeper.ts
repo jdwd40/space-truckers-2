@@ -88,22 +88,34 @@ export class WorldKeeper implements WorldKeeping {
     return { checkpoint: { ...base, seats }, minTick };
   }
 
+  /**
+   * Commits outcomes (one tick's, from the host) in one transaction, with the
+   * seats they carry: the seat as it stood when they happened, never a later
+   * one. An outcome the books refuse is rolled back on its own and reported;
+   * any other failure rolls back the lot and throws, for the host to retry.
+   */
   commit(engine: Engine, outcomes: readonly EngineOutcome[]): void {
-    for (const o of outcomes) {
-      try {
-        const status = this.#p.store.transaction(() => {
-          const r = this.#apply(o);
-          this.#saveSeatIn(engine, o.key);
-          return r;
-        });
-        if (status === "already-applied") this.stats.repeated++;
-        else this.stats.committed++;
-      } catch (err) {
-        if (!(err instanceof SettlementError)) throw err;
-        this.stats.refused++;
-        this.#opts.onRefused?.(o, err);
+    const counts = { committed: 0, repeated: 0, refused: 0 };
+    const refusals: [EngineOutcome, SettlementError][] = [];
+    this.#p.store.transaction(() => {
+      const seats = new Map<string, { state: EngineSeatState | null; worldMs: number }>();
+      for (const o of outcomes) {
+        try {
+          const status = this.#p.store.savepoint(() => this.#apply(o));
+          counts[status === "already-applied" ? "repeated" : "committed"]++;
+        } catch (err) {
+          if (!(err instanceof SettlementError)) throw err;
+          counts.refused++;
+          refusals.push([o, err]);
+        }
+        seats.set(o.key, { state: o.seat ?? engine.seatState(o.key), worldMs: o.tick * TICK_MS });
       }
-    }
+      for (const [key, s] of seats) if (s.state) this.#p.world.savePlayer(accountOf(key), s.state.rev, s.state, s.worldMs);
+    });
+    this.stats.committed += counts.committed;
+    this.stats.repeated += counts.repeated;
+    this.stats.refused += counts.refused;
+    for (const [o, err] of refusals) this.#opts.onRefused?.(o, err);
   }
 
   saveSeat(engine: Engine, key: string): void {
