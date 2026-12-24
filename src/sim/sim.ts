@@ -5,7 +5,7 @@
  * waypoints); what the presentation should show comes out as `SimEvent`s on each driver, and the rest is read from the
  * driver's fields. The solo game wraps one `Sim` with one driver in `WorldScene`; a headless host adds as many as it likes.
  */
-import { Network, Seg, Trans, Services, Station, Stop, LW, Route, Layby, Goal, PASS_THROUGH_DWELL, type RouteOption } from '../network';
+import { Network, Seg, Trans, Services, Station, Stop, LW, Route, Layby, Goal, PASS_THROUGH_DWELL, ROUTE_POLICIES, type RouteOption, type RoutePolicy } from '../network';
 import { Traffic, Veh, type PlayerCtl, type View } from '../traffic';
 import { Incidents, type Incident } from '../incidents';
 import { Roadworks } from '../roadworks';
@@ -39,6 +39,10 @@ export const CORRIDOR_DEADLINE: DeadlineRule = { slack: 1.15, startStop: START_S
 export interface ComparedRoute extends RouteOption { eta: number; avoid: ReadonlySet<string> }
 /** the fastest route against the best alternative for the contract, with its deadline; `picked` is -1 when none is picked */
 export interface RouteComparison { deadline: number; elapsed: number; picked: number; options: ComparedRoute[] }
+/** one distinct route of the policy comparison (#55): every policy it is best for, and its legal arrival against the deadline */
+export interface PolicyPlan { policies: RoutePolicy[]; option: RouteOption; eta: number; time: number; distance: number; passThroughTime: number }
+/** the policy comparison for the contract: `policy` is the one the sat-nav follows, null for its default routing */
+export interface RoutePlans { deadline: number; elapsed: number; policy: RoutePolicy | null; options: PolicyPlan[] }
 /** what a repair bay quotes before any work; in milestone 1 there is never damage, so it is always empty */
 export interface RepairQuote { facility: string; bayId: string; text: string; items: { what: string; cost: number }[]; total: number }
 export interface NavInfo { title: string; sub: string; dist: number; arrow: number | 'U' | 'dock' | 'fuel' | 'warn'; lanes: boolean[] | null; aux: number; remain: number }
@@ -123,6 +127,12 @@ export class Driver implements PlayerCtl {
   waypoint: { x: number; y: number; via: Goal[] } | null = null;
   /** a route picked from the comparison, by name, and the roads avoided to keep to it */
   routeChoice: { name: string; avoid: ReadonlySet<string> } | null = null;
+  /**
+   * The route policy the driver chose from the sector map (#55), or null for the sat-nav's default routing (the fastest
+   * route, replanned around live congestion). A chosen policy plans every route the same way, a missed turn and the
+   * five-second refresh included, over the actual road topology: nothing is banned, so nothing is stranded.
+   */
+  routePolicy: RoutePolicy | null = null;
   /** timers in gameplay time (frozen while the world is paused) */
   pending: { t: number; fn: () => void }[] = [];
   events: SimEvent[] = [];
@@ -367,25 +377,26 @@ export class Driver implements PlayerCtl {
     const p = this.veh, net = this.net;
     const goals = this.goals();
     if (!this.st.job) this.dropRouteChoice();
+    const policy = this.routePolicy;
     // a fuel or repair detour goes straight there; the waypoint waits until it is done
     const wp = this.fuelTarget || this.repairTarget?.bay ? null : this.waypoint;
     // a way out of Police HQ the driver picked leads the route, which carries on to the goal from there
     const out = this.hqOut?.from === p.seg ? this.hqOut : null;
     if (out) {
-      const on = goals.length ? net.route(out.to, out.toS, goals, 0, true) : null;
+      const on = goals.length ? this.plan(out.to, out.toS, goals, 0) : null;
       p.route = [out, ...(on?.trans ?? [])]; p.goal = on?.goal ?? null; this.routeDiverted = false; this.emit({ kind: 'routeChanged' }); return;
     }
     if (!goals.length && !wp) { p.route = []; p.goal = null; this.routeDiverted = false; this.emit({ kind: 'routeChanged' }); return; }
     const side = p.lane >= p.seg.lanes ? 1 : p.lane < 0 ? -1 : 0;
     // an unreachable waypoint (say, behind a closure) is kept, and the route goes straight to the goal until it is reachable
-    const rv = wp && net.routeVia(p.seg, p.s, wp.via, goals, side, true);
+    const rv = wp && (policy ? net.routeViaBy(policy, p.seg, p.s, wp.via, goals, side) : net.routeVia(p.seg, p.s, wp.via, goals, side, true));
     // the pin sits on the carriageway the route passes it on
     if (wp && rv) { const q = rv.via.seg.path.at(rv.via.s); wp.x = q.x; wp.y = q.y; }
     // a picked route only steers the way to the contract's station, not a detour to fuel or repair (and a waypoint replaces it)
     const avoid = !wp && this.jobBound() ? this.routeChoice?.avoid : undefined;
     let r: Route | null = rv || (avoid ? net.route(p.seg, p.s, goals, side, true, avoid) : null);
     if (avoid && !r) { this.dropRouteChoice(); this.toast('Picked route is no longer possible — back to the fastest route', '#ffd27a', 3000); }
-    if (!r && goals.length) r = net.route(p.seg, p.s, goals, side, true);
+    if (!r && goals.length) r = this.plan(p.seg, p.s, goals, side);
     this.routeDiverted = r?.diverted ?? false;
     p.route = r ? r.trans : [];
     p.goal = r ? r.goal : null;
@@ -393,6 +404,35 @@ export class Driver implements PlayerCtl {
     if (!r && this.fuelTarget) { this.fuelTarget = null; this.computeRoute(announce); return; }
     if (announce) this.toast('Route updated', '#9fe9ff', 1400);
     this.emit({ kind: 'routeChanged' });
+  }
+  /** the route to `goals` the way the driver asked: by the chosen policy, or the default fastest route around live congestion */
+  private plan(seg: Seg, s: number, goals: Goal[], side: number): Route | null {
+    return this.routePolicy ? this.net.routeBy(this.routePolicy, seg, s, goals, side) : this.net.route(seg, s, goals, side, true);
+  }
+  /**
+   * Follow a route policy from the sector map (#55), or null to go back to the default routing. The policy steers every
+   * route until the contract's next stop (a new contract, stage or delivery clears it); a waypoint keeps it for both
+   * legs. It replaces a route picked from the two-way comparison. Returns false for a policy the network does not know.
+   */
+  setRoutePolicy(policy: RoutePolicy | null): boolean {
+    if (policy !== null && !ROUTE_POLICIES.includes(policy)) return false;
+    if (policy === this.routePolicy) return true;
+    this.routePolicy = policy; this.dropRouteChoice();
+    this.reroute();
+    return true;
+  }
+  /**
+   * The policy comparison for the contract (#55): one entry per distinct route, with every policy it is best for and its
+   * legal arrival against the deadline (contract-clock seconds, as `routeComparison`). From a station gate the routes
+   * may leave by any departure. Null without a contract or outside drive mode. Public road conditions only.
+   */
+  routePlans(): RoutePlans | null {
+    const job = this.st.job, st = this.jobStation();
+    if (!job || !st || this.st.mode !== 'drive') return null;
+    const p = this.veh, gate = this.atGate();
+    const starts = gate ? gate.dep.map((seg) => ({ seg, s: 150 })) : [{ seg: p.seg, s: p.s }];
+    const options = this.net.comparePolicies(starts, this.net.stationGoals(st)).map((o) => ({ ...o, eta: job.elapsed + o.time + START_STOP_TIME }));
+    return { deadline: job.target, elapsed: job.elapsed, policy: this.routePolicy, options };
   }
   /**
    * Set (or move) the waypoint to the road nearest the map point (x, y), within `radius` world units, and reroute through
@@ -479,7 +519,7 @@ export class Driver implements PlayerCtl {
   pickRoute(i: number) {
     const o = this.routeComparison()?.options[i];
     if (!o) return;
-    this.routeChoice = { name: o.name, avoid: o.avoid }; this.waypoint = null;
+    this.routeChoice = { name: o.name, avoid: o.avoid }; this.waypoint = null; this.routePolicy = null;
     this.leaveGateBy(o.start.seg);
     this.computeRoute(false);
   }
@@ -488,6 +528,8 @@ export class Driver implements PlayerCtl {
    * contract or stage, delivery, a waypoint, a cancelled choice, or a picked route that is no longer possible.
    */
   private dropRouteChoice() { this.routeChoice = null; }
+  /** a new contract, stage or delivery: the picked route and the chosen policy both end, without rerouting */
+  private dropChoices() { this.dropRouteChoice(); this.routePolicy = null; }
   /** cancel a picked route: the sat-nav goes back to the fastest route */
   clearRouteChoice() {
     if (!this.routeChoice) return;
@@ -543,7 +585,7 @@ export class Driver implements PlayerCtl {
   acceptJob(job: Job) {
     const st = this.st;
     st.job = job;
-    this.dropRouteChoice();
+    this.dropChoices();
     st.mode = 'drive';
     this.track('levelStart', { levelId: job.id, levelIndex: st.deliveries });
     this.refreshRig();
@@ -556,8 +598,11 @@ export class Driver implements PlayerCtl {
   depart(st: Station, targetId: string, auto = false) {
     const net = this.net, goals = net.stationGoals(net.byId[targetId]);
     // with a waypoint set, leave by the gate that is fastest through it (if any gate reaches it); otherwise keep to a picked route
-    const via = this.waypoint?.via, choice = via ? undefined : this.routeChoice?.avoid;
-    const cost = (seg: Seg, thru: boolean, avoid?: ReadonlySet<string>) => (thru ? net.routeVia(seg, 150, via!, goals) : net.route(seg, 150, goals, 0, false, avoid))?.cost ?? Infinity;
+    const via = this.waypoint?.via, choice = via ? undefined : this.routeChoice?.avoid, policy = this.routePolicy;
+    // the policy costs each departure its own way (legal time by default); a waypoint keeps it for both legs
+    const cost = (seg: Seg, thru: boolean, avoid?: ReadonlySet<string>) => (thru
+      ? (policy ? net.routeViaBy(policy, seg, 150, via!, goals) : net.routeVia(seg, 150, via!, goals))
+      : (policy ? net.routeBy(policy, seg, 150, goals, 0, avoid) : net.route(seg, 150, goals, 0, false, avoid)))?.cost ?? Infinity;
     /** the cheapest departure, and its cost (the first departure, at Infinity, when none reaches the goal) */
     const cheapest = (thru: boolean, avoid?: ReadonlySet<string>) => {
       let best = st.dep[0], bc = Infinity;
@@ -633,7 +678,7 @@ export class Driver implements PlayerCtl {
       s.money += total; s.earned += total; s.deliveries++;
       this.track('levelComplete', { levelId: job.id });
       s.job = null;
-      this.dropRouteChoice();
+      this.dropChoices();
       this.fuelTarget = null;
       this.computeRoute(false);
       this.refreshRig();
@@ -646,7 +691,7 @@ export class Driver implements PlayerCtl {
     }
     if (job && job.stage === 'pickup' && job.from === st.id) {
       job.stage = 'deliver';
-      this.dropRouteChoice();
+      this.dropChoices();
       this.track('checkpoint', { levelId: job.id, name: 'pickup' });
       this.refreshRig();
       this.toast(`Loaded ${job.cargo}! Now deliver to ${net.byId[job.to].name}`, '#7ff0c0', 4500);

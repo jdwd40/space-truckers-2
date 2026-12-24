@@ -1331,11 +1331,20 @@ export class Network {
    * reached, or none leads on to a goal.
    */
   routeVia(seg: Seg, s: number, via: Goal[], goals: Goal[], auxSide = 0, avoidTraffic = false, avoid?: ReadonlySet<string>): ViaRoute | null {
+    return this.viaWith((from, at, to, side) => this.route(from, at, to, side, avoidTraffic, avoid), seg, s, via, goals, auxSide);
+  }
+
+  /** `routeVia` with both legs planned by a policy (#55): the waypoint keeps the policy the driver chose */
+  routeViaBy(policy: RoutePolicy, seg: Seg, s: number, via: Goal[], goals: Goal[], auxSide = 0, avoid?: ReadonlySet<string>): ViaRoute | null {
+    return this.viaWith((from, at, to, side) => this.routeBy(policy, from, at, to, side, avoid), seg, s, via, goals, auxSide);
+  }
+
+  private viaWith(leg: (seg: Seg, s: number, goals: Goal[], auxSide: number) => Route | null, seg: Seg, s: number, via: Goal[], goals: Goal[], auxSide: number): ViaRoute | null {
     let best: ViaRoute | null = null;
     for (const v of via) {
-      const a = this.route(seg, s, [v], auxSide, avoidTraffic, avoid);
+      const a = leg(seg, s, [v], auxSide);
       if (!a) continue;
-      const b = goals.length ? this.route(v.seg, v.s, goals, 0, avoidTraffic, avoid) : null;
+      const b = goals.length ? leg(v.seg, v.s, goals, 0) : null;
       if (goals.length && !b) continue;
       const r: ViaRoute = b
         ? { trans: [...a.trans, ...b.trans], goal: b.goal, cost: a.cost + b.cost, distance: a.distance + b.distance, diverted: a.diverted || b.diverted, via: v }

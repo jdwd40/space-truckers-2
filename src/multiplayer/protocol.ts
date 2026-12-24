@@ -9,6 +9,8 @@
  * and other drivers' rigs carry only what anyone on the road can see.
  */
 
+import { ROUTE_POLICIES, type RoutePolicy } from '../network';
+
 export const PROTOCOL = 1;
 
 /** Bounds on what a client may send and what one snapshot may hold. */
@@ -41,7 +43,11 @@ export type Action =
   | { k: 'accept'; job: string }
   | { k: 'quote'; ok: boolean }
   | { k: 'waypoint'; x: number; y: number }
-  | { k: 'unwaypoint' };
+  | { k: 'unwaypoint' }
+  /** follow a route policy from the sector map (#55), by its stable public id, never by a row or option index */
+  | { k: 'policy'; p: RoutePolicy }
+  /** back to the sat-nav's default routing */
+  | { k: 'unpolicy' };
 
 /**
  * `in`: one control. `seq` numbers a connection's inputs from 1 upwards; `tick` is the authority tick the client's
@@ -83,6 +89,8 @@ function parseAction(a: unknown): Action | string {
     case 'quote': return extra(['ok']) ?? (typeof a.ok === 'boolean' ? { k: 'quote', ok: a.ok } : 'quote ok must be true or false');
     case 'waypoint': return extra(['x', 'y']) ?? (isNum(a.x, -1e6, 1e6) && isNum(a.y, -1e6, 1e6) ? { k: 'waypoint', x: a.x, y: a.y } : 'waypoint needs x and y');
     case 'unwaypoint': return extra([]) ?? { k: 'unwaypoint' };
+    case 'policy': return extra(['p']) ?? (typeof a.p === 'string' && (ROUTE_POLICIES as readonly string[]).includes(a.p) ? { k: 'policy', p: a.p as RoutePolicy } : `policy p must be one of ${ROUTE_POLICIES.join(', ')}`);
+    case 'unpolicy': return extra([]) ?? { k: 'unpolicy' };
     default: return `unknown control ${String(a.k).slice(0, 20)}`;
   }
 }
@@ -156,6 +164,8 @@ export interface SelfRec {
   };
   nav: unknown; hazardMsg: string; limit: number; remain: number; redAhead: boolean; autoHold: boolean;
   routeDiverted: boolean; waypoint: [number, number] | null; quote: unknown; armed: boolean;
+  /** the route policy the authority follows for this driver (#55), null for its default routing */
+  policy: RoutePolicy | null;
   /** the repair bay has quoted and the rig is leaving it; the lay-by slot the rig is pulling into */
   bayDone: boolean; slotS: number | null;
 }
