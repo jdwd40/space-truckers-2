@@ -667,6 +667,18 @@ function drawSegShadow(g: G, seg: Seg, s0: number, s1: number) {
   strokePts(g, seg.path.pts(s0, s1, bandC, 10).map((p) => ({ x: p.x + 10 + 8 * seg.level, y: p.y + 14 + 10 * seg.level })));
 }
 
+/**
+ * How far either side of its centreline a road chunk's drawing can reach: the paved band with both reserved strips, a lay-by
+ * bay or a median-side aux lane beyond it with its rim, and on a deck the shadow's offset. The baker crops the chunk to this
+ * box, so anything drawn outside it is cut off (the ten-lane trunk's strips were, under a fixed 160-unit pad).
+ */
+export function roadChunkPad(seg: Seg): number {
+  const sf = surfaceOf(seg);
+  return Math.max(-sf.innerEdge, sf.outerEdge) + LW + 30 + seg.level * 30;
+}
+/** the world-space box a road chunk is baked into */
+export function roadChunkBox(seg: Seg, s0: number, s1: number) { return bboxOf(seg.path.pts(s0, s1, 0, 50), roadChunkPad(seg)); }
+
 function bboxOf(pts: Pt[], pad: number) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
@@ -725,7 +737,7 @@ export function drawWorld(scene: Phaser.Scene, net: Network, layer: Phaser.GameO
     const chunk = 900;
     for (let s0 = 0; s0 < seg.len; s0 += chunk) {
       const s1 = Math.min(seg.len, s0 + chunk + 2);
-      const bb = bboxOf(seg.path.pts(s0, s1, 0, 50), 160 + seg.level * 50);
+      const bb = roadChunkBox(seg, s0, s1);
       if (seg.level > 0) {
         // above the deck below, below that deck's ships
         const sg = scene.add.graphics().setDepth(DEPTH.veh(seg.level - 1) - 0.3);

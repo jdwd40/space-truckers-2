@@ -102,9 +102,9 @@ export function placeRig(scene: WorldScene, seg: Seg, s: number, v = 215, lane =
   scene.computeRoute(false);
 }
 
-/** a map point just beside a road's centre line, a fraction `f` of the way along it */
+/** a map point just beside a road's forward carriageway, a fraction `f` of the way along it */
 export function onRoad(net: Network, name: string, f: number) {
-  const c = net.roads.find((r) => r.name === name)!.c, q = c.at(c.len * f);
+  const rd = net.roads.find((r) => r.name === name)!, at = net.place(rd.f[0], rd.fLen * f), q = at.seg.path.at(at.s);
   return { x: q.x + 20, y: q.y + 10 };
 }
 

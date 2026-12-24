@@ -54,6 +54,18 @@ _Avoid_: Hard shoulder, bus lane
 The reserved strip along the outer edge of a carriageway, for breakdowns, directed stops and police access.
 _Avoid_: Emergency lane, lay-by
 
+**Stack**:
+The central interchange of M1 and M2: a bypass, a left-turn flyover and a right turn leave each approach in that order, all on the outer side, with the flyovers on decks above the right turns.
+_Avoid_: Cloverleaf, junction (when the whole interchange is meant)
+
+**Slip road**:
+A one-way ramp from an exit lane on one carriageway to a merge lane on another, or back onto the same one.
+_Avoid_: Ramp (in text), on-ramp, off-ramp
+
+**Turn-back**:
+A U-turn loop from one carriageway of a road onto the other, with its own exit lane and merge lane.
+_Avoid_: U-turn, turnaround
+
 **Repair bay**:
 A facility where a driver is quoted for and authorises work on their vehicle.
 _Avoid_: Garage, workshop

@@ -236,7 +236,7 @@ describe('driving the fixture', () => {
     expect([...seen.r].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(changed.f).toBeGreaterThan(10);
     expect(changed.r).toBeGreaterThan(10);
-  });
+  }, 30_000); // ~5 s of sim alone; the full suite runs files in parallel and it tipped over the 5 s default
 
   it('sends a responder along the emergency lane, through a join, past a road blocked across all ten lanes and the shoulder', () => {
     seed();
