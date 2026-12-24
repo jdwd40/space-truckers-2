@@ -145,6 +145,20 @@ export interface RouteOption {
   name: string; start: Goal; route: Route; mainRoad: string; roads: string[]; passThrough: Station[];
   cameras: Camera[]; facilities: Services[];
 }
+/**
+ * What a compared route optimises (#55). `fastest`: legal travel time (the sat-nav default). `shortest`: distance.
+ * `congestion`: travel time with live closures and queues, as the sat-nav reroutes. `safest`: travel time plus penalties
+ * for hazards anyone on the road can see: closed lanes, incident and roadworks cordons, queues and lane drops. No route
+ * cost ever reads cargo, contracts or police cases.
+ */
+export type RoutePolicy = 'fastest' | 'shortest' | 'congestion' | 'safest';
+export const ROUTE_POLICIES: readonly RoutePolicy[] = ['fastest', 'shortest', 'congestion', 'safest'];
+/** world units per second used to weigh a transition's time penalty (a pass-through, a repair bay) against distance */
+const SHORTEST_PEN_SPEED = 280;
+/** seconds the safest route adds for a lane drop it drives through */
+export const SAFETY_LANE_DROP = 6;
+/** One route offered for a policy, with what it costs in time and distance whatever it optimised. */
+export interface PolicyRoute { policy: RoutePolicy; route: Route; start: Goal; time: number; distance: number; passThroughTime: number }
 export interface Bounds { x0: number; y0: number; x1: number; y1: number; w: number; h: number }
 /** how far the map extent reaches past the outermost road edge: room for a station disc and its label */
 export const MAP_MARGIN = 1800;
@@ -1226,12 +1240,43 @@ export class Network {
    * It never passes through Police HQ: it only drives into HQ when HQ is one of the goals.
    */
   route(seg: Seg, s: number, goals: Goal[], auxSide = 0, avoidTraffic = false, avoid?: ReadonlySet<string>): Route | null {
+    return this.search(seg, s, goals, auxSide, (road, from, to) => this.routingCost(road, from, to, avoidTraffic), (t) => t.pen ?? 0, avoid);
+  }
+
+  /** The best route for a policy (#55); `fastest` is `route` with legal times. */
+  routeBy(policy: RoutePolicy, seg: Seg, s: number, goals: Goal[], auxSide = 0, avoid?: ReadonlySet<string>): Route | null {
+    if (policy === 'fastest') return this.route(seg, s, goals, auxSide, false, avoid);
+    if (policy === 'congestion') return this.route(seg, s, goals, auxSide, true, avoid);
+    if (policy === 'shortest') return this.search(seg, s, goals, auxSide, (_r, from, to) => Math.max(0, to - from), (t) => (t.pen ?? 0) * SHORTEST_PEN_SPEED, avoid);
+    return this.search(seg, s, goals, auxSide, (road, from, to) => this.safetyCost(road, from, to), (t) => t.pen ?? 0, avoid);
+  }
+
+  /**
+   * Travel time plus penalties for observable hazards: closed lanes and cordons cost more than the congestion route
+   * charges, a queue twice as much, and a lane drop SAFETY_LANE_DROP seconds.
+   */
+  private safetyCost(seg: Seg, s0: number, s1: number): number {
+    const time = this.legalTime(seg, s0, s1);
+    let cost = time + (this.routingCost(seg, s0, s1, true) - time) * 2;
+    if (seg.drop > 0 && s1 >= seg.len - TAPER && s0 < seg.len) cost += SAFETY_LANE_DROP;
+    return cost;
+  }
+
+  /** legal travel time of a route from `start`, its transition penalties (pass-throughs) included */
+  routeTime(r: Pick<Route, 'trans' | 'goal'>, seg: Seg, s: number): { time: number; passThroughTime: number } {
+    let time = 0, pass = 0;
+    for (const p of this.routeStretches(r, seg, s)) time += this.legalTime(p.seg, p.s0, p.s1);
+    for (const t of r.trans) { time += t.pen ?? 0; if (t.kind === 'dock') pass += t.pen ?? 0; }
+    return { time, passThroughTime: pass };
+  }
+
+  /** shortest-path search over transitions with a stretch cost and a transition penalty */
+  private search(seg: Seg, s: number, goals: Goal[], auxSide: number, cost: (road: Seg, from: number, to: number) => number, pen: (t: Trans) => number, avoid?: ReadonlySet<string>): Route | null {
     /** `avoid`: roads the route may not drive on (it fails if it starts on one) */
     // Police HQ is never a through route: its roads are only driven into when it is a goal (or the route starts there)
     const toHQ = goals.some((g) => g.seg.hq);
     const banned = (t: Trans) => !!avoid?.has(t.to.road) || (!!t.to.hq && !t.from.hq && !toHQ);
     if (avoid?.has(seg.road)) return null;
-    const cost = (road: Seg, from: number, to: number) => this.routingCost(road, from, to, avoidTraffic);
     let best = Infinity, bestT: Trans | null = null, bestG: Goal | null = null, direct = false;
     for (const g of goals) if (g.seg === seg && g.s >= s - 1 && cost(seg, s, g.s) < best) { best = cost(seg, s, g.s); bestG = g; direct = true; }
     const dist = new Map<Trans, number>(), prev = new Map<Trans, Trans | null>(), done = new Set<Trans>();
@@ -1239,7 +1284,7 @@ export class Network {
       const ahead = t.fromS - s;
       if (ahead < -1 || banned(t)) continue;
       if (t.type === 'exit' && ahead < 90 && auxSide !== t.side) continue;
-      dist.set(t, cost(seg, s, t.fromS) + (t.pen ?? 0)); prev.set(t, null);
+      dist.set(t, cost(seg, s, t.fromS) + pen(t)); prev.set(t, null);
     }
     for (;;) {
       let cur: Trans | null = null, cd = Infinity;
@@ -1250,7 +1295,7 @@ export class Network {
       for (const g of goals) if (g.seg === ns && g.s >= s0 && cd + cost(ns, s0, g.s) < best) { best = cd + cost(ns, s0, g.s); bestG = g; bestT = cur; direct = false; }
       for (const u of ns.outs) {
         if (u.fromS < s0 + (u.type === 'exit' ? 60 : -1) || banned(u)) continue;
-        const nd = cd + cost(ns, s0, u.fromS) + (u.pen ?? 0);
+        const nd = cd + cost(ns, s0, u.fromS) + pen(u);
         if (nd < (dist.get(u) ?? Infinity)) { dist.set(u, nd); prev.set(u, cur); }
       }
     }
@@ -1323,6 +1368,30 @@ export class Network {
     // two routes through the same station(s) are told apart by the road each mainly drives (a picked route is kept by name)
     if (alt.name === fast.name) for (const o of [fast, alt]) o.name = `${o.mainRoad} via ${o.passThrough.map((st) => st.name).join(' and ')}`;
     return [fast, alt];
+  }
+
+  /**
+   * Route comparison by policy (#55): the best route for each policy from any of `starts`, with routes that drive the
+   * same way merged into one entry listing every policy it serves (the first listed is the policy it was found for).
+   * Each entry has its legal travel time, distance and pass-through time whatever it optimised. Empty when the goals
+   * cannot be reached.
+   */
+  comparePolicies(starts: Goal[], goals: Goal[], policies: readonly RoutePolicy[] = ROUTE_POLICIES): { policies: RoutePolicy[]; option: RouteOption; time: number; distance: number; passThroughTime: number }[] {
+    const out: { policies: RoutePolicy[]; option: RouteOption; time: number; distance: number; passThroughTime: number; key: string }[] = [];
+    for (const policy of policies) {
+      let best: { start: Goal; route: Route } | null = null;
+      for (const st of starts) {
+        const r = this.routeBy(policy, st.seg, st.s, goals);
+        if (r && (!best || r.cost < best.route.cost)) best = { start: st, route: r };
+      }
+      if (!best) continue;
+      const key = `${best.start.seg.id}|${best.route.trans.map((t) => t.id).join(',')}|${best.route.goal.seg.id}`;
+      const same = out.find((o) => o.key === key);
+      if (same) { same.policies.push(policy); continue; }
+      const { time, passThroughTime } = this.routeTime(best.route, best.start.seg, best.start.s);
+      out.push({ policies: [policy], option: this.describeRoute(best.start, best.route), time, distance: best.route.distance, passThroughTime, key });
+    }
+    return out.map(({ key: _k, ...o }) => o);
   }
 
   /** the stretches of carriageway a route drives, in order */
