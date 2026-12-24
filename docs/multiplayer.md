@@ -54,9 +54,20 @@ A newer connection for the same account replaces the older one on the same rig. 
 ## Prediction and correction (#36)
 
 - The client keeps its clock ahead of the authority's by the round trip plus 40 ms, and stamps each control with the tick it applied it at, so the authority applies it at the same moment of the world. Delays only ever add, so the round trip is the shortest of the last ten pings, and the authority's clock is read from the snapshot of the last three seconds that took least time to arrive and be read. A slow or stalled page therefore keeps time; a frame covers the wall-clock time it took (up to 3 s), and the client steps its world in the simulation's own 20 ms steps.
-- Each snapshot gives the authority's odometer for the rig at that tick. The client compares it with its own record for the same tick and works the difference off over a few frames. If the authority's lane disagrees for 0.25 s after it has finished deciding, the rig slides back into the authority's lane (an overrule). A different road for 0.4 s, a move of more than 250 units, or an outright move by the authority (leaving a dock) puts the rig in the authority's place at once (a reset).
+- Each snapshot gives the authority's odometer for the rig at that tick. The client compares it with its own record for the same tick and works the difference off over a few frames. If the authority's lane disagrees for 0.25 s after it has finished deciding, the rig slides back into the authority's lane (an overrule). A different road for 0.4 s, a move of more than 250 units, or an outright move by the authority (leaving a dock) puts the rig in the authority's place at once (a reset). So does a jump of the client's clock by more than half a second, after a long stall. The client counts resets by reason (`stats.resets`: `road`, `far`, `behind`, `resync`); a move by the authority is not counted.
 - Other ships are "ghosts" in the client's traffic (`Veh.ghost`): the predicted rig follows and queues behind them, but only snapshots move them.
 
 ## Evidence
 
-`npm run mp:evidence` runs two scripted drivers through one world over an in-memory link that carries every message as JSON text, at 50, 100 and 200 ms round trips. The world is seeded and time is simulated, so runs repeat. Both drivers leave Terra Nova for Vesta: a merge, an exit, queues at junctions and a dock. The tests in `src/multiplayer/multiplayer.test.ts` and `server/test/net.test.ts` cover identities, late joins, a frozen page, privacy, refusals, a refused lane change and the server's connection rules.
+`npm run mp:evidence` runs two scripted drivers through one world over an in-memory link that carries every message as JSON text, at 50, 100 and 200 ms round trips. The world is seeded and time is simulated, so runs repeat. Both drivers leave Terra Nova for Vesta on the stack-interchange network (#52): ten-lane M1 East, the exit to the M1 ramp for Vesta Colony, a merge onto M2 South, queues at junctions and a dock. Results at 240 s simulated per round trip (errors in road units; a rig is about 60 long):
+
+| RTT | driver | err p95 | err max | resets | refused | merge | exit | queue | dock | deliver | kB/s raw | kB/s deflated |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 50 ms | ada | 0.07 | 10 | 0 | 0 | 1 | 1 | 1 | 1 | 1 | 100 | 38 |
+| 50 ms | bo | 0.08 | 1.5 | 0 | 0 | 1 | 1 | 4 | 1 | 1 | 105 | 40 |
+| 100 ms | ada | 0.07 | 10 | 0 | 0 | 1 | 1 | 2 | 1 | 1 | 96 | 37 |
+| 100 ms | bo | 0.07 | 6.0 | 0 | 0 | 1 | 1 | 2 | 2 | 2 | 96 | 37 |
+| 200 ms | ada | 0.13 | 10 | 0 | 0 | 1 | 1 | 1 | 1 | 1 | 97 | 37 |
+| 200 ms | bo | 0.08 | 1.4 | 0 | 0 | 1 | 1 | 2 | 1 | 1 | 97 | 37 |
+
+Bandwidth is about 100 kB/s per driver as JSON, under 40 kB/s with the WebSocket's per-message deflate. Delta snapshots are a follow-up. The tests in `src/multiplayer/multiplayer.test.ts` and `server/test/net.test.ts` cover identities, late joins, a frozen page, privacy, refusals, a refused lane change and the server's connection rules.

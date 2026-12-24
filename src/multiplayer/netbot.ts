@@ -38,9 +38,10 @@ export function netBot(toward?: string): NetBot {
     const exit = p.route.find((t) => t.type === 'exit');
     if (!exit || exit.from !== p.seg || !exit.aux || exit.fromS - p.s > 2500 || p.pend !== null) return;
     if (p.lane < 0 || p.lane >= p.seg.lanes || c.ct - laneT < 0.8) return;
-    // from the edge lane, step out only into the exit's own lane (an earlier outer lane may be a lay-by)
+    // from the edge lane, step out only into this exit's own lane (an earlier outer lane may be a lay-by or
+    // another exit)
     const edge = exit.side > 0 ? p.seg.lanes - 1 : 0;
-    if (p.lane === edge && p.seg.auxAt(p.s + 40, exit.side)?.type !== 'exit') return;
+    if (p.lane === edge && p.seg.auxAt(p.s + 40, exit.side) !== exit.aux) return;
     laneT = c.ct;
     c.control({ k: 'lane', d: exit.side });
   };
