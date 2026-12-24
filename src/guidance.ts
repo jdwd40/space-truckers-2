@@ -245,7 +245,7 @@ export function satNavGuidance(i: SatNavInput): SatNavGuidance | null {
   const not = alongside ? `Not this ${alongside.aux.type === 'layby' ? 'lay-by' : `exit (${alongside.label})`} · ` : '';
   const Dir = exitDir[0].toUpperCase() + exitDir.slice(1);
   switch (g.phase) {
-    case 'early': return { title: label, sub: `${not}${Dir}${to}`, lanes: g.lanes, aux: 0, tone: 'calm', arrow, guidance: g, exit, d };
+    case 'early': return { title: label, sub: not ? `${not}${exitDir}` : `${Dir}${to}`, lanes: g.lanes, aux: 0, tone: 'calm', arrow, guidance: g, exit, d };
     case 'prepare': {
       const sub = not ? `${not}${exitDir}` : range === 'any lane' ? `Start moving ${dir} · ${exitDir}${to}` : `Get in ${range} · ${exitDir}${to}`;
       return { title: label, sub, lanes: g.lanes, aux, tone: 'prepare', arrow, guidance: g, exit, d };
