@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { Network } from './network';
+import { marginText, planLabel, plansNote, routePlans, PLAN_START_STOP } from './routeplans';
+import { START_STOP_TIME } from './sim/sim';
+
+const net = new Network();
+const starts = (id: string) => net.byId[id].dep.map((seg) => ({ seg, s: 150 }));
+
+describe('route plans for the sector map card', () => {
+  it('keeps the start-stop allowance in step with the sim', () => expect(PLAN_START_STOP).toBe(START_STOP_TIME));
+
+  it('labels merged policies and explains them', () => {
+    expect(planLabel(['fastest'])).toBe('Fastest');
+    expect(planLabel(['fastest', 'congestion', 'safest'])).toBe('Fastest · also avoids congestion and safer');
+    expect(plansNote([])).toMatch(/No route/);
+    expect(plansNote([{ policies: ['fastest', 'shortest', 'congestion', 'safest'] }])).toMatch(/Only one sensible way/);
+    expect(plansNote([{ policies: ['fastest', 'congestion'] }, { policies: ['shortest', 'safest'] }])).toBe('Avoids congestion = fastest · Safer = shortest');
+    expect(plansNote([{ policies: ['fastest'] }, { policies: ['shortest'] }])).toBe('');
+  });
+
+  it('gives ETA, distance, docking time and deadline margin for every row, ordered as the policies', () => {
+    let multi = 0;
+    for (const a of net.stations) for (const b of net.stations) {
+      if (a === b) continue;
+      const r = routePlans(net, starts(a.id), net.stationGoals(b), 30, 400);
+      expect(r.plans.length).toBeGreaterThan(0);
+      for (const p of r.plans) {
+        expect(p.eta).toBeCloseTo(30 + p.time + PLAN_START_STOP);
+        expect(p.margin).toBeCloseTo(400 - p.eta);
+        expect(p.distance).toBeGreaterThan(0);
+        expect(p.passThroughTime).toBeGreaterThanOrEqual(0);
+      }
+      expect(r.plans[0].policies[0]).toBe('fastest');
+      if (r.plans.length > 1) { multi++; expect(r.note === '' || /=/.test(r.note)).toBe(true); }
+      else expect(r.note).toMatch(/Only one/);
+    }
+    expect(multi).toBeGreaterThan(0);
+  });
+
+  it('reads only public state: the plans are the same with any contract attached', () => {
+    const a = routePlans(net, starts('terra'), net.stationGoals(net.byId.jove), 0, 100);
+    const b = routePlans(net, starts('terra'), net.stationGoals(net.byId.jove), 0, 9999);
+    expect(b.plans.map((p) => p.label)).toEqual(a.plans.map((p) => p.label));
+  });
+
+  it('writes margins as spare or late', () => {
+    expect(marginText(80)).toBe('1:20 spare');
+    expect(marginText(-45)).toBe('0:45 late');
+  });
+});

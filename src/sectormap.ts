@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import type { WorldScene } from './world';
-import { FACILITY_NAME, type FacilityKind, type Network, type Road, type Seg } from './network';
+import { FACILITY_NAME, type FacilityKind, type Network, type Road, type Seg, type Trans } from './network';
 import { RoadLabels } from './maplabels';
 import { MapInspector } from './mapinspect';
 import type { Pt } from './geom';
@@ -32,6 +32,33 @@ const FEATURE_LOOK: Record<FacilityKind, { fill: number; text: string; r: number
   'police-hq': { fill: 0x3a5bd8, text: '#b8c8ff', r: 110, minZoom: 0.03, suffix: '' },
 };
 
+/** from this zoom every speed camera is marked */
+export const CAMERAS_ZOOM = 0.03;
+
+/** an exit on a route, where it leaves and to which side (+1 right, −1 left of the direction of travel) */
+export interface ExitMark { x: number; y: number; h: number; side: 1 | -1; label: string; uturn: boolean }
+/** the exits a route takes, in order: slip roads and turn-backs, not the joins between sections or docks */
+export function exitMarks(route: readonly Trans[]): ExitMark[] {
+  return route.filter((t) => t.type === 'exit').map((t) => {
+    const at = t.from.path.at(t.fromS);
+    return { x: at.x, y: at.y, h: at.h, side: t.side, label: t.label, uturn: t.kind === 'uturn' };
+  });
+}
+function drawExitMark(g: Phaser.GameObjects.Graphics, m: ExitMark, px: number) {
+  const r = Math.max(150, px * 9), off = Math.max(260, px * 14);
+  // right of travel is +lat: (−sin h, cos h) in screen space with y down
+  const nx = -Math.sin(m.h) * m.side, ny = Math.cos(m.h) * m.side;
+  const cx = m.x + nx * off, cy = m.y + ny * off, fx = Math.cos(m.h), fy = Math.sin(m.h);
+  g.fillStyle(0x0a1128, 1); g.fillCircle(cx, cy, r * 1.3);
+  g.fillStyle(0x3ee07a, 1); g.fillCircle(cx, cy, r);
+  // a chevron pointing out to the exit's side, leaning forward with the traffic
+  const tip = { x: cx + (nx * 0.55 + fx * 0.25) * r, y: cy + (ny * 0.55 + fy * 0.25) * r };
+  const a = { x: cx - nx * 0.25 * r + fx * 0.55 * r, y: cy - ny * 0.25 * r + fy * 0.55 * r };
+  const b = { x: cx - nx * 0.25 * r - fx * 0.4 * r, y: cy - ny * 0.25 * r - fy * 0.4 * r };
+  g.lineStyle(Math.max(28, px * 2.2), 0x0a1128, 1);
+  g.strokePoints([a, tip, b] as Phaser.Types.Math.Vector2Like[]);
+}
+
 /** draws extra world-space marks over the base map each redraw (route, waypoint, compared routes); `px` is one screen pixel in world units */
 export type MapOverlay = (g: Phaser.GameObjects.Graphics, view: SectorView, px: number) => void;
 /** called with the world point under a tap or click that did not drag (inspection), or under a long press or right-click (waypoints) */
@@ -61,6 +88,8 @@ export class SectorMapScene extends Phaser.Scene {
   holds: MapTap[] = [];
   /** called with the world point under a mouse moving over the map with no button down (hover inspection) */
   hovers: MapTap[] = [];
+  /** keys pressed while the map is open (lower-case KeyboardEvent.key); return true when one is used */
+  keys: ((k: string) => boolean)[] = [];
   /** screen areas of chrome (cards, panels) where a press must not start a pan or a tap on the map */
   blockers: ((x: number, y: number) => boolean)[] = [];
   /** tap and hover inspection; add buttons to its card through `inspector.actions` */
@@ -110,6 +139,18 @@ export class SectorMapScene extends Phaser.Scene {
       if (pts.length < 2) return;
       strokeRoute(g, pts, Math.max(100, px * 6), Math.max(60, px * 3.5), 0x3ff0ff);
       markRouteEnd(g, pts[pts.length - 1], Math.max(200, px * 9), Math.max(90, px * 4));
+      // which side each exit on the route leaves by: a chevron on that side of the carriageway, pointing off it
+      for (const m of exitMarks(p.route)) drawExitMark(g, m, px);
+    });
+    // speed cameras on every carriageway, once zoomed in far enough to tell them apart
+    this.overlays.push((g, v, px) => {
+      if (v.zoom < CAMERAS_ZOOM) return;
+      const r = Math.max(70, px * 4.5);
+      for (const cam of this.world.net.cameras) {
+        g.fillStyle(0x0a1128, 1); g.fillRect(cam.x - r * 1.35, cam.y - r * 1.35, r * 2.7, r * 2.7);
+        g.fillStyle(0x5f7cff, 1); g.fillRect(cam.x - r, cam.y - r, r * 2, r * 2);
+        g.fillStyle(0xffffff, 1); g.fillCircle(cam.x, cam.y, r * 0.42);
+      }
     });
     // the waypoint: a pin on the road, drawn over the route
     this.overlays.push((g, _v, px) => {
