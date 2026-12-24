@@ -309,11 +309,11 @@ describe('driving the fixture', () => {
       const resp = tr.add('police', seg, 200, -1, 300);
       resp.emergency = true; resp.ignoreBlock = true; resp.vDes = 400;
       const truck = tr.add('van', seg, 300, 9, 200);
-      truck.vDes = 200;
-      run(tr, 20);
-      const past = (v: Veh) => net.offset(seg, v.seg)! + v.s;
-      expect(past(resp), dir).toBeGreaterThan(3400);
-      expect(past(truck), dir).toBeGreaterThan(3400);
+      truck.vDes = 200; truck.laybyChecked = seg.aux.find((a) => a.type === 'layby') ?? null; // a through van: no lay-by visit
+      const travelled = new Map<Veh, number>([[resp, 0], [truck, 0]]);
+      run(tr, 20, () => { for (const [v, d] of travelled) travelled.set(v, d + v.v / 30); });
+      expect(travelled.get(resp), dir).toBeGreaterThan(3200);
+      expect(travelled.get(truck), dir).toBeGreaterThan(3100);
       // released, the stopped ship returns from the shoulder to the running lanes
       stopped.stopT = 0;
       run(tr, 8);

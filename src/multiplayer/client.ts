@@ -21,6 +21,7 @@ import type { Job } from '../sim/rules';
 import type { Seg, Station } from '../network';
 import type { Veh, VType } from '../traffic';
 import type { Incident, Block } from '../incidents';
+import { INTEREST } from './interest';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
   type Action, type ClientMsg, type EvWire, type IncRec, type MetaTuple, type SelfRec, type ServerMsg, type Snap, type Welcome,
@@ -463,7 +464,9 @@ export class NetClient {
       const g = this.upsert(r.id, { ta, seg: r.seg, s: r.s, lat: r.lat, v: r.v, lane: r.lane, pend: r.pend, sig: r.sig, flags: r.flags, state: r.state, alpha: 1, crashAng: 0 });
       if (g && (g.v.trailers.length !== r.trailers.length || g.v.trailers.some((x, i) => x !== r.trailers[i]))) g.v.setTrailers(r.trailers);
     }
-    for (const [id, g] of this.ghosts) if (!seen.has(id)) { g.v.dead = true; this.ghosts.delete(id); this.meta.delete(id); this.names.delete(id); }
+    // a ship left out of a snapshot is kept, dead-reckoned, for a little while: the authority thins the ones further
+    // out (#53); one gone for longer than that has left the rig's surroundings or the world
+    for (const [id, g] of this.ghosts) if (!seen.has(id) && ta - g.last.ta > INTEREST.linger) { g.v.dead = true; this.ghosts.delete(id); this.meta.delete(id); this.names.delete(id); }
   }
 
   private upsert(id: number, smp: Sample): Ghost | null {

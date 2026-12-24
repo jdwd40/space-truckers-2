@@ -19,10 +19,17 @@ const SEED = 2024, FROM = 'harbor', TO = 'kestrel', LAYBY = 'Harbor Run lay-by 2
 type Input = { kind: 'speed'; k: number } | { kind: 'lane'; d: number } | { kind: 'accept'; to: string };
 interface Host { driver: Driver; apply(i: Input): void; frame(): void }
 
-/** the contract the board offers to `to`, or its first open one (the board is shuffled from the seed; both hosts draw the same) */
+/**
+ * The contract the board offers to `to` (the board is shuffled from the seed; both hosts draw the same). When the seed's
+ * board does not offer that run, its first open contract is re-aimed at `to`, sized by the legal route, so the scenario
+ * drives the road it claims whatever the traffic seeded before the board was drawn.
+ */
 function contract(d: Driver, to: string) {
   const here = d.station!, jobs = d.makeJobs(here), open = jobs.filter((j) => j.from === here.id && !j.locked);
-  return open.find((j) => j.to === to) ?? open[0] ?? jobs[0];
+  const offered = open.find((j) => j.to === to);
+  if (offered) return offered;
+  const base = open[0] ?? jobs[0], trip = d.sim.legalRoutes[`${here.id}>${to}`];
+  return { ...base, id: `${here.id}-${to}`, to, dist: trip.distance, target: Math.max(base.target, trip.time * 2 + 600) };
 }
 
 /** the script: what the driver does each step, from what it can see of its own rig */
