@@ -2,8 +2,8 @@ import Phaser from 'phaser';
 import type { SectorMapScene } from './sectormap';
 import type { RouteComparison } from './world';
 import { FONT, strokeRoute } from './render';
-import { dist, type Goal, type Route, type Station } from './network';
-import { marginText, routePlans, type RoutePlan, type RoutePlans } from './routeplans';
+import { dist, ROUTE_POLICIES, type Goal, type Route, type Station } from './network';
+import { marginText, POLICY_LABEL, routePlans, type RoutePlan, type RoutePlans } from './routeplans';
 
 /** the route the sat-nav follows is cyan, as on the rest of the map; the other rows each have their own colour */
 const FOLLOWED = 0x3ff0ff;
@@ -33,6 +33,7 @@ export class RoutePanel {
     map.layouts.push(() => this.build());
     map.blockers.push((x, y) => !!this.boxArea && x >= this.boxArea.x0 && x <= this.boxArea.x1 && y >= this.boxArea.y0 && y <= this.boxArea.y1);
     map.keys.push((k) => this.key(k));
+    map.live.push(() => this.build());
     // picking or closing a colony on the map changes what the card plans for
     map.inspector.changed.push(() => { if (this.planTarget() !== this.target) this.build(); });
     // every planned route the sat-nav is not following, under the followed one
@@ -133,10 +134,14 @@ export class RoutePanel {
       rg.fillStyle(col, 1); rg.fillRoundedRect(16 * u, ry + 9 * u, 6 * u, rowH - 18 * u, 3 * u);
       c.add(rg);
       const o = plan.option;
-      const head = `${follow ? `${i + 1}  ` : ''}${on ? '✓ ' : ''}${plan.label}`;
-      c.add(txt(30 * u, ry + 7 * u, head, narrow ? 13 : 14, hex(col)));
       const when = job ? `ETA ${clock(plan.eta)} · ${marginText(plan.margin)}` : `${clock(plan.time)} drive`;
-      c.add(txt(cw - 18 * u, ry + 7 * u, when, narrow ? 12.5 : 13.5, job && plan.margin < 0 ? '#ff9a9a' : '#7ff0c0').setOrigin(1, 0));
+      const wt = txt(cw - 18 * u, ry + 7 * u, when, narrow ? 12.5 : 13.5, job && plan.margin < 0 ? '#ff9a9a' : '#7ff0c0').setOrigin(1, 0);
+      c.add(wt);
+      // the merged label when it fits beside the ETA, else the row's own policy and how many more it serves
+      const lead = `${follow ? `${i + 1}  ` : ''}${on ? '✓ ' : ''}`, room = cw - 48 * u - wt.width - 12 * u;
+      const ht = txt(30 * u, ry + 7 * u, lead + plan.label, narrow ? 13 : 14, hex(col));
+      if (ht.width > room) ht.setText(lead + POLICY_LABEL[plan.policies[0]] + (plan.policies.length === ROUTE_POLICIES.length ? ' · all agree' : plan.policies.length > 1 ? ` +${plan.policies.length - 1} more` : ''));
+      c.add(ht);
       const dock = plan.passThroughTime ? ` · docks ${o.passThrough.map((st) => st.name).join(', ')} (+${Math.round(plan.passThroughTime)} s)` : '';
       const cams = `${o.cameras.length} camera${o.cameras.length === 1 ? '' : 's'}`;
       const line = narrow ? `${dist(plan.distance)} · ${o.roads.join(' › ')}${dock}` : `${dist(plan.distance)} · ${o.roads.join(' › ')} · ${cams}${dock}`;

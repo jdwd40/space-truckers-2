@@ -22,7 +22,7 @@ describe('sector map planning (#55)', () => {
     expect(d.title).toBe(st.name);
     expect(d.sub).toBe(st.kind);
     const text = d.lines.join('\n');
-    expect(text).toMatch(/Docks from/);
+    expect(text).toMatch(/ways? in, from/);
     expect(text).toMatch(/km away · \d+:\d\d at the posted limits/);
     expect(text).toMatch(/Nearest fuel/);
     expect(text).toMatch(/Market/);
@@ -51,5 +51,26 @@ describe('sector map planning (#55)', () => {
     // the stack exits on the super-spaceway leave to the right
     const m1e = net.segs.find((s) => s.road === 'M1' && s.lanes === 10)!;
     expect(net.trans.filter((t) => t.from === m1e && t.type === 'exit' && t.kind === 'jct').every((t) => t.side === 1)).toBe(true);
+  });
+});
+
+import { SectorMapScene } from './sectormap';
+describe('sector map over a running shared world', () => {
+  const stub = (mp: boolean) => {
+    const calls = { redraw: 0, live: 0 };
+    const map = Object.create(SectorMapScene.prototype) as SectorMapScene;
+    Object.assign(map, { view: {}, world: { mp: mp ? {} : null, sectorOpen: true }, live: [() => calls.live++], liveT: 0, liveCard: 0, redraw: () => calls.redraw++ });
+    return { map, calls };
+  };
+  it('keeps the rig, route and cards moving in a shared world', () => {
+    const { map, calls } = stub(true);
+    for (let i = 0; i < 150; i++) map.update(0, 1000 / 60);
+    expect(calls.redraw).toBeGreaterThanOrEqual(9);
+    expect(calls.live).toBe(1);
+  });
+  it('does nothing in solo, where the map pauses the world', () => {
+    const { map, calls } = stub(false);
+    for (let i = 0; i < 120; i++) map.update(0, 1000 / 60);
+    expect(calls).toEqual({ redraw: 0, live: 0 });
   });
 });

@@ -54,7 +54,8 @@ export function colonyAt(net: Network, x: number, y: number, radius: number): St
  */
 export function colonyDetail(net: Network, st: Station, from: { seg: Seg; s: number } | null, extra: string[] = []): { title: string; sub: string; lines: string[] } {
   const roads = [...new Set(st.arr.map((seg) => seg.road).filter(Boolean))];
-  const lines = [`Docks from ${roads.length ? roads.join(', ') : 'local roads'} · ${st.arr.length} way${st.arr.length === 1 ? '' : 's'} in`];
+  const named = roads.length > 3 ? `${roads.slice(0, 3).join(', ')} and ${roads.length - 3} more` : roads.join(', ');
+  const lines = [`${st.arr.length} way${st.arr.length === 1 ? '' : 's'} in, from ${roads.length ? named : 'local roads'}`];
   if (from) {
     const r = from.seg.arrStation === st ? null : net.route(from.seg, from.s, net.stationGoals(st));
     if (from.seg.arrStation === st) lines.push('You are on the way in');
@@ -91,6 +92,7 @@ export class MapInspector {
     map.blockers.push((x, y) => !!this.cardBox && x >= this.cardBox.x0 && x <= this.cardBox.x1 && y >= this.cardBox.y0 && y <= this.cardBox.y1);
     map.overlays.push((g, _v, px) => this.drawMarks(g, px));
     map.layouts.push(() => this.refresh());
+    map.live.push(() => this.refresh());
   }
 
   /** the next exit the player can still take on the carriageway they are on */
@@ -200,8 +202,9 @@ export class MapInspector {
     const ex = this.nextExit();
     const c = this.card = m.add.container(0, 0); m.chrome.add(c);
     const res = Math.min(2, window.devicePixelRatio || 1);
+    let wrap = W - 60 * u;
     const txt = (x: number, y: number, s: string, size: number, color: string, ox = 0, bold = true) =>
-      m.add.text(x, y, s, { fontFamily: FONT, fontSize: `${Math.round(size * u)}px`, fontStyle: bold ? 'bold' : 'normal', color, wordWrap: { width: W - 60 * u } }).setOrigin(ox, 0).setResolution(res);
+      m.add.text(x, y, s, { fontFamily: FONT, fontSize: `${Math.round(size * u)}px`, fontStyle: bold ? 'bold' : 'normal', color, wordWrap: { width: wrap } }).setOrigin(ox, 0).setResolution(res);
     // the next exit, in a pill under the bar
     if (ex) {
       const t = txt(0, 0, `Next exit · ${ex.label}${ex.kind === 'uturn' ? ' (turn back)' : ''} · ${dist(Math.max(0, ex.d))}`, 14, '#bff7d2');
@@ -222,6 +225,8 @@ export class MapInspector {
     // next-exit pill, as the route comparison runs along the bottom
     // (the two cards are 440u and 400u wide with 12u margins: below that, stack this one at the top as on a narrow screen)
     const narrow = W < 640 || W < 876 * u, cw = narrow ? W - 24 * u : Math.min(W - 24 * u, 400 * u), x0 = W - cw - 12 * u, pad = 14 * u;
+    // the title leaves room for the close cross
+    wrap = cw - 2 * pad - 30 * u;
     const parts: Phaser.GameObjects.GameObject[] = [];
     let y = pad;
     const title = txt(x0 + pad, y, d.title, 19, '#ffffff'); parts.push(title); y += title.height + 2 * u;

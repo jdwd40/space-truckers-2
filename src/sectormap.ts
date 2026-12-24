@@ -32,8 +32,10 @@ const FEATURE_LOOK: Record<FacilityKind, { fill: number; text: string; r: number
   'police-hq': { fill: 0x3a5bd8, text: '#b8c8ff', r: 110, minZoom: 0.03, suffix: '' },
 };
 
+/** how often the map redraws, and refreshes its cards, over a shared world that keeps running (ms) */
+const LIVE_DRAW_MS = 250, LIVE_CARD_MS = 2000;
 /** from this zoom every speed camera is marked */
-export const CAMERAS_ZOOM = 0.03;
+export const CAMERAS_ZOOM = 0.012;
 
 /** an exit on a route, where it leaves and to which side (+1 right, −1 left of the direction of travel) */
 export interface ExitMark { x: number; y: number; h: number; side: 1 | -1; label: string; uturn: boolean }
@@ -90,6 +92,9 @@ export class SectorMapScene extends Phaser.Scene {
   hovers: MapTap[] = [];
   /** keys pressed while the map is open (lower-case KeyboardEvent.key); return true when one is used */
   keys: ((k: string) => boolean)[] = [];
+  /** called every LIVE_CARD_MS while the map is open over a shared world that keeps running, to refresh chrome cards */
+  live: (() => void)[] = [];
+  private liveT = 0; private liveCard = 0;
   /** screen areas of chrome (cards, panels) where a press must not start a pan or a tap on the map */
   blockers: ((x: number, y: number) => boolean)[] = [];
   /** tap and hover inspection; add buttons to its card through `inspector.actions` */
@@ -116,6 +121,19 @@ export class SectorMapScene extends Phaser.Scene {
   private pinch: { d: number; x: number; y: number } | null = null;
 
   constructor() { super({ key: 'sector', active: false }); }
+
+  /**
+   * A shared world never pauses behind the map (#48): there the rig, its route and the route card keep up with it.
+   * Solo is paused while the map is open, so nothing here runs.
+   */
+  override update(_t: number, dms: number) {
+    if (!this.view || !this.world?.mp || !this.world.sectorOpen) return;
+    this.liveT += dms; this.liveCard += dms;
+    if (this.liveT < LIVE_DRAW_MS) return;
+    this.liveT = 0;
+    if (this.liveCard >= LIVE_CARD_MS) { this.liveCard = 0; for (const f of this.live) f(); }
+    this.redraw();
+  }
 
   /** called by the world once it has built its network, before it launches this scene */
   attach(world: WorldScene) { this.world = world; }

@@ -147,14 +147,12 @@ export interface RouteOption {
 }
 /**
  * What a compared route optimises (#55). `fastest`: legal travel time (the sat-nav default). `shortest`: distance.
- * `congestion`: travel time with live closures and queues, as the sat-nav reroutes. `safest`: travel time plus penalties
+ * `shortest` ignores docking time (the card shows it). `congestion`: travel time with live closures and queues, as the sat-nav reroutes. `safest`: travel time plus penalties
  * for hazards anyone on the road can see: closed lanes, incident and roadworks cordons, queues and lane drops. No route
  * cost ever reads cargo, contracts or police cases.
  */
 export type RoutePolicy = 'fastest' | 'shortest' | 'congestion' | 'safest';
 export const ROUTE_POLICIES: readonly RoutePolicy[] = ['fastest', 'shortest', 'congestion', 'safest'];
-/** world units per second used to weigh a transition's time penalty (a pass-through, a repair bay) against distance */
-const SHORTEST_PEN_SPEED = 280;
 /** seconds the safest route adds for a lane drop it drives through */
 export const SAFETY_LANE_DROP = 6;
 /** One route offered for a policy, with what it costs in time and distance whatever it optimised. */
@@ -1247,7 +1245,7 @@ export class Network {
   routeBy(policy: RoutePolicy, seg: Seg, s: number, goals: Goal[], auxSide = 0, avoid?: ReadonlySet<string>): Route | null {
     if (policy === 'fastest') return this.route(seg, s, goals, auxSide, false, avoid);
     if (policy === 'congestion') return this.route(seg, s, goals, auxSide, true, avoid);
-    if (policy === 'shortest') return this.search(seg, s, goals, auxSide, (_r, from, to) => Math.max(0, to - from), (t) => (t.pen ?? 0) * SHORTEST_PEN_SPEED, avoid);
+    if (policy === 'shortest') return this.search(seg, s, goals, auxSide, (_r, from, to) => Math.max(0, to - from), () => 0, avoid);
     return this.search(seg, s, goals, auxSide, (road, from, to) => this.safetyCost(road, from, to), (t) => t.pen ?? 0, avoid);
   }
 
