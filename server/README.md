@@ -1,6 +1,6 @@
 # Game server: accounts, careers and settlement
 
-Durable storage for the persistent world ([#47](https://github.com/jdwd40/space-truckers-2/issues/47)), following the stack in [#34](https://github.com/jdwd40/space-truckers-2/issues/34) and [ADR 0002](../docs/adr/0002-persistent-world.md). It has no network listener yet: [#48](https://github.com/jdwd40/space-truckers-2/issues/48) puts the WebSocket authority in front of the interfaces in `src/index.ts`. Terms follow [GLOSSARY.md](../GLOSSARY.md).
+Durable storage for the persistent world ([#47](https://github.com/jdwd40/space-truckers-2/issues/47)), following the stack in [#34](https://github.com/jdwd40/space-truckers-2/issues/34) and [ADR 0002](../docs/adr/0002-persistent-world.md). [#48](https://github.com/jdwd40/space-truckers-2/issues/48) puts the WebSocket authority in front of it (`src/net/`, see [docs/multiplayer.md](../docs/multiplayer.md)). Terms follow [GLOSSARY.md](../GLOSSARY.md).
 
 ## Runtime
 
@@ -10,7 +10,9 @@ Durable storage for the persistent world ([#47](https://github.com/jdwd40/space-
 | Checks | `npm run typecheck:server`, `npm run test:server` | `npm test`, `npm run typecheck`, `npm run build` |
 | CI job | `server` (Node 26) | `verify` (Node 22, unchanged) |
 
-The game's `npm test` excludes `server/`, so the Node 22 job is unaffected. The server is written in erasable TypeScript only (`erasableSyntaxOnly`) with `.ts` import paths, so Node 26 runs it with no build step. There are no new runtime dependencies; `@types/node` is the only added dev dependency.
+The game's `npm test` excludes `server/`, so the Node 22 job is unaffected. The server is written in erasable TypeScript only (`erasableSyntaxOnly`) with `.ts` import paths, so Node 26 runs it with no build step. Its one runtime dependency is `ws` (the WebSocket transport chosen in #34).
+
+The world the authority runs is the game's own simulation, bundled by `npm run server:engine` into `dist-sim/engine.mjs` and loaded by path (`src/net/engine.ts`): the server imports nothing from the game's sources, and the browser predicts exactly the rules the server applies. `npm run test:server` builds the bundle first.
 
 ## Layout
 
@@ -24,6 +26,9 @@ The game's `npm test` excludes `server/`, so the Node 22 job is unaffected. The 
 | `src/world.ts` | World time, checkpoint, contracts and incidents with stable IDs. |
 | `src/commands.ts` | Account-bound commands with stored receipts. |
 | `src/index.ts` | `openPersistence(config)` and `restoreAndOpen(backup, config)`. |
+| `src/net/gateway.ts` | Sign-in endpoints, the `/ws` upgrade (Origin + login cookie), static files for local trials. |
+| `src/net/host.ts` | The real-time loop, one connection per account, capacity, heartbeat timeout, slow-reader shedding. |
+| `src/net/engine.ts`, `config.ts`, `main.ts` | Loading the bundled engine, network settings, the entry point. |
 
 ## What is stored
 
@@ -87,3 +92,17 @@ Current versions: 1 accounts and login sessions; 2 world, careers, obligations a
 - Network transport, the login HTTP endpoints, admission capacity and presence and grace periods (#48, #49). `auth/http.ts` has the cookie and Origin helpers they need; per-IP rate limiting belongs there too.
 - Role change at HQ and issued vehicles (#60), freight rules beyond `contract.accept` (#57), colony stock (#56).
 - Scheduled backups and the state directory (#42).
+
+### Multiplayer authority (#48)
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `ST_ORIGINS` | required | Exact origins allowed to sign in and connect, comma-separated (`https://trucks.example`) |
+| `ST_HOST`, `ST_PORT` | `127.0.0.1`, 8787 | Loopback unless told otherwise |
+| `ST_ENGINE` | `dist-sim/engine.mjs` | The bundled authority (`npm run server:engine`) |
+| `ST_STATIC_DIR` | none | Serve the built game (`dist/`) too; for local trials |
+| `ST_WORLD_SEED` | random | Fix it for repeatable trials |
+| `ST_ADMISSION_CAPACITY` | 8 | Drivers connected at once (ADR 0002) |
+| `ST_SNAPSHOT_HZ`, `ST_TICK_HZ` | 20, 50 | The tick is fixed at the simulation's 50 Hz |
+| `ST_CONNECTION_TIMEOUT_SECONDS` | 5 | A connection heard from for no longer than this is closed |
+| `ST_TRIAL_DELAY_MS` | 0 | Local trials only (loopback): extra one-way delay each way |

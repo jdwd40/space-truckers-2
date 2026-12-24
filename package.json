@@ -11,18 +11,23 @@
     "test:server": "vitest run --config server/vitest.config.ts",
     "typecheck:server": "tsc --noEmit -p server",
     "sim:build": "esbuild src/sim/headless.ts --bundle --platform=node --format=esm --outfile=dist-sim/headless.mjs --log-level=warning",
-    "sim:headless": "npm run -s sim:build && node dist-sim/headless.mjs"
+    "sim:headless": "npm run -s sim:build && node dist-sim/headless.mjs",
+    "server:engine": "esbuild src/multiplayer/engine.ts --bundle --platform=node --format=esm --outfile=dist-sim/engine.mjs --log-level=warning",
+    "server:mp": "npm run -s server:engine && node server/src/net/main.ts",
+    "mp:evidence": "esbuild src/multiplayer/evidence.ts --bundle --platform=node --format=esm --outfile=dist-sim/evidence.mjs --log-level=warning && node dist-sim/evidence.mjs"
   },
   "dependencies": {
     "@dimforge/rapier2d-compat": "0.20.0",
     "@dimforge/rapier3d-compat": "0.20.0",
     "phaser": "3.90.0",
     "three": "0.185.1",
-    "three.quarks": "0.17.1"
+    "three.quarks": "0.17.1",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/three": "0.185.4",
+    "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.2",
     "vite": "^7.1.5",

@@ -19,6 +19,8 @@ import { SectorView } from './sectorview';
 import type { SectorMapScene } from './sectormap';
 import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type RepairQuote, type RouteComparison } from './sim/sim';
 import { STATION_R } from './sim/dock';
+import { mpSession, createClient } from './multiplayer/session';
+import type { NetClient } from './multiplayer/client';
 
 // the rules behind these moved to the simulation; the names stay for the code that imports them from here
 export { STATION_R } from './sim/dock';
@@ -77,6 +79,8 @@ export class WorldScene extends Phaser.Scene {
   vehPool = new Map<string, Unit[]>();
   /** simulation time owed to the traffic step loop */
   acc = 0;
+  /** the shared drive's client when the page was opened with `?mp` (#48); null in solo */
+  mp: NetClient | null = null;
   camH = 0; zoomCur = 0.9; miniZoom = 0.05;
   cameraOverview = 0;
   private incidentCameraPoints: Pt[] = [];
@@ -139,7 +143,9 @@ export class WorldScene extends Phaser.Scene {
     makeTextures(this);
     makeGlowTextures(this);
     // the simulation places its roadworks before drawWorld, which bakes the warning signs along with the rest
-    this.attach(new Sim({ seed: Math.floor(Math.random() * 4294967296) }));
+    // in a shared drive the world is the authority's: its client builds the roads and roadworks from the welcome
+    if (mpSession()) { this.mp = createClient(G); this.attach(this.mp.sim); }
+    else this.attach(new Sim({ seed: Math.floor(Math.random() * 4294967296) }));
     this.layer = this.add.layer();
     this.mapLayer = this.add.layer();
     this.cameras.main.setBackgroundColor(0x0a1030);
@@ -182,11 +188,12 @@ export class WorldScene extends Phaser.Scene {
     bus.on('repairReply', (authorise: boolean) => this.answerQuote(authorise));
 
     // the player's rig starts at Terra Nova's departure gate; traffic is kept alive around the camera, not the rig
-    this.attachDriver(this.sim.addDriver('solo', G, this.net.byId.terra));
+    this.attachDriver(this.mp ? this.mp.driver : this.sim.addDriver('solo', G, this.net.byId.terra));
     this.driver.followView = false;
     this.refreshPlayerVis();
     this.driver.view.x = this.player.x; this.driver.view.y = this.player.y; this.driver.view.r = 1600;
-    this.traffic.populate();
+    // a shared drive's other ships all come from the authority
+    if (!this.mp) this.traffic.populate();
     this.buildMap();
     this.camH = this.player.h;
 
@@ -569,7 +576,8 @@ export class WorldScene extends Phaser.Scene {
       case 'hintHide': bus.emit('hintHide'); break;
       case 'sfx': sfx[e.name]?.(); break;
       case 'shake': this.cameras?.main?.shake(e.dur, e.amount); break;
-      case 'board': bus.emit('board', e.station, e.jobs, e.result); break;
+      // a shared drive's first board waits behind the title screen until the player starts (openFirstBoard)
+      case 'board': if (!(this.mp && G.mode === 'title')) bus.emit('board', e.station, e.jobs, e.result); break;
       case 'police': bus.emit('police', e.reason, e.fine); this.showEscort(); break;
       case 'repairQuote': bus.emit('repairQuote', e.quote); break;
       case 'save': save(); break;
@@ -597,23 +605,29 @@ export class WorldScene extends Phaser.Scene {
   }
 
   // the driver's controls and queries, for the HUD, the map and the tests
-  setSpeed(k: number) { this.driver.setSpeed(k); this.drainEvents(); }
-  toggleBrake() { this.driver.toggleBrake(); this.drainEvents(); }
-  laneChange(d: number) { this.driver.laneChange(d); this.drainEvents(); }
-  acceptJob(job: Job) { this.driver.acceptJob(job); this.drainEvents(); }
+  setSpeed(k: number) { if (this.mp) this.mp.control({ k: 'speed', n: k }); else this.driver.setSpeed(k); this.drainEvents(); }
+  toggleBrake() { if (this.mp) this.mp.control({ k: 'brake' }); else this.driver.toggleBrake(); this.drainEvents(); }
+  laneChange(d: number) { if (this.mp) this.mp.control({ k: 'lane', d: d > 0 ? 1 : -1 }); else this.driver.laneChange(d); this.drainEvents(); }
+  acceptJob(job: Job) { if (this.mp) this.mp.control({ k: 'accept', job: job.id }); else this.driver.acceptJob(job); this.drainEvents(); }
   depart(st: Station, targetId: string, auto = false) { this.driver.depart(st, targetId, auto); this.drainEvents(); }
   makeJobs(st: Station): Job[] { return this.driver.makeJobs(st); }
   computeRoute(announce: boolean) { this.driver.computeRoute(announce); this.drainEvents(); }
-  setWaypoint(x: number, y: number, radius = 400): boolean { const ok = this.driver.setWaypoint(x, y, radius); this.drainEvents(); return ok; }
-  clearWaypoint() { this.driver.clearWaypoint(); this.drainEvents(); }
+  setWaypoint(x: number, y: number, radius = 400): boolean {
+    if (this.mp) { this.mp.control({ k: 'waypoint', x: Math.round(x), y: Math.round(y) }); return true; }
+    const ok = this.driver.setWaypoint(x, y, radius); this.drainEvents(); return ok;
+  }
+  clearWaypoint() { if (this.mp) this.mp.control({ k: 'unwaypoint' }); else this.driver.clearWaypoint(); this.drainEvents(); }
   routeComparison(): RouteComparison | null { return this.driver.routeComparison(); }
   pickRoute(i: number) { this.driver.pickRoute(i); this.drainEvents(); }
   clearRouteChoice() { this.driver.clearRouteChoice(); this.drainEvents(); }
   jobStation(): Station | null { return this.driver.jobStation(); }
-  answerQuote(authorise: boolean) { this.driver.answerQuote(authorise); this.drainEvents(); }
+  answerQuote(authorise: boolean) { if (this.mp) this.mp.control({ k: 'quote', ok: authorise }); else this.driver.answerQuote(authorise); this.drainEvents(); }
   chooseHQExit(d: number) { this.driver.chooseHQExit(d); this.drainEvents(); }
   chooseBay(sv: Services, bay: boolean) { this.driver.chooseBay(sv, bay); this.drainEvents(); }
-  openFirstBoard() { this.driver.openFirstBoard(); this.drainEvents(); }
+  openFirstBoard() {
+    if (this.mp) { const board = this.mp.start(); if (board) this.handle(board); this.drainEvents(); return; }
+    this.driver.openFirstBoard(); this.drainEvents();
+  }
   nextStationName(): string { return this.driver.nextStationName(); }
   applyUpgrades() { this.driver.applyUpgrades(); }
   brakeMin(v: Veh): number | null { return this.driver.brakeMin(v); }
@@ -677,6 +691,12 @@ export class WorldScene extends Phaser.Scene {
   // ----------------------------------------------------------- main loop
   /** a frame's worth of simulation: fixed steps owed for `dt` seconds, then the events applied to the presentation */
   advance(dt: number) {
+    if (this.mp) {
+      // the client keeps its own clock against the authority's: it takes the whole frame and steps the world itself
+      this.sim.step(dt);
+      this.drainEvents();
+      return;
+    }
     this.acc += dt;
     let n = 0;
     while (this.acc >= STEP && n < 2) { this.sim.step(STEP); this.acc -= STEP; n++; }
@@ -686,8 +706,10 @@ export class WorldScene extends Phaser.Scene {
   }
 
   override update(_t: number, dms: number) {
-    if (G.paused) return;
-    const dt = Math.min(0.05, dms / 1000);
+    // a frame in a shared drive covers the wall-clock time it took, however slow, or the page would fall behind the world
+    const dt = this.mp ? this.mp.frameDt() : Math.min(0.05, dms / 1000);
+    // a shared world never pauses: behind the pause menu or the sector map the rig drives on, and the page keeps up
+    if (G.paused) { if (this.mp) this.advance(dt); return; }
     this.blink += dt;
     this.upcomingT -= dt;
     const p = this.player;
@@ -711,8 +733,11 @@ export class WorldScene extends Phaser.Scene {
     this.decoG.clear(); this.landG.clear();
     this.outposts.update(this.decoG, this.fxTop, this.glowTop, this.net, this.clk, cam.midPoint.x, cam.midPoint.y, viewR);
     this.landmarks.update(this.landG, this.fxTop, this.glowTop, this.clk, cam.midPoint.x, cam.midPoint.y, viewR);
-    this.favours.update(dt, G.mode === 'drive' && this.pstate !== 'docked' && p.state !== 'crashed');
-    this.favours.draw(this.fxTop, this.glowTop, this.clk);
+    // favours are a solo pastime for now: they spawn ships of their own
+    if (!this.mp) {
+      this.favours.update(dt, G.mode === 'drive' && this.pstate !== 'docked' && p.state !== 'crashed');
+      this.favours.draw(this.fxTop, this.glowTop, this.clk);
+    }
     this.updateEscort(dt);
     // everything that draws glows has run: park the images that went unused this frame
     for (const gl of this.glow) gl.end();
