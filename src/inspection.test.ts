@@ -164,29 +164,34 @@ describe('inspecting a lane closure on the sector map', () => {
 describe('the next exit on a carriageway', () => {
   const m1 = road('M1').f;
 
+  /** where an exit of a kind and label leaves section `seg`, along the carriageway from the start of m1[0] */
+  const exitAt = (seg: Seg, label: string) => net.offset(m1[0], seg)! + seg.outs.find((t) => t.type === 'exit' && t.label === label)!.fromS;
+
   it('is the first exit ahead, with how far it is', () => {
     const next = net.nextExit(m1[0], 100);
-    expect(next).toMatchObject({ label: 'Nebula Services', kind: 'services' });
-    expect(next!.d).toBeCloseTo(5100, 0);
+    expect(next).toMatchObject({ label: 'Terra Nova', kind: 'uturn' });
+    expect(next!.d).toBeCloseTo(exitAt(m1[0], 'Terra Nova') - 100, 0);
   });
 
   it('skips an exit too close to reach unless the rig is already in its exit lane', () => {
-    expect(net.nextExit(m1[0], 5150)).toMatchObject({ label: 'Terra Nova', kind: 'uturn' });
-    expect(net.nextExit(m1[0], 5150)!.d).toBeCloseTo(10200 - 5150, 0);
-    expect(net.nextExit(m1[0], 5150, 1)).toMatchObject({ label: 'Nebula Services' });
+    const s = exitAt(m1[0], 'Nebula Services') - 50;
+    expect(net.nextExit(m1[0], s)).toMatchObject({ label: 'Meridian Bypass', kind: 'jct' });
+    expect(net.nextExit(m1[0], s)!.d).toBeCloseTo(exitAt(m1[1], 'Meridian Bypass') - s, 0);
+    expect(net.nextExit(m1[0], s, 1)).toMatchObject({ label: 'Nebula Services' });
   });
 
   it('looks on along the carriageway into the next section', () => {
     const next = net.nextExit(m1[0], 8000)!;
-    expect(next).toMatchObject({ label: 'Terra Nova', kind: 'uturn' });
-    expect(next.d).toBeCloseTo(2200, 0);
-    // and it is drawn where the exit leaves the carriageway
-    const p = next.trans.from.path.at(next.trans.fromS);
-    expect(Math.hypot(next.x - p.x, next.y - p.y)).toBeLessThan(150);
+    expect(next).toMatchObject({ label: 'Meridian Bypass', kind: 'jct' });
+    expect(next.trans.from).toBe(m1[1]);
+    expect(next.d).toBeCloseTo(exitAt(m1[1], 'Meridian Bypass') - 8000, 0);
+    // and it is drawn where the exit leaves the carriageway: at the outer edge of the running lanes
+    const p = net.auxPt(next.trans.from, next.trans.fromS, next.side);
+    expect(Math.hypot(next.x - p.x, next.y - p.y)).toBeLessThan(1);
   });
 
   it('is the junction exit when that comes first', () => {
-    expect(net.nextExit(m1[1], 12963 - m1[0].len - 2000)).toMatchObject({ label: 'Meridian Bypass', kind: 'jct' });
+    expect(net.nextExit(m1[1], exitAt(m1[1], 'Meridian Bypass') - m1[0].len - 2000)).toMatchObject({ label: 'Meridian Bypass', kind: 'jct' });
   });
 
   it('is nothing past the last exit before a station, or off the carriageway', () => {

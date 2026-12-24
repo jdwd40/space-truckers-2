@@ -11,6 +11,24 @@ export const TAPER = 600;
 export const SPACEWAY_LANES = 10;
 /** The central separation between a super-spaceway's two carriageways. */
 export const SPACEWAY_MEDIAN = 120;
+/**
+ * Running lanes on a super-spaceway's terminal sections, the station approaches inside the posted-3 zone with the gate,
+ * the dock and the traffic lights (#52, ADR 0004). The trunk between them carries SPACEWAY_LANES; the outer lane is
+ * dropped at the join over the usual taper, as on every other motorway, so merging, closures and incidents across the
+ * join behave as they already do.
+ */
+export const SPACEWAY_APPROACH_LANES = 9;
+/**
+ * The central interchange (M1 × M2), a stack: every slip road leaves and rejoins on the outer side, since nothing may
+ * cross the emergency lane by the median. Right turns leave `STACK_RIGHT` before the centre and rejoin as far past it;
+ * left turns leave `STACK_LEFT` before it, fly over both roads and rejoin `STACK_LEFT` past it. The through bypasses
+ * leave `STACK_BYPASS` before the centre and return `STACK_RETURN` past it. All distances along the road from the centre.
+ */
+export const STACK_RIGHT = 1100, STACK_LEFT = 2300, STACK_BYPASS = 3600, STACK_RETURN = 3700;
+/** how long a super-spaceway exit lane is: a loaded rig needs the extra room to slot into it from the running lanes */
+export const SPACEWAY_EXIT_LANE = 1100;
+/** how far ahead of a super-spaceway junction's first exit its two advance gantries stand (#52, measured in docs/spaceway-interchanges.md) */
+export const SPACEWAY_SIGN_ADVANCE: readonly [number, number] = [4500, 2500];
 
 /**
  * The strips across one carriageway, from the median outwards: on a super-spaceway the emergency lane, the running
@@ -454,7 +472,10 @@ export class Network {
   private uturn(a: Seg, sA: number, bs: Seg[], label: string) {
     const p = a.path.at(sA);
     const { seg: b, s: sB } = this.nearestIn(bs, p.x, p.y);
-    const r = this.ramp(a, sA, 1, b, sB, 1, 0, { level: 2, limit: 2, label, kind: 'uturn', dir: 'U', uturn: 430, decel: 650 });
+    // the loop's handles grow with the span between the two outer edges, so it stays a loop over a super-spaceway
+    const q0 = this.auxPt(a, sA, 1), q3 = this.auxPt(b, sB, 1);
+    const handle = Math.max(430, 0.9 * Math.hypot(q3.x - q0.x, q3.y - q0.y));
+    const r = this.ramp(a, sA, 1, b, sB, 1, 0, { level: 2, limit: 2, label, kind: 'uturn', dir: 'U', uturn: handle, decel: 650 });
     const t = a.outs[a.outs.length - 1];
     this.signs.push({ ...this.place(a, sA - 1300), kind: 'gantry', side: 1, panels: [{ side: 'R', color: GREEN, title: 'Turn back', sub: `to ${label}  1.3 km`, arrow: 'U' }] });
     this.signs.push({ seg: a, s: sA + 60, kind: 'side', side: 1, panels: [{ side: 'R', color: GREEN, title: 'Turn back', sub: label, arrow: 'U' }] });
@@ -546,7 +567,8 @@ export class Network {
     const sig = new Signal(this.signals.length, p.x, p.y);
     this.signals.push(sig);
     const main = [this.nearestIn(r.f, p.x, p.y), this.nearestIn(r.r, p.x, p.y)];
-    const halfMain = MEDIAN / 2 + Math.max(main[0].seg.lanes, main[1].seg.lanes) * LW + LW + 6;
+    // from the road's centre line to the outer edge of the wider carriageway, the shoulder included
+    const halfMain = Math.max(...main.map((m) => m.seg.path.nearest(p.x, p.y).d + m.seg.outerHalf)) + 6;
     const halfAve = 15 + 2 * LW + 6;
     const lights: Crossing['lights'] = [];
     for (const m of main) {
@@ -566,17 +588,22 @@ export class Network {
       this.signs.push({ ...this.place(m.seg, m.s - 700), kind: 'side', side: 1, panels: [{ side: 'R', color: 0x8a5a14, title: 'Traffic lights', sub: name, arrow: null, icon: 'lights' }] });
     }
   }
-  private interchangeSigns(seg: Seg, tl: Trans, tr: Trans, through: string) {
-    for (const back of [2200, 1250]) {
-      const s = tl.fromS - back;
+  /**
+   * Signs for a stack interchange on a carriageway with two outer-side exits in a row: the left turn's flyover first,
+   * then the right turn. Two advance gantries, then a side sign at each exit. The gantry's right panel names the first
+   * exit, its left panel the second, so the panels read in the order the exits come.
+   */
+  private interchangeSigns(seg: Seg, first: Trans, second: Trans, through: string) {
+    for (const back of SPACEWAY_SIGN_ADVANCE) {
+      const s = first.fromS - back;
       this.signs.push({ ...this.place(seg, s), kind: 'gantry', side: 1, panels: [
-        { side: 'L', color: GREEN, title: tl.label, sub: `Exit left  ${dist(tl.fromS - s)}`, arrow: -45 },
+        { side: 'L', color: GREEN, title: second.label, sub: `2nd exit right  ${dist(second.fromS - s)}`, arrow: 45 },
         { side: 'C', color: GREEN, title: through, sub: 'Straight on', arrow: 0 },
-        { side: 'R', color: GREEN, title: tr.label, sub: `Exit right  ${dist(tr.fromS - s)}`, arrow: 45 },
+        { side: 'R', color: GREEN, title: first.label, sub: `Exit right  ${dist(first.fromS - s)}`, arrow: 45 },
       ] });
     }
-    this.signs.push({ seg, s: tl.fromS + 50, kind: 'side', side: -1, panels: [{ side: 'L', color: GREEN, title: tl.label, arrow: -45 }] });
-    this.signs.push({ seg, s: tr.fromS + 50, kind: 'side', side: 1, panels: [{ side: 'R', color: GREEN, title: tr.label, arrow: 45 }] });
+    this.signs.push({ seg, s: first.fromS + 50, kind: 'side', side: 1, panels: [{ side: 'R', color: GREEN, title: first.label, sub: `${second.label} · next exit`, arrow: 45 }] });
+    this.signs.push({ seg, s: second.fromS + 50, kind: 'side', side: 1, panels: [{ side: 'R', color: GREEN, title: second.label, arrow: 45 }] });
   }
 
   /** A level-0 slip road along a bezier whose ends leave and arrive along the carriageways they join (`c0`, `c3`: handle lengths). */
@@ -728,10 +755,13 @@ export class Network {
     const P = (a: number[][]) => a.map(([x, y]) => ({ x, y }));
     // Lane profiles: [[fraction of the road where the section ends, lanes], ...] per direction.
     // Section joins are placed clear of services, lay-bys, exits and signals (validate() checks this).
+    // M1 and M2 are super-spaceways (#52): ten running lanes each way along the trunk, an emergency lane by the central
+    // separation and a hard shoulder outside, tapering to the approach lanes on the terminal sections at the stations.
+    const ten = SPACEWAY_LANES, approach = SPACEWAY_APPROACH_LANES;
     const M1 = this.road('M1', P([[-15000, 1500], [-13700, 1500], [-12400, 1500], [-11100, 1500], [-9500, 900], [-7600, -200], [-5800, -300], [-4200, 0], [-2600, 0], [0, 0], [2600, 0], [4200, 0], [6000, 300], [8200, 600], [10200, -300], [12400, -1100], [15000, -1000]]),
-      [[0.2838, 5], [0.672, 6], [1, 5]], [[0.3114, 5], [0.6617, 6], [1, 5]]);
+      [[0.2838, approach], [0.672, ten], [1, approach]], [[0.3114, approach], [0.6617, ten], [1, approach]], 'motorway', SPACEWAY_MEDIAN, LW);
     const M2 = this.road('M2', P([[900, -15000], [900, -13700], [900, -12400], [900, -11100], [300, -9300], [-700, -7400], [-500, -5600], [0, -4200], [0, -2600], [0, 0], [0, 2600], [0, 4200], [700, 6000], [900, 8200], [-300, 10300], [-600, 12500], [0, 15000]]),
-      [[0.2858, 5], [0.677, 6], [1, 5]], [[0.3115, 5], [0.6615, 6], [1, 5]]);
+      [[0.2858, approach], [0.677, ten], [1, approach]], [[0.3115, approach], [0.6615, ten], [1, approach]], 'motorway', SPACEWAY_MEDIAN, LW);
     const OR = this.road('Ore Road', P([[1100, 15800], [2600, 15800], [5200, 15000], [8200, 12900], [11000, 9600], [13200, 6200], [14900, 3200], [15900, 1200], [15900, -200]]),
       [[0.25, 4], [0.6, 3], [1, 4]], [[0.35, 4], [0.72, 3], [1, 4]]);
     this.gates(M1, terra, jove, 1.0);
@@ -782,20 +812,24 @@ export class Network {
     this.gates(bullion, aurum, jove, 1.5);
     for (const rd of [gilt, bullion]) for (const seg of both(rd)) { seg.trucky = true; seg.density = 0.55; }
 
-    // the central interchange sits inside the middle (6-lane) sections of M1 and M2
-    const A = 520, B = 1320;
+    // The central interchange sits inside the ten-lane trunk sections of M1 and M2. It is a stack (#52, ADR 0004): every
+    // slip road leaves and rejoins on the outer side, because nothing may cross the emergency lane by the median. The
+    // right turns are level-1 quarter loops in their own quadrant. The left turns leave on the right first, further out,
+    // and fly over both roads to rejoin the crossing road on its outer side past the centre; the two pairs that cross
+    // each other over the centre are on different decks.
+    const A = STACK_RIGHT, B = STACK_LEFT;
     const E = this.nearestIn(M1.f, 0, 0).seg, W = this.nearestIn(M1.r, 0, 0).seg, S = this.nearestIn(M2.f, 0, 0).seg, N = this.nearestIn(M2.r, 0, 0).seg;
     const sAt = (seg: Seg, x: number, y: number) => seg.path.nearest(x, y).s;
-    const right = { level: 1, limit: 3, kind: 'jct' as const, dir: 'R' as const };
-    const left = { limit: 4, kind: 'jct' as const, dir: 'L' as const };
+    const right = { level: 1, limit: 3, kind: 'jct' as const, dir: 'R' as const, decel: SPACEWAY_EXIT_LANE };
+    const left = { limit: 4, kind: 'jct' as const, dir: 'L' as const, decel: SPACEWAY_EXIT_LANE };
     this.ramp(E, sAt(E, -A, 0), 1, S, sAt(S, 0, A), 1, 0.55, { ...right, label: vesta.name });
     this.ramp(S, sAt(S, 0, -A), 1, W, sAt(W, -A, 0), 1, 0.55, { ...right, label: terra.name });
     this.ramp(W, sAt(W, A, 0), 1, N, sAt(N, 0, -A), 1, 0.55, { ...right, label: kestrel.name });
     this.ramp(N, sAt(N, 0, A), 1, E, sAt(E, A, 0), 1, 0.55, { ...right, label: jove.name });
-    this.ramp(E, sAt(E, -B, 0), -1, N, sAt(N, 0, -B), -1, 0.55, { ...left, level: 2, label: kestrel.name });
-    this.ramp(N, sAt(N, 0, B), -1, W, sAt(W, -B, 0), -1, 0.55, { ...left, level: 3, label: terra.name });
-    this.ramp(W, sAt(W, B, 0), -1, S, sAt(S, 0, B), -1, 0.55, { ...left, level: 2, label: vesta.name });
-    this.ramp(S, sAt(S, 0, -B), -1, E, sAt(E, B, 0), -1, 0.55, { ...left, level: 3, label: jove.name });
+    this.ramp(E, sAt(E, -B, 0), 1, N, sAt(N, 0, -B), 1, 0.5, { ...left, level: 2, label: kestrel.name });
+    this.ramp(W, sAt(W, B, 0), 1, S, sAt(S, 0, B), 1, 0.5, { ...left, level: 2, label: vesta.name });
+    this.ramp(N, sAt(N, 0, B), 1, W, sAt(W, -B, 0), 1, 0.5, { ...left, level: 3, label: terra.name });
+    this.ramp(S, sAt(S, 0, -B), 1, E, sAt(E, B, 0), 1, 0.5, { ...left, level: 3, label: jove.name });
     const ex = (seg: Seg, dir: 'L' | 'R') => seg.outs.find((t) => t.type === 'exit' && t.kind === 'jct' && t.dir === dir)!;
     this.interchangeSigns(E, ex(E, 'L'), ex(E, 'R'), jove.name);
     this.interchangeSigns(W, ex(W, 'L'), ex(W, 'R'), terra.name);
@@ -818,24 +852,26 @@ export class Network {
       this.cameras.push({ id, seg, s: l.s, x: p.x, y: p.y });
       this.signs.push({ ...this.place(seg, l.s - 800), kind: 'side', side: 1, panels: [{ side: 'R', color: POLICE, title: 'Speed check', sub: 'Police patrol', arrow: null, icon: 'police' }] });
     };
+    // The turn-backs sit clear of the stack, which takes the trunk from 4.7 km before the centre to 4.3 km past it:
+    // one on the station approach, one past the interchange on each carriageway (#52).
     svc(M1.f, 5200, 4, 'Nebula Services');
     lay(M1.f, 8000);
     lay(M1.f, 18500);
-    utn(M1.f, 10200, M1.r, terra.name);
+    utn(M1.f, 4400, M1.r, terra.name);
     utn(M1.f, 22000, M1.r, terra.name);
     lay(M1.f, 25500);
 
     lay(M1.r, 4200);
     lay(M1.r, 13000);
     utn(M1.r, 7400, M1.f, jove.name);
-    utn(M1.r, 19500, M1.f, jove.name);
+    utn(M1.r, 23300, M1.f, jove.name);
     lay(M1.r, 22000);
     svc(M1.r, 24300, 4, 'Orion Rest');
 
     svc(M2.f, 5400, 2, 'Comet Fuel');
     lay(M2.f, 8200);
     lay(M2.f, 18500);
-    utn(M2.f, 10300, M2.r, kestrel.name);
+    utn(M2.f, 4400, M2.r, kestrel.name);
     utn(M2.f, 22200, M2.r, kestrel.name);
     lay(M2.f, 25200);
     svc(M2.f, 27000, 2, 'Rocky Fuel');
@@ -844,7 +880,7 @@ export class Network {
     lay(M2.r, 5600);
     lay(M2.r, 17000);
     utn(M2.r, 8000, M2.f, vesta.name);
-    utn(M2.r, 19700, M2.f, vesta.name);
+    utn(M2.r, 23700, M2.f, vesta.name);
     lay(M2.r, 22400);
     svc(M2.r, M2.rLen - 6200, 2, 'Halo Fuel');
 
@@ -924,10 +960,12 @@ export class Network {
       this.signs.push({ seg: host, s: exitS + 40, kind: 'side', side, panels: [{ side: side > 0 ? 'R' : 'L', color: GREEN, title: rd.name, sub: 'Rejoins beyond interchange', arrow: side * 45 }] });
       this.signs.push({ seg: end, s: end.len - 1450, kind: 'gantry', side: 1, panels: [{ side: 'C', color: GREEN, title: host.name, sub: 'Return to motorway · Merge left', arrow: 0 }] });
     };
-    connectBypass(meridian, meridian.f, E, -2500, 0, 4000, 0, 1, -1, 2);
-    connectBypass(meridian, meridian.r, W, 3800, 0, -3000, 0, -1, 1, 1);
-    connectBypass(zenith, zenith.f, S, 0, -2500, 0, 4000, -1, 1, 3);
-    connectBypass(zenith, zenith.r, N, 0, 3800, 0, -2700, 1, -1, 4);
+    // Every bypass leaves and rejoins on the outer side (#52): the westbound and southbound links therefore fly over
+    // both carriageways of their host to reach the bypass, on the bypass's own deck.
+    connectBypass(meridian, meridian.f, E, -STACK_BYPASS, 0, STACK_RETURN, 0, 1, -1, 2);
+    connectBypass(meridian, meridian.r, W, STACK_BYPASS, 0, -STACK_RETURN, 0, 1, 1, 1);
+    connectBypass(zenith, zenith.f, S, 0, -STACK_BYPASS, 0, STACK_RETURN, 1, 1, 3);
+    connectBypass(zenith, zenith.r, N, 0, STACK_BYPASS, 0, -STACK_RETURN, 1, -1, 4);
 
     // welcome / route confirmation gantries at departures
     for (const st of this.stations) for (const seg of st.dep) {
