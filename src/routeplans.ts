@@ -61,6 +61,12 @@ export function routePlans(net: Network, starts: Goal[], goals: Goal[], elapsed:
   return { deadline, plans, note: plansNote(plans) };
 }
 
+/** the card's rows from the plans the sat-nav itself makes for the contract (`Driver.routePlans`), so the card and the cab agree */
+export function cardPlans(src: { deadline: number; options: readonly { policies: RoutePolicy[]; option: RoutePlan['option']; eta: number; time: number; distance: number; passThroughTime: number }[] }): RoutePlans {
+  const plans = src.options.map((o) => ({ policies: o.policies, label: planLabel(o.policies), option: o.option, eta: o.eta, time: o.time, distance: o.distance, passThroughTime: o.passThroughTime, margin: src.deadline - o.eta }));
+  return { deadline: src.deadline, plans, note: plansNote(plans) };
+}
+
 /** a signed margin as "+1:20 spare" or "0:45 late" */
 export function marginText(margin: number): string {
   const t = Math.abs(margin), s = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;

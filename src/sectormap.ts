@@ -99,6 +99,8 @@ export class SectorMapScene extends Phaser.Scene {
   blockers: ((x: number, y: number) => boolean)[] = [];
   /** tap and hover inspection; add buttons to its card through `inspector.actions` */
   inspector!: MapInspector;
+  /** the route card (#55) */
+  routePanel!: RoutePanel;
   /** called after the map is laid out for the screen (on open and resize), to rebuild chrome panels */
   layouts: (() => void)[] = [];
   mapCam!: Phaser.Cameras.Scene2D.Camera;
@@ -190,7 +192,7 @@ export class SectorMapScene extends Phaser.Scene {
       when: (_at, info) => info?.kind === 'road',
       run: (at) => { if (this.view) this.placeWaypoint(at, this.view); },
     });
-    new RoutePanel(this);
+    this.routePanel = new RoutePanel(this);
     this.input.addPointer(1);
     this.input.mouse?.disableContextMenu();
     this.input.on('wheel', (ptr: Phaser.Input.Pointer, _o: unknown, _dx: number, dy: number) => {

@@ -62,3 +62,17 @@ describe('the waypoint row', () => {
     expect(waypointPlan(net, from, [], null, 0, 0)).toBeNull();
   });
 });
+
+import { cardPlans } from './routeplans';
+describe('the card from the sat-nav’s own plans', () => {
+  it('keeps the driver’s ETAs and routes and adds labels, margins and the note', () => {
+    const net = new Network();
+    const seg = net.roads.find((r) => r.name === 'M2')!.f[0];
+    const found = net.comparePolicies([{ seg, s: 400 }], net.stationGoals(net.byId.jove));
+    const options = found.map((o) => ({ ...o, eta: 60 + o.time + START_STOP_TIME }));
+    const card = cardPlans({ deadline: 900, options });
+    expect(card.plans.map((p) => p.option)).toEqual(found.map((o) => o.option));
+    card.plans.forEach((p, i) => { expect(p.eta).toBe(options[i].eta); expect(p.margin).toBeCloseTo(900 - options[i].eta); expect(p.label).toBe(planLabel(p.policies)); });
+    expect(card.note).toBe(plansNote(card.plans));
+  });
+});

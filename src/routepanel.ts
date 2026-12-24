@@ -2,8 +2,8 @@ import Phaser from 'phaser';
 import type { SectorMapScene } from './sectormap';
 import type { RouteComparison } from './world';
 import { FONT, strokeRoute } from './render';
-import { dist, ROUTE_POLICIES, type Goal, type Route, type Station } from './network';
-import { marginText, POLICY_LABEL, routePlans, waypointPlan, type RoutePlan, type RoutePlans } from './routeplans';
+import { dist, ROUTE_POLICIES, type Goal, type Station } from './network';
+import { cardPlans, marginText, POLICY_LABEL, routePlans, waypointPlan, type RoutePlan, type RoutePlans } from './routeplans';
 
 /** the route the sat-nav follows is cyan, as on the rest of the map; the other rows each have their own colour */
 const FOLLOWED = 0x3ff0ff;
@@ -11,13 +11,12 @@ const OTHERS = [0xffa64d, 0xc79bff, 0x9be564, 0xff7fb0];
 const hex = (c: number) => '#' + c.toString(16).padStart(6, '0');
 /** contract-clock seconds as m:ss */
 export const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(Math.max(0, t) % 60)).padStart(2, '0')}`;
-const sig = (start: Goal, r: Pick<Route, 'trans'>) => `${start.seg.id}|${r.trans.map((t) => t.id).join(',')}`;
 
 /**
  * The route card on the sector map (#55): for the colony picked on the map, or else the contract's destination, the
  * distinct routes the policies find (fastest, shortest, avoiding congestion, safer), each with its ETA, distance,
  * docking time and margin against the deadline, and each drawn on the map in its row's colour. Tapping a row (or its
- * number key) follows it; tapping the followed row again goes back to the fastest. Planning reads public road state
+ * number key) has the sat-nav follow that row's policy; tapping the chosen row again goes back to the default routing. Planning reads public road state
  * only, and in a shared world the card is worked out on this page without pausing anything.
  */
 export class RoutePanel {
@@ -27,7 +26,8 @@ export class RoutePanel {
   private plans: RoutePlans | null = null;
   private target: Station | null = null;
   private legacy: RouteComparison | null = null;
-  private rows: { plan: RoutePlan; follow: (() => void) | null }[] = [];
+  /** the card's rows as built, for the number keys and the evidence harness */
+  rows: { plan: RoutePlan; follow: (() => void) | null }[] = [];
 
   constructor(private map: SectorMapScene) {
     map.layouts.push(() => this.build());
@@ -53,19 +53,28 @@ export class RoutePanel {
   /** the colony the card plans for: one picked on the map, else the contract's destination */
   private planTarget(): Station | null { return this.map.inspector?.picked?.colony ?? this.map.world.jobStation(); }
 
-  /** where the plans start: the gates the contract comparison may leave by, else the rig */
+  /** where the plans start: the gates the contract comparison may leave by (it starts them 150 m out), else the rig */
   private starts(): Goal[] {
     const w = this.map.world, p = w.player;
     const gate = this.legacy?.options.map((o) => o.start) ?? [];
-    const station = gate.length ? w.net.stations.find((st) => gate.every((g) => st.dep.includes(g.seg))) : undefined;
+    const station = gate.length && gate.every((g) => g.s === 150) ? w.net.stations.find((st) => gate.every((g) => st.dep.includes(g.seg))) : undefined;
     if (station) return station.dep.map((seg) => ({ seg, s: 150 }));
     return p?.seg ? [{ seg: p.seg, s: p.s }] : [];
   }
 
-  /** the row the sat-nav follows: the row its route matches, or -1 (a waypoint, another colony, or a different route) */
+  /** the row whose policy the sat-nav follows (with or without a waypoint), or -1 for its default routing */
+  private chosen(): number {
+    const w = this.map.world, pol = w.routePolicy, plans = this.plans;
+    if (!plans || !pol || this.target !== w.jobStation()) return -1;
+    return plans.plans.findIndex((r) => r.policies.includes(pol));
+  }
+
+  /** the row the sat-nav drives: the chosen policy's row, else the row its route matches, or -1 (a waypoint, another colony, or a different route) */
   private followed(): number {
     const w = this.map.world, p = w.player, plans = this.plans;
     if (!plans || w.waypoint || !p?.goal || this.target !== w.jobStation()) return -1;
+    const chosen = this.chosen();
+    if (chosen >= 0) return chosen;
     const now = p.route.map((t) => t.id).join(',');
     // the sat-nav's remaining route ends each row's route: match the row whose transitions it finishes with
     return plans.plans.findIndex((r) => { const ids = r.option.route.trans.map((t) => t.id).join(','); return ids === now || ids.endsWith(',' + now) || (now === '' && ids === ''); });
@@ -90,19 +99,21 @@ export class RoutePanel {
     this.legacy = w.routeComparison();
     const job = target && target === w.jobStation() ? this.legacy : null;
     const starts = this.starts();
-    const plans = this.plans = target && starts.length
-      ? routePlans(w.net, starts, w.net.stationGoals(target), job?.elapsed ?? 0, job?.deadline ?? Infinity) : null;
+    // the contract's colony: the sat-nav's own comparison, so a row followed is the route the cab then shows
+    const own = job ? w.routePlans() : null;
+    const plans = this.plans = own ? cardPlans(own)
+      : target && starts.length ? routePlans(w.net, starts, w.net.stationGoals(target), job?.elapsed ?? 0, job?.deadline ?? Infinity) : null;
     if (!plans || !target) return;
-    // a row is followed through the contract's own route choice when it drives the way one of those options does
-    const legacyIdx = (p: RoutePlan) => job ? job.options.findIndex((o) => sig(o.start, o.route) === sig(p.option.start, p.option.route)) : -1;
-    const followedNow = this.followed();
+    const followedNow = this.followed(), chosenNow = this.chosen();
     // following a waypoint to the contract's colony: that route first, as the followed row
     const p = w.player;
     const via = job && w.waypoint && p?.seg ? waypointPlan(w.net, { seg: p.seg, s: p.s }, p.route, p.goal, job.elapsed, job.deadline) : null;
+    // every row of the contract's own colony can be followed, by the first policy it is best for (a stable id on the wire);
+    // tapping the chosen row again hands the route back to the sat-nav's default
     this.rows = plans.plans.map((plan, i) => {
-      const li = legacyIdx(plan);
-      const follow = li < 0 ? null : () => {
-        if (followedNow === i && job!.picked >= 0) w.clearRouteChoice(); else w.pickRoute(li);
+      // which row is chosen is read when tapped: in a shared world the card may still show the choice before the authority's answer
+      const follow = !job || !plan.policies.length ? null : () => {
+        w.followPolicy(i === this.chosen() ? null : plan.policies[0]);
         this.build(); map.redraw();
       };
       return { plan, follow };
@@ -145,7 +156,7 @@ export class RoutePanel {
       const wt = txt(cw - 18 * u, ry + 7 * u, when, narrow ? 12.5 : 13.5, job && plan.margin < 0 ? '#ff9a9a' : '#7ff0c0').setOrigin(1, 0);
       c.add(wt);
       // the merged label when it fits beside the ETA, else the row's own policy and how many more it serves
-      const lead = `${follow ? `${i + 1}  ` : ''}${on ? '✓ ' : ''}`, room = cw - 48 * u - wt.width - 12 * u;
+      const lead = `${follow ? `${i + 1}  ` : ''}${on || (!isVia && i === chosenNow) ? '✓ ' : ''}`, room = cw - 48 * u - wt.width - 12 * u;
       const ht = txt(30 * u, ry + 7 * u, lead + plan.label, narrow ? 13 : 14, hex(col));
       if (ht.width > room && plan.policies.length) ht.setText(lead + POLICY_LABEL[plan.policies[0]] + (plan.policies.length === ROUTE_POLICIES.length ? ' · all agree' : plan.policies.length > 1 ? ` +${plan.policies.length - 1} more` : ''));
       c.add(ht);
@@ -170,11 +181,11 @@ export class RoutePanel {
 
   /** the card's foot: why rows merged, then what tapping does here */
   private footText(target: Station, job: RouteComparison | null, plans: RoutePlans): string {
-    const w = this.map.world;
+    const w = this.map.world, pol = w.routePolicy;
     const how = !job ? (target === w.jobStation() ? '' : 'Planning only · hold a road on the way to set a waypoint')
-      : w.waypoint ? 'Following your waypoint · tap a route to follow it instead'
-      : job.picked >= 0 ? 'Tap the followed route again to go back to the fastest'
-      : this.rows.every((r) => r.follow) ? 'Tap a route or press its number to follow it' : 'Tap a numbered route or press its number to follow it';
+      : w.waypoint ? (pol ? `Both waypoint legs follow ${POLICY_LABEL[pol]} · tap ✓ again for the default` : 'Following your waypoint · tap a route to plan both legs its way')
+      : pol ? 'Tap the ✓ route again to go back to the default sat-nav'
+      : 'Tap a route or press its number to follow it';
     return [plans.note, how].filter(Boolean).join(' · ');
   }
 }
