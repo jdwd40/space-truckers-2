@@ -37,7 +37,7 @@ JSON text frames on a same-origin WebSocket at `/ws`. The connection belongs to 
 Client to server, at most 1 KB a frame and 30 a second (burst 45):
 
 ```jsonc
-{ "t": "in", "seq": 7, "tick": 12345, "a": { "k": "lane", "d": 1 } }   // seq strictly increasing; tick = when to apply it
+{ "t": "in", "seq": 7, "tick": 12345, "a": { "k": "lane", "d": 1 } }   // seq strictly increasing; tick = when to apply it (never before an earlier control's)
 { "t": "ping", "c": 1234.5 }
 ```
 
@@ -49,7 +49,7 @@ Server to client:
 - `snap`: `tick`, `ack` (the last input applied or refused), `me` (this driver's private record: career, contract, route, the authority's position, odometer and epoch), `rigs` (other drivers: id, name, position, lane, lights and trailers only), `vehs` (other ships within 4.4 km, at most 220, nearest first), `meta` (looks of ships new to this client), `incs`, lay-by passengers and this driver's own events.
 - `refused` (`seq`, `code`: `bad-request`, `forbidden-field`, `duplicate`, `stale`, `early`, `illegal`, `rate`), `pong`, and `bye` before a close (`replaced`, `timeout`, `full`, `protocol`, `signed-out`, `shutdown`; WebSocket close codes 4001–4005, 1001).
 
-A newer connection for the same account replaces the older one on the same rig. A world at capacity (8) turns new drivers away. A connection silent for 5 s, sending binary or oversized frames, or refused more than 120 times a minute is closed.
+Controls run in the order they were sent, so `ack` (cumulative) never passes a control still waiting. A snapshot carries the route only when it changes; the client keeps the newest route even from a snapshot it skipped. A reader too slow for its snapshots (over 1 MB unsent) gets none until it catches up, and nothing they would have carried (events, routes, ship looks) is lost. A newer connection for the same account replaces the older one on the same rig; signing out ends a connection only if it was opened with that login. A world at capacity (8) turns new drivers away. A connection silent for 5 s, sending binary or oversized frames, or refused more than 120 times a minute is closed.
 
 ## Prediction and correction (#36)
 

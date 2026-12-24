@@ -60,6 +60,8 @@ export class Seat {
   odo = 0; epoch = 0;
   /** the route last sent, as a signature */
   routeSig = ''; routeV = 0;
+  /** the tick the last queued control was scheduled for: controls run in the order they were sent */
+  lastTick = 0;
   /** input rate limit: tokens refill per tick */
   tokens: number = LIMITS.inputBurst;
   /** refusals in the current minute of world time */
@@ -116,7 +118,7 @@ export class Authority {
       this.collect(seat);
     }
     seat.connected = true; seat.ready = false;
-    seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.replies = []; seat.known.clear(); seat.routeSig = '';
+    seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = '';
     seat.tokens = LIMITS.inputBurst; seat.refusals = 0;
     // a board still open is shown again to the new connection
     if (seat.driver.st.mode === 'board' && seat.driver.station && !seat.ev.some((e) => e.kind === 'board')) {
@@ -162,7 +164,11 @@ export class Authority {
     if (msg.tick > this.tick + LIMITS.maxInputLeadTicks) return this.refuse(seat, msg.seq, 'early', 'that input is too far ahead of the world');
     if (seat.tokens < 1) return this.refuse(seat, msg.seq, 'rate', 'too many inputs');
     seat.tokens -= 1;
-    seat.queue.push({ seq: msg.seq, tick: Math.max(msg.tick, this.tick), a: msg.a });
+    // never before a control sent earlier (a client whose clock was corrected backwards stamps earlier ticks): the
+    // queue stays in sending order, so the cumulative acknowledgement never passes a control still waiting
+    const tick = Math.max(msg.tick, this.tick, seat.lastTick);
+    seat.lastTick = tick;
+    seat.queue.push({ seq: msg.seq, tick, a: msg.a });
     return { ok: true };
   }
 

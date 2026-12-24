@@ -116,7 +116,11 @@ export class AuthorityHost {
     this.#engine.step();
     const due = this.#engine.snapshotDue();
     for (const conn of this.#conns.values()) {
-      for (const msg of this.#engine.outbox(conn.key, due)) this.#send(conn, msg, (msg as { t?: string }).t === "snap");
+      // decided before the snapshot is made: making one hands over this connection's events, routes and ship looks,
+      // so a reader too slow for it keeps them for the next one
+      const snap = due && conn.ws.bufferedAmount <= this.#opts.maxBufferedBytes;
+      if (due && !snap) this.stats.droppedSnapshots++;
+      for (const msg of this.#engine.outbox(conn.key, snap)) this.#send(conn, msg);
     }
     this.stats.ticks++;
     this.stats.maxTickMs = Math.max(this.stats.maxTickMs, performance.now() - t0);
@@ -141,7 +145,7 @@ export class AuthorityHost {
     const conn: Conn = { ws, key, token, lastHeard: now, checkedAt: now };
     this.#conns.set(key, conn);
     const welcome = this.#engine.connect(key, profile);
-    this.#send(conn, welcome, false);
+    this.#send(conn, welcome);
     ws.on("message", (data, isBinary) => {
       if (this.#conns.get(key) !== conn) return;
       conn.lastHeard = this.#opts.now();
@@ -167,10 +171,10 @@ export class AuthorityHost {
     ws.on("error", () => ws.terminate());
   }
 
-  /** Ends `key`'s connection, if it has one (signing out). */
-  kick(key: string, why: ByeReason): void {
+  /** Ends `key`'s connection if it was opened with the login `token` (signing out that login, not another one). */
+  kick(key: string, why: ByeReason, token: string): void {
     const conn = this.#conns.get(key);
-    if (conn) this.#close(conn, why);
+    if (conn && conn.token === token) this.#close(conn, why);
   }
 
   #heartbeat(now: number): void {
@@ -194,13 +198,9 @@ export class AuthorityHost {
     }
   }
 
-  #send(conn: Conn, msg: object, isSnapshot: boolean): void {
+  #send(conn: Conn, msg: object): void {
     const ws = conn.ws;
     if (ws.readyState !== ws.OPEN) return;
-    if (isSnapshot && ws.bufferedAmount > this.#opts.maxBufferedBytes) {
-      this.stats.droppedSnapshots++;
-      return;
-    }
     const raw = JSON.stringify(msg);
     this.stats.sentBytes += raw.length;
     this.#later(() => {

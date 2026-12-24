@@ -138,6 +138,9 @@ export class NetClient {
   private lastFrame: number | null = null;
   /** recent snapshots' authority time less their arrival time (seconds) */
   private offsets: { at: number; off: number }[] = [];
+  /** the route version on the rig, and the newest route received and not yet put on it */
+  private routeV = 0;
+  private routeHeld: { routeV: number; route: number[]; goal: [number, number] | null } | null = null;
   /** the moment the simulated world (the rig, the ghosts) has reached; `ct` runs ahead of it within a step */
   private simT = 0;
   /** a snapshot to compare once the prediction reaches its moment */
@@ -282,6 +285,8 @@ export class NetClient {
     for (const e of snap.ev) { const s = this.event(e); if (s) this.driver.events.push(s); }
     // what a ship looks like is sent once, when it first comes into view: keep it even from a snapshot skipped over
     for (const m of snap.meta) this.meta.set(m[0], m);
+    // the route is sent only when it changes: keep the newest one, even from a snapshot skipped over
+    if (snap.me.route && snap.me.routeV > (this.routeHeld?.routeV ?? this.routeV)) this.routeHeld = { routeV: snap.me.routeV, route: snap.me.route, goal: snap.me.goal ?? null };
     if (snap.tick < this.serverTick) return; // overtaken
     this.pending = this.pending.filter((x) => x.seq > snap.ack);
     // where the authority's clock stands against this page's: the snapshot that took least time to be read says it best
@@ -348,12 +353,14 @@ export class NetClient {
     const state = VSTATES[me.state] ?? 'drive';
     p.state = state; p.hazard = !!(me.flags & FLAG.hazard); p.smoke = !!(me.flags & FLAG.smoke);
     if (state === 'crashed') { p.pend = null; }
-    if (me.route) {
-      let route = me.route.map((id) => net.trans[id]).filter(Boolean);
+    const held = this.routeHeld && this.routeHeld.routeV <= me.routeV ? this.routeHeld : null;
+    if (held) {
+      this.routeHeld = null; this.routeV = held.routeV;
+      let route = held.route.map((id) => net.trans[id]).filter(Boolean);
       // the rig may already be past the first transitions the authority still has ahead
       const at = route.findIndex((t) => t.to === p.seg);
       if (route[0]?.from !== p.seg && at >= 0) route = route.slice(at + 1);
-      p.route = route; p.goal = me.goal ? { seg: this.segs[me.goal[0]], s: me.goal[1] } : null;
+      p.route = route; p.goal = held.goal ? { seg: this.segs[held.goal[0]], s: held.goal[1] } : null;
       d.emit({ kind: 'routeChanged' });
     }
     this.reconcile(me, ta, dT);

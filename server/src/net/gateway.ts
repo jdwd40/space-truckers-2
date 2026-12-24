@@ -99,7 +99,7 @@ export function createGameServer(deps: GatewayDeps): Server {
         const token = readLoginCookie(req.headers.cookie);
         const id = accounts.accountForToken(token);
         accounts.signOut(token);
-        if (id !== null) host.kick(seatKey(id), "signed-out");
+        if (id !== null && token) host.kick(seatKey(id), "signed-out", token);
         res.setHeader("Set-Cookie", clearedLoginCookie());
         return json(res, 200, { ok: true });
       }

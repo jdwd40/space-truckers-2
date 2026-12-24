@@ -226,6 +226,24 @@ describe('what a client may send', () => {
     expect(q.map((x) => x.seq)).toEqual([5]);
   });
 
+  it('applies controls in the order they were sent, and acknowledges none still waiting', () => {
+    const { authority, take } = seated();
+    for (let i = 0; i < 60; i++) authority.step();
+    const seat = authority.seat('acct-1')!;
+    seat.driver.st.mode = 'drive';
+    const t = authority.tick;
+    const send = (o: object) => authority.receive('acct-1', JSON.stringify(o));
+    // the client's clock was corrected backwards between two controls: the newer one is stamped earlier
+    expect(send({ t: 'in', seq: 1, tick: t + 10, a: { k: 'speed', n: 5 } }).ok).toBe(true);
+    expect(send({ t: 'in', seq: 2, tick: t + 2, a: { k: 'speed', n: 1 } }).ok).toBe(true);
+    for (let i = 0; i < 5; i++) authority.step();
+    expect(seat.acked).toBe(0); // nothing applied yet: seq 1 is still waiting, so seq 2 waits behind it
+    for (let i = 0; i < 10; i++) authority.step();
+    expect(seat.acked).toBe(2);
+    expect(seat.driver.st.speedSet).toBe(1); // the newer intent stands
+    expect(refusals(take('acct-1'))).toEqual([]);
+  });
+
   it('never lets a message name a driver, a rig or an account', () => {
     const { authority, take } = seated();
     const other = authority.seat('acct-2')!.vid;
@@ -361,6 +379,26 @@ describe('the client world', () => {
     const out = authority.outbox('acct-1', true);
     expect(out.map((m) => m.t)).toEqual(['pong', 'snap']);
     expect((out[1] as Snap).tick).toBe(authority.tick);
+  });
+
+  it('keeps a new route that arrived in a snapshot overtaken by a newer one in the same frame', () => {
+    const authority = new Authority({ seed: 11 });
+    const net = new LocalNet(authority);
+    const c = net.connect('acct-1', 'ada', { rttMs: 100, station: 'terra' });
+    net.run(0.5);
+    const job = (c.lastBoard!.jobs as { id: string; locked?: boolean }[]).find((j) => !j.locked)!;
+    c.driver.st.mode = 'drive';
+    c.control({ k: 'accept', job: job.id });
+    // the page stalls while the authority takes the job and sends the route, then several snapshots more
+    const link = net.links.get('acct-1')!;
+    link.live = false;
+    net.run(1);
+    link.live = true;
+    net.run(0.05);
+    const auth = authority.seat('acct-1')!.driver.veh;
+    expect(auth.goal).not.toBeNull();
+    expect(c.driver.veh.goal).not.toBeNull();
+    expect(c.driver.veh.route.map((x) => x.id)).toEqual(auth.route.map((x) => x.id));
   });
 
   it('shows the board again when the authority refuses the job the player chose', () => {

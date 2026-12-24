@@ -624,9 +624,12 @@ export class UIScene extends Phaser.Scene {
     c.add(this.txt(x0 + 74 * u, y0 + 20 * u, `${st.name} — Job Board`, 24));
     c.add(this.txt(x0 + 74 * u, y0 + 50 * u, `${st.kind} · You have ${money(G.money)} · Rank: ${RANKS[rankOf(G.earned)].name}`, 14, '#9fe9ff', false));
     const afford = UPGRADES.some((d) => { const n = nextUpgrade(d); return !!n && n.price <= G.money; });
-    const gb = this.btn(x0 + pw - 100 * u, y0 + 40 * u, 160 * u, 44 * u, afford ? 'Rig Garage ★' : 'Rig Garage', 18, () => { pb.summary = null; this.openGarage(); }, afford ? 0x8a6a1f : 0x1c2a52, afford ? 0xffe27a : EDGE);
-    c.add(gb.c);
-    if (afford) this.tweens.add({ targets: gb.c, scale: 1.06, yoyo: true, repeat: -1, duration: 700, ease: 'Sine.inOut' });
+    // the garage spends solo savings; a shared drive's money is the server's and it sells no upgrades yet (#48)
+    if (!this.world.mp) {
+      const gb = this.btn(x0 + pw - 100 * u, y0 + 40 * u, 160 * u, 44 * u, afford ? 'Rig Garage ★' : 'Rig Garage', 18, () => { pb.summary = null; this.openGarage(); }, afford ? 0x8a6a1f : 0x1c2a52, afford ? 0xffe27a : EDGE);
+      c.add(gb.c);
+      if (afford) this.tweens.add({ targets: gb.c, scale: 1.06, yoyo: true, repeat: -1, duration: 700, ease: 'Sine.inOut' });
+    }
     let y = y0 + 86 * u;
     if (summary) {
       const sg = this.add.graphics();
@@ -692,6 +695,7 @@ export class UIScene extends Phaser.Scene {
 
   // ------------------------------------------------------------------ rig garage
   openGarage() {
+    if (this.world.mp) return;
     const pb = this.pendingBoard; if (!pb) return;
     const W = this.scale.width, H = this.scale.height, u = this.u;
     const c = this.dim();

@@ -257,6 +257,69 @@ describe("the game connection", () => {
     expect((await a.closed).code).toBe(CLOSE_CODES["signed-out"]);
     await expect(connect(r, cookie)).rejects.toThrow("HTTP 401");
   });
+
+  it("signing out one login leaves another browser's newer connection alone", async () => {
+    const r = await start();
+    const older = await register(r, "ada");
+    const res = await post(r, "/api/signin", { name: "ada", password: PASSWORD });
+    expect(res.status).toBe(200);
+    const newer = res.headers.get("set-cookie")!.split(";")[0]!;
+    const a = await connect(r, older);
+    await until(() => ofType(a, "welcome")[0]);
+    const b = await connect(r, newer); // replaces a on the same rig
+    await until(() => ofType(b, "welcome")[0]);
+    expect((await a.closed).code).toBe(CLOSE_CODES.replaced);
+    expect((await post(r, "/api/signout", {}, { Cookie: older })).status).toBe(200);
+    // b still talks to the world
+    b.ws.send(JSON.stringify({ t: "ping", c: 1 }));
+    await until(() => ofType(b, "pong")[0]);
+    expect(b.ws.readyState).toBe(WebSocket.OPEN);
+    expect(r.host.connections).toBe(1);
+    // and its own sign-out ends it
+    expect((await post(r, "/api/signout", {}, { Cookie: newer })).status).toBe(200);
+    expect((await b.closed).code).toBe(CLOSE_CODES["signed-out"]);
+  });
+});
+
+describe("a reader too slow for its snapshots", () => {
+  it("skips snapshots without losing what they would have carried", async () => {
+    const r = await start({ manual: true });
+    const handlers: Record<string, (...a: unknown[]) => void> = {};
+    const sent: Record<string, unknown>[] = [];
+    const ws = {
+      OPEN: 1, readyState: 1, bufferedAmount: 0,
+      on(ev: string, fn: (...a: unknown[]) => void) { handlers[ev] = fn; return ws; },
+      send(raw: string) { sent.push(JSON.parse(raw) as Record<string, unknown>); },
+      close() { ws.readyState = 3; }, terminate() { ws.readyState = 3; }, ping() {},
+    };
+    r.host.admit(ws as unknown as WebSocket, "a1", "token-1", { name: "ada", station: "terra" });
+    handlers.message!(Buffer.from(JSON.stringify({ t: "ping", c: 1 })), false);
+    const looks = new Set<number>();
+    const seen: { last?: { vehs?: [number][] } } = {};
+    const take = () => {
+      for (const m of sent.splice(0)) {
+        const snap = (m.t === "welcome" ? m.snap : m) as { t?: string; meta?: [number][]; vehs?: [number][] } | undefined;
+        if (snap?.meta) for (const x of snap.meta) looks.add(x[0]);
+        if (m.t === "snap") seen.last = snap;
+      }
+    };
+    for (let i = 0; i < 20; i++) r.host.tickOnce();
+    take();
+    expect(seen.last).toBeDefined();
+    // the socket backs up for a while; ships come and go meanwhile
+    ws.bufferedAmount = 4 << 20;
+    for (let i = 0; i < 400; i++) r.host.tickOnce();
+    expect(sent.filter((m) => m.t === "snap")).toEqual([]);
+    expect(r.host.stats.droppedSnapshots).toBeGreaterThan(30);
+    ws.bufferedAmount = 0;
+    seen.last = undefined;
+    for (let i = 0; i < 3; i++) r.host.tickOnce();
+    take();
+    const last = seen.last as { vehs?: [number][] } | undefined;
+    expect(last?.vehs?.length).toBeGreaterThan(0);
+    // every ship in the first snapshot after the backlog has its looks with this client
+    expect(last!.vehs!.filter((v) => !looks.has(v[0]))).toEqual([]);
+  });
 });
 
 describe("static files for local trials", () => {
