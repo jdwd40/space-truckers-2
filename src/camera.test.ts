@@ -48,3 +48,50 @@ describe('accident camera targets', () => {
     }
   });
 });
+
+describe('driving camera on wide, tapering and narrow roads (#54)', () => {
+  // a ten-lane carriageway with its emergency lane and shoulder: 320 of lanes, 32 either side, and an exit lane to the right
+  const tenLanes = (lat: number) => ({ left: -192 - lat, right: 192 - lat + 48 });
+  it.each([[1280, 720], [390, 844], [844, 390]])('keeps the whole carriageway or the exit side in view at %sx%s without losing the rig', (width, height) => {
+    for (const speed of [0, 150, 345]) for (const lat of [-144, 0, 144]) {
+      const span = tenLanes(lat);
+      const driving = camera.calculateCameraTargets({ ...base, width, height, speed, overview: 0 });
+      const t = camera.calculateCameraTargets({ ...base, width, height, speed, overview: 0, roadSpan: span });
+      expect(t.zoom).toBeLessThanOrEqual(driving.zoom);
+      expect(t.zoom).toBeGreaterThanOrEqual(driving.zoom * camera.ROAD_FIT_FLOOR - 1e-9);
+      const { shift } = camera.fitRoadSpan(width, driving.zoom, span);
+      // heading 0: the rig's right is screen right; the rig stays in the middle 60%
+      const rigX = width / 2 - shift * t.zoom;
+      expect(rigX).toBeGreaterThanOrEqual(width * 0.2 - 1e-6);
+      expect(rigX).toBeLessThanOrEqual(width * 0.8 + 1e-6);
+      // the exit side is always on screen; both edges whenever the floor zoom allows
+      const right = rigX + span.right * t.zoom, left = rigX + span.left * t.zoom;
+      if ((span.right - span.left) * t.zoom <= width * 0.86 + 1e-6) {
+        expect(left).toBeGreaterThanOrEqual(width * 0.07 - 1e-6);
+        expect(right).toBeLessThanOrEqual(width * 0.93 + 1e-6);
+      } else expect(Math.min(right, width) - Math.max(left, 0)).toBeGreaterThan(width * 0.8);
+    }
+  });
+
+  it('eases a taper or section boundary instead of jumping, the same at any frame rate', () => {
+    const from = tenLanes(0), to = { left: -60, right: 60 };
+    let a: camera.RoadSpan | null = from, b: camera.RoadSpan | null = from, worst = 0;
+    for (let i = 0; i < 120; i++) {
+      const next = camera.easeRoadSpan(a, to, 1 / 60);
+      worst = Math.max(worst, Math.abs(next.right - a!.right));
+      a = next;
+    }
+    for (let i = 0; i < 40; i++) b = camera.easeRoadSpan(b, to, 0.05);
+    expect(a!.right).toBeCloseTo(b!.right, 9);
+    expect(worst).toBeLessThan(6); // a few world units a frame, never the 120-unit step
+    expect(camera.easeRoadSpan(null, to, 1 / 60)).toEqual(to);
+    expect(camera.easeRoadSpan(from, to, 0)).toEqual(from);
+  });
+
+  it('leaves the accident overview exactly as it was', () => {
+    const scenePoints = [{ x: 1200, y: 500 }, { x: 0, y: 500 }, { x: 933, y: 820 }, { x: 933, y: 180 }];
+    const plain = camera.calculateCameraTargets({ ...base, scenePoints });
+    const withRoad = camera.calculateCameraTargets({ ...base, scenePoints, roadSpan: tenLanes(144) });
+    expect(withRoad).toEqual(plain);
+  });
+});

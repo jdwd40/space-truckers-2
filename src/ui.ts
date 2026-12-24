@@ -7,8 +7,13 @@ import { sfx } from './audio';
 import { ZoneDef } from './zones';
 import { radio } from './radio';
 import { FONT } from './render';
+import { satNavGuidance, type SatNavGuidance, type GuidanceTone } from './guidance';
+import type { Trans } from './network';
 
 const PANEL = 0x111a33, EDGE = 0x3c5a9a, CYAN = 0x5ad8ff;
+/** sat-nav title colour and side bar by urgency (#54) */
+const TONE_TITLE: Record<GuidanceTone, string> = { calm: '#ffffff', prepare: '#ffffff', urgent: '#ffe27a', missed: '#ffb4a0' };
+const TONE_EDGE: Record<GuidanceTone, number> = { calm: CYAN, prepare: CYAN, urgent: 0xffd24a, missed: 0xff7a5a };
 
 type Btn = { c: Phaser.GameObjects.Container; g: Phaser.GameObjects.Graphics; t: Phaser.GameObjects.Text; w: number; h: number; draw: (fill: number, stroke: number, alpha?: number) => void };
 
@@ -304,6 +309,29 @@ export class UIScene extends Phaser.Scene {
     g.lineStyle(3 * u, 0x5ad8ff, 1); g.lineBetween(x + 6 * u, y - 6 * u, x + 12 * u, y - 2 * u); g.lineBetween(x + 12 * u, y - 2 * u, x + 12 * u, y + 9 * u);
   }
 
+  /** where the sat-nav goes if an exit is missed, worked out once per exit: the route on from just past it */
+  private insteadOf: { exit: Trans; text: string } | null = null;
+  /** the lane guidance for the next exit, from the route the simulation is following (advisory only, #54) */
+  private exitGuidance(nav: NonNullable<WorldScene['nav']>): SatNavGuidance | null {
+    const w = this.world, p = w.player;
+    if (G.mode !== 'drive' || !(typeof nav.arrow === 'number' && nav.arrow !== 0) && nav.arrow !== 'U') return null;
+    const t = w.traffic, net = w.net;
+    return satNavGuidance({
+      seg: p.seg, s: p.s, lane: p.pend ?? p.lane, speed: p.v, bComf: p.bComf, route: p.route,
+      destination: w.jobStation()?.name ?? '',
+      open: (seg, l, s) => !t.laneClosed(seg, l, s) && !t.deadLane(seg, l, s) && !t.dropping(seg, l, s),
+      exitSpeed: (exit) => SPEEDS[exit.to.limit] ?? SPEEDS[3],
+      instead: (exit) => {
+        if (this.insteadOf?.exit !== exit) {
+          const r = w.waypoint ? null : net.route(exit.from, exit.fromS + 2, w.driver.goals(), 0, true);
+          const via = r?.trans.find((x) => x.type === 'exit');
+          this.insteadOf = { exit, text: via ? `new route via ${via.label}` : 'the sat-nav reroutes from here' };
+        }
+        return this.insteadOf.text;
+      },
+    });
+  }
+
   private drawNavArrow(g: Phaser.GameObjects.Graphics, x: number, y: number, size: number, arrow: number | 'U' | 'dock' | 'fuel' | 'warn') {
     const u = this.u;
     g.fillStyle(arrow === 'warn' ? 0xd88a1a : 0x1f7a4c, 1); g.fillRoundedRect(x - size / 2, y - size / 2, size, size, 10 * u);
@@ -503,9 +531,12 @@ export class UIScene extends Phaser.Scene {
     const mk = G.muted ? 'm' : 'u';
     if (this.last.mute !== mk) { this.last.mute = mk; this.muteBtn.t.setText(G.muted ? '✕' : '♪'); }
     // nav banner
-    const nav = w.nav;
+    const base = w.nav;
+    const guide = base ? this.exitGuidance(base) : null;
+    const nav = base && guide ? { ...base, title: guide.title, sub: guide.sub, lanes: guide.lanes, aux: guide.aux, dist: guide.d } : base;
+    const tone: GuidanceTone = guide?.tone ?? 'calm';
     if (nav) {
-      const nk = `${nav.title}|${nav.sub}|${Math.round(nav.dist / 50)}|${nav.lanes?.join()}|${nav.aux}|${p.lane}|${String(nav.arrow)}`;
+      const nk = `${nav.title}|${nav.sub}|${Math.round(nav.dist / 50)}|${nav.lanes?.join()}|${nav.aux}|${p.pend ?? p.lane}|${String(nav.arrow)}|${tone}`;
       if (this.last.nav !== nk) {
         this.last.nav = nk;
         const b = this.banner;
@@ -516,26 +547,34 @@ export class UIScene extends Phaser.Scene {
         };
         fit(this.navTitle, nav.title);
         fit(this.navSub, nav.sub);
+        // the banner gets louder as the decision point nears; all colours keep 4.5:1 or better on the dark panel
+        this.navTitle.setColor(TONE_TITLE[tone]);
+        this.navSub.setColor(tone === 'missed' ? '#ffd0c4' : '#9fe9ff');
         this.navDist.setText(nav.dist > 0 ? distTxt(nav.dist) : '');
         const g = this.navG; g.clear();
+        if (tone !== 'calm') { g.fillStyle(TONE_EDGE[tone], 1); g.fillRoundedRect(b.x + 3 * u, b.y + 3 * u, 5 * u, b.h - 6 * u, 2 * u); }
         this.drawNavArrow(g, b.x + 44 * u, b.y + 44 * u, 62 * u, nav.arrow);
         if (nav.lanes) {
           const n = nav.lanes.length;
-          const lw = 26 * u, lh = 34 * u, gap = 5 * u;
           const slots: { i: number; ok: boolean; aux: boolean }[] = nav.lanes.map((ok, i) => ({ i, ok, aux: false }));
           if (nav.aux < 0) slots.unshift({ i: -1, ok: true, aux: true });
           if (nav.aux > 0) slots.push({ i: n, ok: true, aux: true });
+          // ten running lanes and an exit lane still fit: the arrows narrow rather than run off the banner
+          const room = b.w - 104 * u, gap = (slots.length > 7 ? 3 : 5) * u;
+          const lw = Math.min(26 * u, (room - gap * (slots.length - 1)) / slots.length), lh = 34 * u;
           const tw = slots.length * (lw + gap) - gap;
           let x = b.x + 92 * u + (b.w - 104 * u - tw) / 2;
           const y = b.y + 62 * u;
+          const mineLane = p.pend ?? p.lane;
           for (const sl of slots) {
-            const mine = sl.i === p.lane;
+            const mine = sl.i === mineLane;
             g.fillStyle(sl.ok ? (sl.aux ? 0x1f7a4c : 0x1e5a8a) : 0x232a40, 1); g.fillRoundedRect(x, y, lw, lh, 5 * u);
             g.lineStyle(2 * u, sl.ok ? 0x7ff0c0 : 0x3a4560, 1); g.strokeRoundedRect(x, y, lw, lh, 5 * u);
             g.lineStyle(3 * u, sl.ok ? 0xffffff : 0x4a5370, 1);
             const cx = x + lw / 2;
-            if (sl.aux) { g.lineBetween(cx - (nav.aux > 0 ? 4 : -4) * u, y + lh - 7 * u, cx + (nav.aux > 0 ? 5 : -5) * u, y + 9 * u); g.fillStyle(0xffffff, 1); g.fillTriangle(cx + (nav.aux > 0 ? 8 : -8) * u, y + 5 * u, cx + (nav.aux > 0 ? 0 : 0) * u, y + 9 * u, cx + (nav.aux > 0 ? 7 : -7) * u, y + 14 * u); }
-            else { g.lineBetween(cx, y + lh - 7 * u, cx, y + 11 * u); g.fillStyle(sl.ok ? 0xffffff : 0x4a5370, 1); g.fillTriangle(cx, y + 5 * u, cx - 5 * u, y + 12 * u, cx + 5 * u, y + 12 * u); }
+            const k = Math.min(1, lw / (26 * u));
+            if (sl.aux) { g.lineBetween(cx - (nav.aux > 0 ? 4 : -4) * k * u, y + lh - 7 * u, cx + (nav.aux > 0 ? 5 : -5) * k * u, y + 9 * u); g.fillStyle(0xffffff, 1); g.fillTriangle(cx + (nav.aux > 0 ? 8 : -8) * k * u, y + 5 * u, cx, y + 9 * u, cx + (nav.aux > 0 ? 7 : -7) * k * u, y + 14 * u); }
+            else { g.lineBetween(cx, y + lh - 7 * u, cx, y + 11 * u); g.fillStyle(sl.ok ? 0xffffff : 0x4a5370, 1); g.fillTriangle(cx, y + 5 * u, cx - 5 * k * u, y + 12 * u, cx + 5 * k * u, y + 12 * u); }
             if (mine) { g.fillStyle(0xff5a3c, 1); g.fillTriangle(cx, y + lh + 3 * u, cx - 6 * u, y + lh + 11 * u, cx + 6 * u, y + lh + 11 * u); }
             x += lw + gap;
           }
