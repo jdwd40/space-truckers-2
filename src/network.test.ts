@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Network, Seg, LW } from './network';
+import { Network, Seg, LW, SPACEWAY_APPROACH_LANES, SPACEWAY_LANES } from './network';
 
 /** Follow mandatory continuations rather than assuming the return is an optional slip. */
 function returnMerge(seg: Seg) {
@@ -20,8 +20,9 @@ function connectedEndCap(a: Seg, sa: number, b: Seg, sb: number) {
     sb >= b.endT.fromS - radius && Math.abs(sa - b.endT.toS) <= radius);
 }
 
+/** the lane profiles of the original roads before they were widened by one lane; M1 and M2 are super-spaceways since #52 */
 const originalProfiles: Record<string, [number[], number[]]> = {
-  M1: [[4, 5, 4], [4, 5, 4]], M2: [[4, 5, 4], [4, 5, 4]],
+  M1: [[8, 9, 8], [8, 9, 8]], M2: [[8, 9, 8], [8, 9, 8]],
   'Ore Road': [[3, 2, 3], [3, 2, 3]],
   'Aurora Way': [[3, 4, 3], [3, 4, 3]], 'Harbor Run': [[3, 4], [4, 3]],
   'Frost Line': [[3, 2], [2, 3]], 'Ice Road': [[3, 2, 3], [2, 3]],
@@ -247,6 +248,8 @@ describe('expanded haulage network', () => {
     warn.mockRestore();
   });
   it('widens both directions of every original motorway without losing lane variation', () => {
+    // M1 and M2 carry the super-spaceway trunk between narrower station approaches (#52)
+    expect(originalProfiles.M1[0].map((n) => n + 1)).toEqual([SPACEWAY_APPROACH_LANES, SPACEWAY_LANES, SPACEWAY_APPROACH_LANES]);
     const net = new Network();
     for (const [name, profiles] of Object.entries(originalProfiles)) {
       const road = net.roads.find((r) => r.name === name)!;

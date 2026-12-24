@@ -25,6 +25,8 @@ export const TRAFFIC_CFG = {
 };
 /** vehicles in a lane that is about to be dropped start merging this far before the section ends */
 export const MERGE_ZONE = 2200;
+/** seconds of travel AI traffic allows itself per lane change on the way to a planned exit: the change, its wait for a gap and the lateral move (#52) */
+export const EXIT_LANE_TIME = 3;
 
 export type VType = 'mite' | 'van' | 'rig' | 'long' | 'train' | 'police' | 'player' | 'pod' | 'sport' | 'taxi' | 'bus' | 'tanker' | 'tow' | 'shuttle';
 
@@ -695,10 +697,12 @@ export class Traffic {
     const v0 = Math.max(1, vd);
     const free = v.v <= v0 ? v.aMax * (1 - Math.pow(v.v / v0, 4)) : -Math.min(v.bComf, (v.v - v0) * 1.6 + 20);
     let a = free;
-    if (gap < Infinity) {
+    // a ship that cannot accelerate (a staged wreck, aMax 0) has no following term: it would be 0/0 and poison every
+    // ship behind it with NaN
+    if (gap < Infinity && v.aMax > 0) {
       const dv = v.v - lv;
       const ss = 9 + Math.max(0, v.v * v.T + (v.v * dv) / (2 * Math.sqrt(v.aMax * v.bComf)));
-      a -= v.aMax * (ss / gap) ** 2;
+      a -= v.aMax * (ss / Math.max(gap, 0.5)) ** 2;
     }
     if (v.isPlayer) { const bm = this.ctlOf(v).brakeMin(v); if (bm !== null) a = Math.min(a, bm); }
     if (vd === 0 && v.v < 25) a = Math.min(a, -60);
@@ -1005,9 +1009,13 @@ export class Traffic {
     }
     const t = v.route[0];
     const exitAhead = t && t.from === seg && t.type === 'exit' ? t : null;
-    if (exitAhead && exitAhead.fromS - v.s < 2800) {
-      const edge = exitAhead.side > 0 ? n - 1 : 0;
-      if (v.lane !== edge) { this.ask(v, v.lane + exitAhead.side, true); return; }
+    // Where to start moving over for a planned exit: room for one lane change per lane between here and the exit
+    // lane, each with its wait for a gap, at the current speed; never less than the 2.8 km that served the old
+    // five-lane roads, so on a ten-lane super-spaceway a ship in the median lane starts about 8 km out (#52).
+    const exitEdge = exitAhead ? (exitAhead.side > 0 ? n - 1 : 0) : 0;
+    const exitNeed = exitAhead ? Math.max(2800, (Math.abs(exitEdge - v.lane) + 1) * Math.max(500, v.v * EXIT_LANE_TIME)) : 0;
+    if (exitAhead && exitAhead.fromS - v.s < exitNeed) {
+      if (v.lane !== exitEdge) { this.ask(v, v.lane + exitAhead.side, true); return; }
       if (v.s >= exitAhead.aux!.s0 + 5 && v.s < exitAhead.fromS - 30) { this.ask(v, exitAhead.side > 0 ? n : -1, true); }
       return;
     }
@@ -1042,8 +1050,8 @@ export class Traffic {
     if (v.lcCool > 0 || n < 2 || this.nearSignal(v)) return;
     const fastOne = v.type === 'pod' || v.type === 'sport';
     const leadSlow = v.leadGap < v.v * 2.6 + 50 && v.leadV < v.vDes * (fastOne || v.reckless ? 0.97 : 0.88);
-    const rightExitSoon = exitAhead && exitAhead.side > 0 && exitAhead.fromS - v.s < 4000;
-    const leftExitSoon = exitAhead && exitAhead.side < 0 && exitAhead.fromS - v.s < 4000;
+    const rightExitSoon = exitAhead && exitAhead.side > 0 && exitAhead.fromS - v.s < exitNeed + 1200;
+    const leftExitSoon = exitAhead && exitAhead.side < 0 && exitAhead.fromS - v.s < exitNeed + 1200;
     if (leadSlow && v.lane > 0 && !rightExitSoon) {
       if (this.laneGapAhead(v, v.lane - 1) > v.leadGap + 80 && this.safe(v, v.lane - 1)) { this.ask(v, v.lane - 1, false); return; }
     }

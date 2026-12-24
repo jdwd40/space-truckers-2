@@ -66,9 +66,15 @@ describe('two drivers in one simulation', () => {
   }, 120_000);
 
   it('gives each driver its own incident history: a crash of one does not stop the other', () => {
-    const w = run(21, 30);
+    const w = run(21, 1);
     const [a, b] = w.drivers;
-    // ram the first rig into a stationary ship: only that driver is held
+    // the second rig waits at its gate while the first gets under way in a running lane of a motorway (not docking, not
+    // changing lane); then the first is rammed into a stationary ship, and only that driver is held
+    const underWay = () => a.pstate === 'drive' && a.veh.seg.kind === 'motorway' && a.veh.lane >= 0 && a.veh.lane < a.veh.seg.lanes && a.veh.pend === null && a.veh.v > 150;
+    b.st.braking = true; b.st.speedSet = 0;
+    for (let i = 0; i < 3000 && !underWay(); i++) { bot()(a, i); w.sim.step(STEP); }
+    expect(underWay()).toBe(true);
+    expect(b.veh.v).toBe(0);
     const blocker = w.sim.traffic.add('van', a.veh.seg, a.veh.s + 15, a.veh.lane, 0);
     blocker.vDes = 0; blocker.aMax = 0; blocker.age = 10;
     a.st.speedSet = 5; a.st.braking = false; a.veh.v = Math.max(a.veh.v, 250);

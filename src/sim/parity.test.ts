@@ -83,10 +83,15 @@ function label(e: SimEvent): string {
   }
 }
 
-/** roadworks on Harbor Run beyond the lay-by, closing the inside lane, so the run passes a site whatever the seed placed */
+/**
+ * Roadworks on Harbor Run beyond the lay-by, closing the inside lane, so the run passes a site whatever the seed placed:
+ * on the first of a few stretches the seeded sites have left free. Both hosts share the seed, so they pick the same one.
+ */
 function worksOnTheWay(sim: Sim) {
   const seg = sim.net.roads.find((r) => r.name === 'Harbor Run')!.f[0];
-  if (!sim.works.add(seg, 5800, 6600, [0])) throw new Error('no room for the roadworks on Harbor Run');
+  if (sim.works.sites.some((site) => site.seg === seg && site.s0 > 4100)) return; // the seed already put one there
+  for (const s0 of [5800, 7200, 4400]) if (sim.works.add(seg, s0, s0 + 800, [0])) return;
+  throw new Error('no room for the roadworks on Harbor Run');
 }
 
 /** the bare simulation: no scene, no Phaser, its own driver state, stepping exactly STEP */
