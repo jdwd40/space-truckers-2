@@ -26,6 +26,7 @@ export const SPACEWAY_APPROACH_LANES = 9;
  */
 export const STACK_RIGHT = 1100, STACK_LEFT = 2300, STACK_BYPASS = 3600, STACK_RETURN = 3700;
 /** how long a super-spaceway exit lane is: a loaded rig needs the extra room to slot into it from the running lanes */
+export const SPACEWAY_TRUNK_DECK = 1; // M2's ten-lane trunk crosses M1's on this deck (#52)
 export const SPACEWAY_EXIT_LANE = 1100;
 /** how far ahead of a super-spaceway junction's first exit its two advance gantries stand (#52, measured in docs/spaceway-interchanges.md) */
 export const SPACEWAY_SIGN_ADVANCE: readonly [number, number] = [4500, 2500];
@@ -762,6 +763,10 @@ export class Network {
       [[0.2838, approach], [0.672, ten], [1, approach]], [[0.3114, approach], [0.6617, ten], [1, approach]], 'motorway', SPACEWAY_MEDIAN, LW);
     const M2 = this.road('M2', P([[900, -15000], [900, -13700], [900, -12400], [900, -11100], [300, -9300], [-700, -7400], [-500, -5600], [0, -4200], [0, -2600], [0, 0], [0, 2600], [0, 4200], [700, 6000], [900, 8200], [-300, 10300], [-600, 12500], [0, 15000]]),
       [[0.2858, approach], [0.677, ten], [1, approach]], [[0.3115, approach], [0.6615, ten], [1, approach]], 'motorway', SPACEWAY_MEDIAN, LW);
+    // The two trunks cross at the centre: M2's runs over M1's on deck 1 (the right-turn slips land on it at that level;
+    // the flyovers and bypasses that cross it are on decks 2 to 4), so no through traffic or median is drawn across the other
+    // road. The deck starts and ends at the trunk's section joins with the nine-lane approaches.
+    for (const seg of [M2.f[1], M2.r[1]]) seg.level = SPACEWAY_TRUNK_DECK;
     const OR = this.road('Ore Road', P([[1100, 15800], [2600, 15800], [5200, 15000], [8200, 12900], [11000, 9600], [13200, 6200], [14900, 3200], [15900, 1200], [15900, -200]]),
       [[0.25, 4], [0.6, 3], [1, 4]], [[0.35, 4], [0.72, 3], [1, 4]]);
     this.gates(M1, terra, jove, 1.0);
@@ -879,7 +884,7 @@ export class Network {
     svc(M2.r, 2600, 2, 'Crater Fuel');
     lay(M2.r, 5600);
     lay(M2.r, 17000);
-    utn(M2.r, 8000, M2.f, vesta.name);
+    utn(M2.r, 7000, M2.f, vesta.name); // 1.8 km from M2 South's loop at 22200 along the road, so the two level-2 loops never cross
     utn(M2.r, 23700, M2.f, vesta.name);
     lay(M2.r, 22400);
     svc(M2.r, M2.rLen - 6200, 2, 'Halo Fuel');
@@ -962,10 +967,14 @@ export class Network {
     };
     // Every bypass leaves and rejoins on the outer side (#52): the westbound and southbound links therefore fly over
     // both carriageways of their host to reach the bypass, on the bypass's own deck.
+    // Decks: M1's trunk is on the ground and M2's on deck 1, so the Meridian bypasses (parallel to M1) must clear deck 1
+    // where they cross M2 and each other's slips: decks 2 and 4. The Zenith bypasses run parallel to M2 and only cross M1:
+    // the northbound one shares deck 1 with the M2 trunk its slips join, the southbound one takes deck 3 over the flyovers.
+    // src/interchange.test.ts checks that nothing crossing within 7 km of the centre shares a deck.
     connectBypass(meridian, meridian.f, E, -STACK_BYPASS, 0, STACK_RETURN, 0, 1, -1, 2);
-    connectBypass(meridian, meridian.r, W, STACK_BYPASS, 0, -STACK_RETURN, 0, 1, 1, 1);
+    connectBypass(meridian, meridian.r, W, STACK_BYPASS, 0, -STACK_RETURN, 0, 1, 1, 4);
     connectBypass(zenith, zenith.f, S, 0, -STACK_BYPASS, 0, STACK_RETURN, 1, 1, 3);
-    connectBypass(zenith, zenith.r, N, 0, STACK_BYPASS, 0, -STACK_RETURN, 1, -1, 4);
+    connectBypass(zenith, zenith.r, N, 0, STACK_BYPASS, 0, -STACK_RETURN, 1, -1, 1);
 
     // welcome / route confirmation gantries at departures
     for (const st of this.stations) for (const seg of st.dep) {

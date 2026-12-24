@@ -29,11 +29,19 @@ and on every slip road's exit lane. Right-turn slips are posted 3, flyovers 4.
 Every connection leaves and rejoins on the outer (shoulder) side, so nothing crosses the emergency lane or the median.
 Distances are along the host carriageway from the crossing point (`STACK_*` in `src/network.ts`).
 
+The two trunks themselves are grade-separated: M1's ten-lane sections stay on the ground and M2's ride on deck 1
+(`SPACEWAY_TRUNK_DECK`) from one section join to the other, so neither road's traffic or median is drawn across the other.
+The right turns land on M2 at that deck; everything that crosses M2's trunk is above it.
+
 | Connection | Exit | Exit lane | Merge onto the crossing road | Deck | Limit |
 | --- | --- | --- | --- | --- | --- |
-| Bypass (Meridian on M1, Zenith on M2) | −3.6 km | 900 m | returns to the same carriageway at +3.7 km | 0 | 4 |
+| Bypass (Meridian on M1, Zenith on M2) | −3.6 km | 900 m | returns to the same carriageway at +3.7 km | Meridian 2 (eastbound) and 4 (westbound); Zenith 3 (southbound) and 1 (northbound) | 4 |
 | Left turn (flyover) | −2.3 km | 1.1 km | +2.3 km | 2 (E→N, W→S) or 3 (N→W, S→E) | 4 |
 | Right turn | −1.1 km | 1.1 km | +1.1 km | 1 | 3 |
+
+The deck assignment is checked, not assumed: `src/interchange.test.ts` intersects the centrelines of every piece within
+7 km of the centre (36 crossings, trunks included) and requires different decks for any two that cross and are not joined
+to each other, and at least a lane width between any two slip roads on one deck.
 
 So on each approach the order is bypass, then the left-turn flyover, then the right turn: the first exit is the one that
 avoids the interchange, the last is the tight one. The exit lanes and merge lanes are at least 60 m apart (`validate()`
@@ -49,7 +57,13 @@ Turn connections, with the deck each ramp runs on where it crosses the others:
 | M2 North (from Vesta Colony) | Jove Gasport via M1 East | Terra Nova via M1 West, deck 3 |
 
 Ramp geometry: right turns have a minimum radius of about 344 m (comfortable at the posted 215); flyovers are about 4.5 km
-long with a minimum radius near 1.4 km. No two ramps on the same deck come within a carriageway width of each other.
+long with a minimum radius near 1.4 km.
+
+Rendering: the baker crops each 900 m road chunk to `roadChunkBox` (`src/render.ts`), whose pad follows the drawn surface
+(both reserved strips, a lay-by bay or median aux lane, the rim, and a deck's shadow offset) instead of a fixed 160 units
+that cut the ten-lane trunk's emergency lane and shoulder off. `src/road-bounds.test.ts` records everything `drawSegPiece`
+draws on every chunk of every road and checks the box holds it. The decks and gantries use the existing drawers; no browser
+run was made (the repository has no headless browser tooling).
 
 ### Signs
 
@@ -63,7 +77,8 @@ next exit.
 
 Each carriageway keeps two turn-back loops, moved clear of the stack: one in the first approach section and one in the
 last. Positions along the carriageway: M1 East 4.4 and 22.0 km, M1 West 7.4 and 23.3 km, M2 South 4.4 and 22.2 km,
-M2 North 8.0 and 23.7 km. The loops' handles scale with the width of the road so the U-turn still clears both shoulders.
+M2 North 7.0 and 23.7 km (the two loops near Vesta would otherwise cross each other on deck 2). The loops' handles scale
+with the width of the road so the U-turn still clears both shoulders.
 
 Fuel and services stay where they were (Nebula Services and Orion Rest on M1, Comet, Rocky, Crater and Halo Fuel on M2);
 each has its 1 km gantry, an exit lane and a merge lane. Lay-bys are signed 500 m ahead on every carriageway. Highway
@@ -105,19 +120,31 @@ deterministic (`Sim.inc.spawnT = stopT = Infinity`), ordinary seeded traffic lef
   outer edge, takes the slip road and carries on past the merge on the crossing road.
 - **Far-lane approach** (seeds 1 to 3, five flyovers and right turns): the Road train joins the median lane 4 km before the
   first gantry, so ordinary traffic has built up around it, then changes one lane at a time towards the exit from the first
-  gantry on, waiting for each change to settle and never while one is pending. Measured across 40 runs (8 turns × 5 seeds,
-  Road train and Small load): every run took its exit; the rig reached the outer lane between 1.8 km and 4.3 km before the
-  exit, typically about 4.1 km; not one lane change was refused for lack of a gap. The test requires the outer lane at least
-  200 m before the exit lane opens. No geometry change was needed after these runs; the figure that moved was the AI
-  lookahead below.
+  gantry on, waiting for each change to settle and never while one is pending. The gantry is the real one: 4.5 km before
+  the flyover exit, which is the first turn exit, so a right turn is read from the same place and has 1.2 km more road.
+  Refused lane changes are counted at the driver's `onBlocked` callback. Measured across 40 runs (8 turns × 5 seeds,
+  Road train and Small load):
+
+  | | Road train | Small load |
+  | --- | --- | --- |
+  | Exit taken | 20 of 20 | 20 of 20 |
+  | Road used from the gantry to the outer lane | 0.55 to 2.5 km | 0.47 to 2.2 km |
+  | Outer lane reached before the exit | 2.0 to 4.5 km | 2.4 to 4.6 km |
+  | Runs with a refused lane change | 4 (8 refusals in all) | 2 (4 refusals) |
+
+  The test requires the outer lane at least 200 m before the exit lane opens (1.3 km before the exit); the tightest run
+  (Road train, N→W, seed 2) made it 2.0 km before. No geometry change was needed after these runs. Two behaviours did
+  change: the AI lookahead below, and the bot, which now lifts off for 2.5 s after a refused lane change to drop back from
+  the ship alongside before asking again (before that, the same run was boxed in for six refusals and only reached the
+  outer lane 118 m before the exit).
 - **Emergency access** (seed 4): a responder runs the emergency lane of each trunk through both section joins past a wall
   of stopped ships in all ten lanes and a breakdown on the shoulder.
 - **Breakdown** from lane 0 to the shoulder on the ten-lane trunk, then a responder past it.
 - **Determinism**: two networks built from the same code have the same sections, exits and merges.
 
 The bot the tests drive with (`src/sim/bot.ts`) now pre-positions for the sat-nav's exit: from twice the AI per-lane
-distance out it changes towards the exit side one lane at a time, arms the exit lane 1.1 km out, and leaves a coned-off lane
-when the HUD would tell a player to.
+distance out it changes towards the exit side one lane at a time, arms the exit lane 1.1 km out, leaves a coned-off lane
+when the HUD would tell a player to, and eases off after a refused lane change.
 
 ## Tuning values
 
@@ -126,9 +153,12 @@ when the HUD would tell a player to.
 | `SPACEWAY_APPROACH_LANES` | `src/network.ts` | 9 | station approach sections; the trunk carries `SPACEWAY_LANES` (10), one-lane drop at the join |
 | `STACK_RIGHT` / `STACK_LEFT` / `STACK_BYPASS` / `STACK_RETURN` | `src/network.ts` | 1100 / 2300 / 3600 / 3700 | distances from the crossing to each exit and merge |
 | `SPACEWAY_EXIT_LANE` | `src/network.ts` | 1100 | exit lane length at the stack's turn exits |
+| `SPACEWAY_TRUNK_DECK` | `src/network.ts` | 1 | the deck M2's ten-lane trunk rides on over M1 |
+| Bypass decks | `src/network.ts` | Meridian 2/4, Zenith 3/1 | from the deck search: no same-deck crossing or near-miss with the trunk, flyovers or each other |
+| `roadChunkPad` | `src/render.ts` | surface + 32 + 30 (+30 a deck) | bake box pad either side of a chunk's centreline |
 | `SPACEWAY_SIGN_ADVANCE` | `src/network.ts` | 4500, 2500 | advance gantries before the first turn exit |
 | `EXIT_LANE_TIME` | `src/traffic.ts` | 3 s | AI exit lookahead: per lane still to cross, at current speed, never under 500 m a lane or 2.8 km in all. 2.4 s left ships missing exits from the far lanes of a ten-lane road under traffic |
 | Turn-back positions | `src/network.ts` | see above | moved out of the 4.7 km before and 4.3 km after the crossing that the stack occupies |
 
-Not checked by eye: the flyover drawing (`level` 1 to 3) uses the existing flyover renderer; the gantry panels are the
-existing three-panel gantries. Rendering is UI's.
+Not checked by eye: the deck drawing (`level` 1 to 4) uses the existing flyover renderer, including M2's trunk, whose deck
+begins and ends at its section joins; the gantry panels are the existing three-panel gantries. Rendering is UI's.

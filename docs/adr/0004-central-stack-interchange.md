@@ -15,6 +15,12 @@ kilometres to cross nine lanes legally, so the exits had to move apart and be si
 - **Stack, not cloverleaf.** Each approach has three exits in a fixed order: the bypass (−3.6 km), the left-turn flyover
   (−2.3 km) and the right turn (−1.1 km). Right turns run on deck 1; left turns cross on decks 2 and 3. Merges mirror the
   exits (+1.1 km, +2.3 km, bypass return +3.7 km). Every slip leaves and joins on the outer side.
+- **The trunks are grade-separated too.** M2's ten-lane sections ride on deck 1 over M1's, between their section joins.
+  The bypass decks follow from a search over every piece within 7 km of the centre (Meridian 2 and 4, Zenith 3 and 1):
+  no two pieces that cross, or come within a lane width on one deck, share a deck unless one leads into the other. The
+  first version left both trunks on the ground, so the renderer drew each road's traffic and median across the other.
+- **The baked chunk box follows the surface.** The renderer crops each road chunk to a box derived from its drawn extent
+  (strips, lay-by bays, rim, deck shadow) rather than a fixed pad that cut off the ten-lane trunk's strips.
 - **Nine-lane approaches, ten-lane trunk.** The station approach sections keep nine running lanes; the trunk gains one lane
   entering and drops it leaving. One-lane drops are what the lane-drop, roadworks and incident-boundary rules already handle;
   a two-lane step broke those rules in testing. The emergency lane and shoulder run the whole length.
@@ -28,8 +34,9 @@ kilometres to cross nine lanes legally, so the exits had to move apart and be si
 
 ## Consequences
 
-- A loaded rig reading the first gantry from the median lane reaches the outer lane about 4 km before the exit under
-  ordinary traffic, with no refused lane changes measured over 40 runs.
+- A loaded rig reading the first gantry from the median lane reaches the outer lane 2.0 to 4.6 km before the exit under
+  ordinary traffic over 40 runs; 6 of the runs had a lane change refused (12 refusals in all), none more than three, and
+  every run took its exit.
 - Travel-time alternatives survive: Ore Road still beats M1+M2 between Jove and Vesta, Polar Express still beats Harbor Run
   for Harbor–Glacier, and the Ember and Glacier shortcuts stay within a few seconds of the stack for diagonal pairs.
 - Station IDs, HQ access from Kestrel Link, the fuel and service stops and all solo behaviour are unchanged.

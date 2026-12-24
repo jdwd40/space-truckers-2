@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   LW, Network, SPACEWAY_APPROACH_LANES, SPACEWAY_LANES, SPACEWAY_MEDIAN, SPACEWAY_SIGN_ADVANCE, STACK_BYPASS, STACK_LEFT, STACK_RETURN, STACK_RIGHT,
   type Seg, type Station, type Trans,
-} from './network';
+ SPACEWAY_TRUNK_DECK } from './network';
 import { SPEEDS } from './speeds';
 import { Sim, STEP, newDriverState, type Driver } from './sim/sim';
 import { bot } from './sim/bot';
@@ -139,6 +139,43 @@ describe('the central stack', () => {
     expect(turns(E).left.to.level).not.toBe(turns(S).left.to.level);
     expect(turns(W).left.to.level).not.toBe(turns(N).left.to.level);
     expect(turns(W).left.to.level).not.toBe(turns(S).left.to.level);
+  });
+
+  it('puts everything that crosses within 7 km of the centre on different decks, the two trunks included', () => {
+    // centrelines sampled every 40 m; two pieces whose centrelines intersect must be on different decks unless one leads
+    // into the other (a slip road at its exit or merge, or the sections of one road)
+    const near = net.segs.filter((seg) => seg.path.nearest(0, 0).d < 7000);
+    type P = { x: number; y: number };
+    const cross = (a: P, b: P, c: P, d: P) => {
+      const den = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
+      if (Math.abs(den) < 1e-9) return false;
+      const t = ((c.x - a.x) * (d.y - c.y) - (c.y - a.y) * (d.x - c.x)) / den, u = ((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) / den;
+      return t >= 0 && t <= 1 && u >= 0 && u <= 1;
+    };
+    const joined = (a: Seg, b: Seg) => a.outs.some((t) => t.to === b) || b.outs.some((t) => t.to === a) || (a.road === b.road && a.name === b.name);
+    const lines = new Map(near.map((seg) => [seg, seg.path.pts(0, seg.len, 0, 40)]));
+    const crossings: string[] = [], clashes: string[] = [];
+    for (let i = 0; i < near.length; i++) for (let j = i + 1; j < near.length; j++) {
+      const a = near[i], b = near[j];
+      if (joined(a, b)) continue;
+      const pa = lines.get(a)!, pb = lines.get(b)!;
+      let hit = false;
+      for (let k = 0; k + 1 < pa.length && !hit; k++) for (let m = 0; m + 1 < pb.length && !hit; m++) hit = cross(pa[k], pa[k + 1], pb[m], pb[m + 1]);
+      if (!hit) continue;
+      crossings.push(`${a.name} x ${b.name}`);
+      if (a.level === b.level) clashes.push(`${a.name} x ${b.name} both on deck ${a.level}`);
+    }
+    expect(clashes.join('; ')).toBe('');
+    expect(crossings.length).toBeGreaterThan(30);
+    // the trunks themselves: M2's ten-lane sections ride over M1's, and the nine-lane approaches stay on the ground
+    expect(S.level).toBe(SPACEWAY_TRUNK_DECK); expect(N.level).toBe(SPACEWAY_TRUNK_DECK);
+    expect(E.level).toBe(0); expect(W.level).toBe(0);
+    for (const seg of [...M1.f, ...M1.r, M2.f[0], M2.f[2], M2.r[0], M2.r[2]]) expect(seg.level, seg.name).toBe(0);
+    // the right turns land on M2 at its own deck; the flyovers and bypasses crossing M2's trunk are above it
+    for (const host of [E, W, S, N]) {
+      expect(turns(host).right.to.level).toBe(SPACEWAY_TRUNK_DECK);
+      expect(turns(host).left.to.level).toBeGreaterThan(SPACEWAY_TRUNK_DECK);
+    }
   });
 
   it('keeps every slip road off the running lanes of the trunks except at its own exit and merge', () => {
@@ -382,16 +419,19 @@ describe('driving the live super-spaceways', () => {
  */
 function farLaneRun(seed: number, host: Seg, t: Trans, from: string, to: string) {
   // the rig joins the road 4 km before the first gantry, in the median lane, so ordinary traffic has built up around it
-  // by the time it reads the sign and starts across; distances are along the host carriageway, from the exit
-  const gantry = t.fromS - SPACEWAY_SIGN_ADVANCE[0], at = net.place(host, gantry - 4000);
+  // by the time it reads the sign and starts across; distances are along the host carriageway, from the exit. The gantry
+  // stands before the first turn exit (the flyover) and names both turns, so a right turn is read from the same place.
+  const gantry = turns(host).left.fromS - SPACEWAY_SIGN_ADVANCE[0], at = net.place(host, gantry - 4000);
   const w = world(seed, from, to, at.seg, at.s, 0, SPEEDS[at.seg.limitAt(at.s)]);
   const live = w.sim.net.segs[net.segs.indexOf(host)], edge = host.lanes - 1;
   const along = (p: Veh) => { const off = w.sim.net.offset(live, p.seg); return off === null ? null : off + p.s; };
   let edgeAt: number | null = null, exitAt: number | null = null, blocked = 0;
+  // a refused lane change reaches the driver through its onBlocked callback (a toast and a sound): count it there
+  const onBlocked = w.d.onBlocked.bind(w.d);
+  w.d.onBlocked = (kind, dir) => { blocked++; onBlocked(kind, dir); };
   const script = bot();
   drive(w, 90, () => { const s = along(w.d.veh); return s === null || s > t.fromS + 5; }, () => {
     const p = w.d.veh, s = along(p);
-    for (const e of (w.d as unknown as { events: { kind: string }[] }).events) if (e.kind === 'blocked') blocked++;
     if (s !== null && p.seg === live && p.lane === edge && edgeAt === null) edgeAt = s;
     if (s !== null && p.seg === live && p.lane === host.lanes && exitAt === null) exitAt = s;
   }, (d, i) => {

@@ -1,4 +1,4 @@
-import type { Driver } from './sim';
+import { STEP, type Driver } from './sim';
 import { EXIT_LANE_TIME } from '../traffic';
 
 /** a scripted driver: what it does to its controls before each step */
@@ -9,6 +9,7 @@ export type Bot = (d: Driver, step: number) => void;
  * offered to `toward` (or any) at every board. Deterministic: it reads only the driver's own state.
  */
 export function bot(toward?: string): Bot {
+  let wasPending: number | null = null, lastLane = -1, easeT = 0;
   return (d, _step) => {
     const st = d.st, p = d.veh;
     if (st.mode === 'board') {
@@ -21,6 +22,11 @@ export function bot(toward?: string): Bot {
     const ahead = d.net.place(p.seg, p.s + 450);
     st.braking = false;
     st.speedSet = Math.min(p.seg.limitAt(p.s), ahead.seg.limitAt(ahead.s));
+    // a lane change that was refused (pending, then cleared with the lane unchanged): lift off for a moment to drop back
+    // from the ship alongside before asking again, the way a player does when boxed in
+    if (wasPending !== null && p.pend === null && p.lane === lastLane) easeT = 2.5;
+    wasPending = p.pend; lastLane = p.lane;
+    if (easeT > 0) { easeT -= STEP; st.speedSet = Math.max(1, st.speedSet - 1); }
     // move out of a lane that is coned off ahead, the way the HUD tells a player to
     const out = d.sim.traffic.stepOut(p.seg, p.lane, p.s);
     if (out !== null && p.pend === null && !d.armed) { d.laneChange(Math.sign(out - p.lane)); return; }
