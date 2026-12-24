@@ -1,0 +1,78 @@
+/**
+ * What the authority hands its host to keep (#49): one-time outcomes to commit, each seat's lasting state, and the
+ * world's checkpoint. Plain JSON throughout, so it crosses the engine boundary and lands in the database as text.
+ *
+ * - An outcome (a contract taken, money paid or charged) is committed by the host as it happens, exactly once: its
+ *   `eventId` names the game event, and world time never runs back behind a committed outcome (see `minTick` in
+ *   `Authority.restore`), so an id is never reused.
+ * - A seat's state is saved with every outcome and every disconnect, and with the whole world at each checkpoint. It may
+ *   rewind its position by one checkpoint interval after a crash; never its money or contract.
+ */
+import type { DriveState, DriverState } from '../sim/sim';
+
+export const CHECKPOINT_VERSION = 1;
+
+/** a seat as it is kept: enough to put the driver back where they were, with what they carry and owe */
+export interface SeatState {
+  key: string;
+  name: string;
+  /** counts every saved change, so the newest copy of a seat wins on restore */
+  rev: number;
+  /** connected when this was saved: after a restart such a driver gets a fresh grace period (ADR 0002) */
+  connected: boolean;
+  /** the world tick the grace period ends at; null once it has ended (the seat then holds no admission slot) */
+  graceUntil: number | null;
+  /** the stored contract the driver's job is, while they have one */
+  contractId: string | null;
+  pstate: DriveState;
+  station: string | null;
+  /** index into the network's sections, distance along, lane and lateral offset */
+  place: { seg: number; s: number; lane: number; lat: number };
+  st: DriverState;
+  waypoint: [number, number] | null;
+  odo: number;
+  epoch: number;
+}
+
+/** the world apart from its seats: the clock, what quiet steps have left over, signal phases, passengers waiting */
+export interface WorldState {
+  v: number;
+  /** the world's seed: its roadworks and traffic draw from it, so a restart must use it again */
+  seed: number;
+  tick: number;
+  clk: number;
+  quietCarryMs: number;
+  signals: number[];
+  pax: number[];
+  /** state of the systems added later (colonies, freight, dispatch), by name */
+  systems: Record<string, unknown>;
+}
+
+export interface Checkpoint extends WorldState {
+  seats: SeatState[];
+}
+
+/** a game event that changes a career or an obligation: committed by the host once, by its event id */
+export type Outcome =
+  | {
+      t: 'accept'; key: string; eventId: string; tick: number;
+      contract: { id: string; from: string; to: string; cargo: string; pay: number; targetSeconds: number };
+    }
+  | {
+      t: 'money'; key: string; eventId: string; tick: number; amount: number;
+      reason: 'delivery' | 'fine' | 'fare' | 'services';
+      /** delivery: the contract it settles */
+      contractId: string | null;
+    };
+
+/**
+ * A world system that is not traffic (colony stock, AI freight, dispatch, pursuit: later issues). It advances in quiet
+ * steps as well as with the world, and is checkpointed with it.
+ */
+export interface WorldSystem {
+  readonly name: string;
+  /** a quiet step of `ms` world milliseconds: production, consumption, journeys and deadlines in one go */
+  quietStep?(ms: number): void;
+  checkpoint?(): unknown;
+  restore?(data: unknown): void;
+}
