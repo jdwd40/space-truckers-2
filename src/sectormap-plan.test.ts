@@ -57,9 +57,9 @@ describe('sector map planning (#55)', () => {
 import { SectorMapScene } from './sectormap';
 describe('sector map over a running shared world', () => {
   const stub = (mp: boolean) => {
-    const calls = { redraw: 0, live: 0 };
+    const calls = { redraw: 0, live: 0, ticks: 0 };
     const map = Object.create(SectorMapScene.prototype) as SectorMapScene;
-    Object.assign(map, { view: {}, world: { mp: mp ? {} : null, sectorOpen: true }, live: [() => calls.live++], liveT: 0, liveCard: 0, redraw: () => calls.redraw++ });
+    Object.assign(map, { view: {}, world: { mp: mp ? {} : null, sectorOpen: true }, live: [() => calls.live++], ticks: [() => calls.ticks++], liveT: 0, liveCard: 0, redraw: () => calls.redraw++ });
     return { map, calls };
   };
   it('keeps the rig, route and cards moving in a shared world', () => {
@@ -67,10 +67,11 @@ describe('sector map over a running shared world', () => {
     for (let i = 0; i < 150; i++) map.update(0, 1000 / 60);
     expect(calls.redraw).toBeGreaterThanOrEqual(9);
     expect(calls.live).toBe(1);
+    expect(calls.ticks).toBe(calls.redraw);
   });
   it('does nothing in solo, where the map pauses the world', () => {
     const { map, calls } = stub(false);
     for (let i = 0; i < 120; i++) map.update(0, 1000 / 60);
-    expect(calls).toEqual({ redraw: 0, live: 0 });
+    expect(calls).toEqual({ redraw: 0, live: 0, ticks: 0 });
   });
 });

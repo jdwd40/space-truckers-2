@@ -25,6 +25,8 @@ export class RoutePanel {
   /** what the card shows, worked out when it is built (not on every pan or zoom) */
   private plans: RoutePlans | null = null;
   private target: Station | null = null;
+  /** the followed policy the card was built for: in a shared world the authority's answer arrives a moment after a tap */
+  private builtPolicy: string | null = null;
   private legacy: RouteComparison | null = null;
   /** the card's rows as built, for the number keys and the evidence harness */
   rows: { plan: RoutePlan; follow: (() => void) | null }[] = [];
@@ -34,6 +36,8 @@ export class RoutePanel {
     map.blockers.push((x, y) => !!this.boxArea && x >= this.boxArea.x0 && x <= this.boxArea.x1 && y >= this.boxArea.y0 && y <= this.boxArea.y1);
     map.keys.push((k) => this.key(k));
     map.live.push(() => this.build());
+    // in a shared world the authority's answer to a tap arrives a moment later: show it as soon as it does
+    map.ticks.push(() => { if (this.box && map.world.routePolicy !== this.builtPolicy) this.build(); });
     // picking or closing a colony on the map changes what the card plans for
     map.inspector.changed.push(() => { if (this.planTarget() !== this.target) this.build(); });
     // every planned route the sat-nav is not following, under the followed one
@@ -96,6 +100,7 @@ export class RoutePanel {
     this.box?.destroy(true); this.box = null; this.boxArea = null; this.rows = [];
     const map = this.map, w = map.world;
     const target = this.target = this.planTarget();
+    this.builtPolicy = w.routePolicy;
     this.legacy = w.routeComparison();
     const job = target && target === w.jobStation() ? this.legacy : null;
     const starts = this.starts();

@@ -92,6 +92,8 @@ export class SectorMapScene extends Phaser.Scene {
   hovers: MapTap[] = [];
   /** keys pressed while the map is open (lower-case KeyboardEvent.key); return true when one is used */
   keys: ((k: string) => boolean)[] = [];
+  /** called every LIVE_DRAW_MS, before the redraw, while the map is open over a shared world: cheap checks that rebuild a card when what it shows has changed */
+  ticks: (() => void)[] = [];
   /** called every LIVE_CARD_MS while the map is open over a shared world that keeps running, to refresh chrome cards */
   live: (() => void)[] = [];
   private liveT = 0; private liveCard = 0;
@@ -134,6 +136,7 @@ export class SectorMapScene extends Phaser.Scene {
     if (this.liveT < LIVE_DRAW_MS) return;
     this.liveT = 0;
     if (this.liveCard >= LIVE_CARD_MS) { this.liveCard = 0; for (const f of this.live) f(); }
+    for (const f of this.ticks) f();
     this.redraw();
   }
 
