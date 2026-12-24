@@ -76,3 +76,15 @@ describe('the card from the sat-nav’s own plans', () => {
     expect(card.note).toBe(plansNote(card.plans));
   });
 });
+
+import { followPolicyOf } from './routeplans';
+describe('the policy a merged row is followed by', () => {
+  it('prefers live replanning, then safety, and follows a single policy as it is', () => {
+    expect(followPolicyOf(['fastest', 'shortest', 'congestion', 'safest'])).toBe('congestion');
+    expect(followPolicyOf(['fastest', 'safest'])).toBe('safest');
+    expect(followPolicyOf(['shortest', 'safest'])).toBe('safest');
+    expect(followPolicyOf(['fastest'])).toBe('fastest');
+    expect(followPolicyOf(['shortest'])).toBe('shortest');
+    expect(followPolicyOf([])).toBeNull();
+  });
+});

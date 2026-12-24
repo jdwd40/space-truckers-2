@@ -3,7 +3,7 @@ import type { SectorMapScene } from './sectormap';
 import type { RouteComparison } from './world';
 import { FONT, strokeRoute } from './render';
 import { dist, ROUTE_POLICIES, type Goal, type Station } from './network';
-import { cardPlans, marginText, POLICY_LABEL, routePlans, waypointPlan, type RoutePlan, type RoutePlans } from './routeplans';
+import { cardPlans, followPolicyOf, marginText, POLICY_LABEL, routePlans, waypointPlan, type RoutePlan, type RoutePlans } from './routeplans';
 
 /** the route the sat-nav follows is cyan, as on the rest of the map; the other rows each have their own colour */
 const FOLLOWED = 0x3ff0ff;
@@ -113,12 +113,13 @@ export class RoutePanel {
     // following a waypoint to the contract's colony: that route first, as the followed row
     const p = w.player;
     const via = job && w.waypoint && p?.seg ? waypointPlan(w.net, { seg: p.seg, s: p.s }, p.route, p.goal, job.elapsed, job.deadline) : null;
-    // every row of the contract's own colony can be followed, by the first policy it is best for (a stable id on the wire);
+    // every row of the contract's own colony can be followed, by the most adaptive policy it is best for (a stable id on the wire);
     // tapping the chosen row again hands the route back to the sat-nav's default
     this.rows = plans.plans.map((plan, i) => {
       // which row is chosen is read when tapped: in a shared world the card may still show the choice before the authority's answer
-      const follow = !job || !plan.policies.length ? null : () => {
-        w.followPolicy(i === this.chosen() ? null : plan.policies[0]);
+      const by = followPolicyOf(plan.policies);
+      const follow = !job || !by ? null : () => {
+        w.followPolicy(i === this.chosen() ? null : by);
         this.build(); map.redraw();
       };
       return { plan, follow };
@@ -189,7 +190,7 @@ export class RoutePanel {
     const w = this.map.world, pol = w.routePolicy;
     const how = !job ? (target === w.jobStation() ? '' : 'Planning only · hold a road on the way to set a waypoint')
       : w.waypoint ? (pol ? `Both waypoint legs follow ${POLICY_LABEL[pol]} · tap ✓ again for the default` : 'Following your waypoint · tap a route to plan both legs its way')
-      : pol ? 'Tap the ✓ route again to go back to the default sat-nav'
+      : pol ? `Following ${POLICY_LABEL[pol]} · tap the ✓ route again for the default sat-nav`
       : 'Tap a route or press its number to follow it';
     return [plans.note, how].filter(Boolean).join(' · ');
   }

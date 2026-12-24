@@ -32,6 +32,15 @@ export interface RoutePlan {
 }
 export interface RoutePlans { deadline: number; plans: RoutePlan[]; note: string }
 
+/**
+ * The policy a row is followed by when several agree on it now: the one that adapts best when the roads change, so a row
+ * that is also "avoids congestion" keeps the sat-nav's live replanning, and one that is also "safer" keeps away from closures.
+ */
+export const FOLLOW_ORDER: readonly RoutePolicy[] = ['congestion', 'safest', 'fastest', 'shortest'];
+export function followPolicyOf(policies: readonly RoutePolicy[]): RoutePolicy | null {
+  return FOLLOW_ORDER.find((p) => policies.includes(p)) ?? null;
+}
+
 export function planLabel(policies: readonly RoutePolicy[]): string {
   const [first, ...rest] = policies;
   if (!rest.length) return POLICY_LABEL[first];
