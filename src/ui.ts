@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
 import { boardStillWanted } from './boardgate';
+import { dockStockLine, emptyBoardText, landedLine } from './marketview';
+import type { Landed, MarketWire } from './market';
 import { WorldScene, type RepairQuote } from './world';
 import { G, SPEEDS, CLASSES, RANKS, Job, bus, rankOf, money, distTxt, save, toast, UP, UPGRADES, nextUpgrade, PAX_MAX, PAX_PAY } from './state';
 import { Station } from './network';
@@ -16,6 +18,9 @@ const PANEL = 0x111a33, EDGE = 0x3c5a9a, CYAN = 0x5ad8ff;
 /** sat-nav title colour and side bar by urgency (#54) */
 const TONE_TITLE: Record<GuidanceTone, string> = { calm: '#ffffff', prepare: '#ffffff', urgent: '#ffe27a', missed: '#ffb4a0' };
 const TONE_EDGE: Record<GuidanceTone, number> = { calm: CYAN, prepare: CYAN, urgent: 0xffd24a, missed: 0xff7a5a };
+
+/** ms a job board's rows are on screen before its number keys answer */
+const BOARD_KEY_DELAY = 600;
 
 type Btn = { c: Phaser.GameObjects.Container; g: Phaser.GameObjects.Graphics; t: Phaser.GameObjects.Text; w: number; h: number; draw: (fill: number, stroke: number, alpha?: number) => void };
 
@@ -42,6 +47,8 @@ export class UIScene extends Phaser.Scene {
   modal: Phaser.GameObjects.Container | null = null;
   /** the repair bay quote on screen, if any: it is answered with its buttons, Enter (authorise) or Esc (decline) */
   quoteOpen = false;
+  /** the job board on screen, if any: its rows, since when they have been these, and the market it was drawn with (#58) */
+  board: { jobs: Job[]; rows: string; since: number; market: MarketWire | null } | null = null;
   /** the Police HQ desk on screen, if any (#60): its buttons, 1–4, Enter, A/D and Esc answer it */
   hqDesk: HQDesk | null = null;
   navC = { x: 0, y: 0, R: 100 };
@@ -113,6 +120,7 @@ export class UIScene extends Phaser.Scene {
       return;
     }
     if (k === 'escape' || k === 'p') { this.togglePause(); return; }
+    if (this.board) { this.boardKey(k); return; }
     if (this.modal) {
       if ((e.key === 'Enter' || e.key === ' ') && G.mode === 'title') this.startGame();
       return;
@@ -457,6 +465,8 @@ export class UIScene extends Phaser.Scene {
     if (!w.player) return;
     this.updateZoneCard();
     radio.update(dt);
+    // stock and shortages on an open board are the authority's latest (#58)
+    if (this.board && this.world.mp && this.board.market !== this.world.mp.market) this.openBoard();
     // radio panel: station, volume ticks and the DJ / CB caption
     const rdk = `${radio.station}:${radio.volume}`;
     if (this.last.radio !== rdk) {
@@ -640,7 +650,7 @@ export class UIScene extends Phaser.Scene {
   }
 
   // ------------------------------------------------------------------ modals
-  private closeModal() { if (this.modal) { this.modal.destroy(true); this.modal = null; } }
+  private closeModal() { this.board = null; if (this.modal) { this.modal.destroy(true); this.modal = null; } }
   private dim(): Phaser.GameObjects.Container {
     this.closeModal();
     const W = this.scale.width, H = this.scale.height;
@@ -685,63 +695,100 @@ export class UIScene extends Phaser.Scene {
     const pb = this.pendingBoard; if (!pb) return;
     // the player chose from the board already open while this one waited its turn: they are driving, not at a board (#57)
     if (!boardStillWanted(this.world.mp?.boardGate() ?? null)) return;
-    const { st, jobs, summary } = pb;
-    const W = this.scale.width, H = this.scale.height, u = this.u;
-    const c = this.dim();
-    const pw = Math.min(W - 40 * u, 720 * u), ph = (summary ? 500 : 452) * u;
-    const x0 = W / 2 - pw / 2, y0 = H / 2 - ph / 2;
+    const { st, jobs, summary } = pb, market = this.world.mp?.market ?? null, online = !!this.world.mp;
+    const W = this.scale.width, H = this.scale.height;
+    // a narrow portrait screen gets its own scale and taller rows: at the HUD's scale the small print is unreadable
+    const narrow = W < 640, u = narrow ? clamp(W / 430, 0.8, 1.2) : this.u, k = u / this.u;
+    const txt = (x: number, y: number, s: string, size: number, color?: string, bold?: boolean, origin?: [number, number]) => this.txt(x, y, s, size * k, color, bold, origin);
+    const btn = (x: number, y: number, w: number, h: number, label: string, size: number, run: () => void, fill?: number, stroke?: number) => this.btn(x, y, w, h, label, size * k, run, fill, stroke);
+    const nameOf = (id: string) => this.world.net.byId[id].name;
+    const was = this.board, c = this.dim();
+    const pw = Math.min(W - (narrow ? 16 : 40) * u, 720 * u), pad = (narrow ? 12 : 20) * u, wrap = (t: Phaser.GameObjects.Text, w: number) => t.setWordWrapWidth(w);
+    const rh = (narrow ? 124 : 98) * u, headH = (narrow ? 128 : 86) * u, footH = 44 * u;
+    const stock = dockStockLine(market, st.id), landed = summary?.landed ? landedLine(summary.landed as Landed, nameOf) : null;
+    const stockT = stock ? wrap(txt(0, 0, stock, 13, '#cfe0ff', false), pw - 2 * pad) : null;
+    const stockH = stockT ? stockT.height + 10 * u : 0, sumH = summary ? (landed ? 60 : 40) * u : 0;
+    const ph = headH + stockH + (summary ? sumH + 12 * u : 0) + Math.max(jobs.length * rh, 90 * u) + footH;
+    const x0 = W / 2 - pw / 2, y0 = Math.max(6 * u, H / 2 - ph / 2);
     c.add(this.panel(x0, y0, pw, ph, 0.97));
-    const hdr = this.add.graphics();
-    hdr.fillStyle(st.color, 1); hdr.fillCircle(x0 + 42 * u, y0 + 42 * u, 20 * u);
-    hdr.fillStyle(PANEL, 1); hdr.fillCircle(x0 + 42 * u, y0 + 42 * u, 9 * u);
+    const hdr = this.add.graphics(), hx = x0 + (narrow ? 30 : 42) * u, tx = x0 + (narrow ? 58 : 74) * u;
+    hdr.fillStyle(st.color, 1); hdr.fillCircle(hx, y0 + 42 * u, 20 * u);
+    hdr.fillStyle(PANEL, 1); hdr.fillCircle(hx, y0 + 42 * u, 9 * u);
     c.add(hdr);
-    c.add(this.txt(x0 + 74 * u, y0 + 20 * u, `${st.name} — Job Board`, 24));
-    c.add(this.txt(x0 + 74 * u, y0 + 50 * u, `${st.kind} · You have ${money(G.money)} · Rank: ${RANKS[rankOf(G.earned)].name}`, 14, '#9fe9ff', false));
+    const title = txt(tx, y0 + 20 * u, narrow ? st.name : `${st.name} — Job Board`, 24);
+    if (tx + title.width > x0 + pw - pad) title.setScale((x0 + pw - pad - tx) / title.width);
+    c.add(title);
+    c.add(txt(tx, y0 + 50 * u, `${narrow ? '' : `${st.kind} · You have `}${money(G.money)} · Rank: ${RANKS[rankOf(G.earned)].name}`, 14, '#9fe9ff', false));
     const afford = UPGRADES.some((d) => { const n = nextUpgrade(d); return !!n && n.price <= G.money; });
+    const bx = narrow ? x0 + pw / 2 : x0 + pw - 100 * u, by = y0 + (narrow ? 98 : 40) * u, bw = narrow ? pw - 2 * pad : 160 * u;
     // the garage spends solo savings; a shared drive's money is the server's and it sells no upgrades yet (#48)
-    if (!this.world.mp) {
-      const gb = this.btn(x0 + pw - 100 * u, y0 + 40 * u, 160 * u, 44 * u, afford ? 'Rig Garage ★' : 'Rig Garage', 18, () => { pb.summary = null; this.openGarage(); }, afford ? 0x8a6a1f : 0x1c2a52, afford ? 0xffe27a : EDGE);
+    if (!online) {
+      const gb = btn(bx, by, bw, 44 * u, afford ? 'Rig Garage ★' : 'Rig Garage', 18, () => { pb.summary = null; this.openGarage(); }, afford ? 0x8a6a1f : 0x1c2a52, afford ? 0xffe27a : EDGE);
       c.add(gb.c);
       if (afford) this.tweens.add({ targets: gb.c, scale: 1.06, yoyo: true, repeat: -1, duration: 700, ease: 'Sine.inOut' });
     } else if (this.world.hasHQ) {
       // online, the career changes only at the Police HQ desk (#60): leave for it with no contract
-      c.add(this.btn(x0 + pw - 100 * u, y0 + 40 * u, 160 * u, 44 * u, 'Police HQ ▸', 18, () => { this.closeModal(); sfx.click(); G.mode = 'drive'; this.world.departForHQ(); }, 0x1c2a52, 0x7fb4ff).c);
+      c.add(btn(bx, by, bw, 44 * u, narrow ? 'Police HQ ▸' : 'Police HQ (H) ▸', 18, () => this.boardToHQ(), 0x1c2a52, 0x7fb4ff).c);
     }
-    let y = y0 + 86 * u;
+    let y = y0 + headH;
+    if (stockT) { stockT.setPosition(x0 + pad, y); c.add(stockT); y += stockH; }
     if (summary) {
       const sg = this.add.graphics();
-      sg.fillStyle(0x14503a, 1); sg.fillRoundedRect(x0 + 20 * u, y, pw - 40 * u, 40 * u, 10 * u);
+      sg.fillStyle(0x14503a, 1); sg.fillRoundedRect(x0 + pad, y, pw - 2 * pad, sumH, 10 * u);
       c.add(sg);
       const s = `Delivered ${summary.cargo}: +${money(summary.pay)}` + (summary.bonus ? `  (+${money(summary.bonus)} on-time bonus!)` : '') + (summary.rankUp ? `   ★ Promoted to ${summary.rankUp}!` : '');
-      const st2 = this.txt(x0 + pw / 2, y + 20 * u, s, 16, '#b8ffd8', true, [0.5, 0.5]);
-      if (st2.width > pw - 60 * u) st2.setScale((pw - 60 * u) / st2.width);
-      c.add(st2);
-      y += 52 * u;
+      const rows = landed ? [txt(x0 + pw / 2, y + 19 * u, s, 16, '#b8ffd8', true, [0.5, 0.5]), txt(x0 + pw / 2, y + 42 * u, landed, 13, '#e6fff2', false, [0.5, 0.5])] : [txt(x0 + pw / 2, y + 20 * u, s, 16, '#b8ffd8', true, [0.5, 0.5])];
+      for (const t of rows) { if (t.width > pw - 3 * pad) t.setScale((pw - 3 * pad) / t.width); c.add(t); }
+      y += sumH + 12 * u;
     }
-    jobs.forEach((job) => {
-      const rh = 98 * u;
-      const g = this.add.graphics();
-      g.fillStyle(job.locked ? 0x1a2036 : 0x1c2a52, 1); g.fillRoundedRect(x0 + 20 * u, y, pw - 40 * u, rh - 10 * u, 10 * u);
-      g.lineStyle(2 * u, job.locked ? 0x2a3350 : EDGE, 1); g.strokeRoundedRect(x0 + 20 * u, y, pw - 40 * u, rh - 10 * u, 10 * u);
-      const dst = this.world.net.byId[job.to];
-      g.fillStyle(dst.color, 1); g.fillCircle(x0 + 50 * u, y + 30 * u, 12 * u);
+    if (!jobs.length) c.add(wrap(txt(W / 2, y + 40 * u, emptyBoardText(market, st.id), 16, '#cfe0ff', false, [0.5, 0.5]).setAlign('center'), pw - 3 * pad));
+    jobs.forEach((job, i) => {
+      const g = this.add.graphics(), dim = !!job.locked, dst = this.world.net.byId[job.to], cls = CLASSES[job.cls];
+      g.fillStyle(dim ? 0x1a2036 : 0x1c2a52, 1); g.fillRoundedRect(x0 + pad, y, pw - 2 * pad, rh - 10 * u, 10 * u);
+      g.lineStyle(2 * u, dim ? 0x2a3350 : EDGE, 1); g.strokeRoundedRect(x0 + pad, y, pw - 2 * pad, rh - 10 * u, 10 * u);
+      const dx = x0 + pad + (narrow ? 20 : 30) * u, lx = dx + (narrow ? 20 : 22) * u, right = x0 + pw - pad;
+      g.fillStyle(dst.color, 1); g.fillCircle(dx, y + (narrow ? 22 : 30) * u, (narrow ? 9 : 12) * u);
       c.add(g);
-      const cls = CLASSES[job.cls];
-      c.add(this.txt(x0 + 72 * u, y + 12 * u, job.cargo, 19, job.locked ? '#7f8aa8' : '#ffffff'));
-      const route = job.remote ? `Collect at ${this.world.net.byId[job.from].name} → deliver to ${dst.name}` : `To ${dst.name}`;
-      c.add(this.txt(x0 + 72 * u, y + 40 * u, route, 14, job.locked ? '#6a7594' : '#9fe9ff', false));
-      c.add(this.txt(x0 + 72 * u, y + 62 * u, `${cls.name} · ${distTxt(job.dist)} · bonus if under ${Math.ceil(job.target / 60)} min`, 13, '#8fa6d8', false));
-      c.add(this.txt(x0 + pw - 190 * u, y + 26 * u, money(job.pay), 24, job.locked ? '#7f8aa8' : '#ffe27a', true, [1, 0.5]));
-      if (job.locked) {
-        c.add(this.txt(x0 + pw - 100 * u, y + 44 * u, `Needs rank\n${RANKS[cls.rank].name}`, 13, '#7f8aa8', true, [0.5, 0.5]).setAlign('center'));
+      // locked rows stay readable: the text says why, the shade only repeats it
+      c.add(txt(lx, y + 12 * u, job.cargo, 19, dim ? '#a9b4d0' : '#ffffff'));
+      const route = job.remote ? `Collect at ${nameOf(job.from)} → deliver to ${dst.name}` : `${online ? 'Loads here → ' : 'To '}${dst.name}`;
+      const detail = `${cls.name} · ${distTxt(job.dist)} · bonus if under ${Math.ceil(job.target / 60)} min`;
+      const short = Math.max(0, RANKS[cls.rank].at - G.earned), why = `Needs rank\n${RANKS[cls.rank].name}\nearn ${money(short)} more`;
+      const run = () => this.takeJob(job);
+      if (narrow) {
+        c.add(txt(right - 12 * u, y + 12 * u, money(job.pay), 20, dim ? '#a9b4d0' : '#ffe27a', true, [1, 0]));
+        const w = right - lx - 128 * u;
+        const rt = wrap(txt(lx, y + 40 * u, route, 13, dim ? '#a9b4d0' : '#9fe9ff', false), w); c.add(rt);
+        c.add(wrap(txt(lx, rt.y + rt.height + 3 * u, detail, 12, '#a9bce6', false), w));
+        if (dim) c.add(txt(right - 62 * u, y + 74 * u, why, 12, '#d2daf0', true, [0.5, 0.5]).setAlign('center'));
+        else c.add(btn(right - 62 * u, y + 76 * u, 104 * u, 50 * u, 'Accept', 18, run, 0x1f8a5a, 0x7ff0c0).c);
       } else {
-        const b = this.btn(x0 + pw - 100 * u, y + 44 * u, 130 * u, 50 * u, 'Accept', 19, () => { this.closeModal(); sfx.coin(); G.mode = 'drive'; bus.emit('accept', job); }, 0x1f8a5a, 0x7ff0c0);
-        c.add(b.c);
+        c.add(txt(lx, y + 40 * u, route, 14, dim ? '#a9b4d0' : '#9fe9ff', false));
+        c.add(txt(lx, y + 62 * u, detail, 13, '#a9bce6', false));
+        c.add(txt(x0 + pw - 190 * u, y + 26 * u, money(job.pay), 24, dim ? '#a9b4d0' : '#ffe27a', true, [1, 0.5]));
+        if (dim) c.add(txt(x0 + pw - 100 * u, y + 44 * u, why, 13, '#d2daf0', true, [0.5, 0.5]).setAlign('center'));
+        else c.add(btn(x0 + pw - 100 * u, y + 44 * u, 130 * u, 50 * u, `Accept (${i + 1})`, 18, run, 0x1f8a5a, 0x7ff0c0).c);
       }
       y += rh;
     });
-    c.add(this.txt(W / 2, y0 + ph - 22 * u, 'Bigger hauls unlock as you earn. Spend your earnings in the Rig Garage.', 13, '#8fa6d8', false, [0.5, 0.5]));
+    const foot = online ? 'Bigger hauls unlock as you earn. The board updates as loads are taken.' : 'Bigger hauls unlock as you earn. Spend your earnings in the Rig Garage.';
+    c.add(txt(W / 2, y0 + ph - 22 * u, foot, narrow ? 11 : 13, '#a9bce6', false, [0.5, 0.5]));
+    // the number keys take a row only once it has been on screen for a moment: 1 to 5 set the speed on the road, and a
+    // refresh can put another load under the same number
+    const rows = jobs.map((x) => `${x.id}:${x.pay}`).join('|');
+    this.board = { jobs, rows, since: was?.rows === rows ? was.since : this.time.now, market };
     save();
+  }
+  private takeJob(job: Job) { this.closeModal(); sfx.coin(); G.mode = 'drive'; bus.emit('accept', job); }
+  private boardToHQ() { this.closeModal(); sfx.click(); G.mode = 'drive'; this.world.departForHQ(); }
+  /** a key on the open job board: 1 to 3 accept a row, H leaves for Police HQ (online) */
+  private boardKey(k: string) {
+    const b = this.board!;
+    if (this.time.now - b.since < BOARD_KEY_DELAY) return;
+    if (k === 'h' && this.world.mp && this.world.hasHQ) { this.boardToHQ(); return; }
+    const job = b.jobs[Number(k) - 1];
+    if (!job) return;
+    if (job.locked) this.showToast(`${job.cargo} needs rank ${RANKS[CLASSES[job.cls].rank].name}`, '#ffd27a', 2500); else this.takeJob(job);
   }
 
   // ------------------------------------------------------------------ repair bay

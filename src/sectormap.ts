@@ -3,6 +3,9 @@ import type { WorldScene } from './world';
 import { FACILITY_NAME, type FacilityKind, type Network, type Road, type Seg, type Trans } from './network';
 import { RoadLabels } from './maplabels';
 import { MapInspector } from './mapinspect';
+import { colonyMarketLines } from './marketview';
+import { COLONIES } from './colonies';
+import { rankOf } from './sim/rules';
 import type { Pt } from './geom';
 import { SectorView } from './sectorview';
 import { toast } from './state';
@@ -194,6 +197,18 @@ export class SectorMapScene extends Phaser.Scene {
       label: 'Set waypoint here',
       when: (_at, info) => info?.kind === 'road',
       run: (at) => { if (this.view) this.placeWaypoint(at, this.view); },
+    });
+    // a colony's card shows its market: goods, shortages and the jobs out of and into it (#58)
+    this.inspector.colonyLines.push((st) => {
+      const w = this.world, d = w.driver;
+      return colonyMarketLines(w.mp?.market ?? null, st.id, { rank: rankOf(d.st.earned), dock: d.pstate === 'docked' ? d.station?.id ?? null : null, nameOf: (id) => w.net.byId[id]?.name ?? id });
+    });
+    // C goes through the colonies from the keyboard, starting with the contract's own
+    this.keys.push((k) => {
+      if (k !== 'c') return false;
+      const net = this.world.net, all = COLONIES.map((c) => net.byId[c.station]), now = this.inspector.picked?.colony, job = this.world.jobStation();
+      this.inspector.pickColony(now ? all[(all.indexOf(now) + 1) % all.length] : job && all.includes(job) ? job : all[0]);
+      return true;
     });
     this.routePanel = new RoutePanel(this);
     this.input.addPointer(1);
@@ -394,7 +409,7 @@ export class SectorMapScene extends Phaser.Scene {
     // the controls hint goes between the title and the buttons, shortened (or left out) to fit
     if (narrow) return;
     const x0 = title.x + title.width + 20 * u, x1 = bx - bw / 2 - (this.barWaypoint ? 152 * u : 0) - 20 * u;
-    for (const hint of ['Drag to pan · wheel to zoom · hold or right-click a road for a waypoint · M to close', 'Hold or right-click a road for a waypoint']) {
+    for (const hint of ['Drag to pan · wheel to zoom · C for the next colony · hold or right-click a road for a waypoint · M to close', 'Drag to pan · wheel to zoom · hold or right-click a road for a waypoint · M to close', 'Hold or right-click a road for a waypoint']) {
       const t = txt((x0 + x1) / 2, h / 2, hint, 14, '#8fa6d8', 0.5);
       if (t.width <= x1 - x0) { c.add(t); break; }
       t.destroy();

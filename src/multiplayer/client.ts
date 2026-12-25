@@ -23,6 +23,7 @@ import type { Veh, VType } from '../traffic';
 import type { Incident, Block } from '../incidents';
 import { lingerSeconds } from './interest';
 import type { BoardGate } from '../boardgate';
+import type { MarketWire } from '../market';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
   type Action, type ClientMsg, type EvWire, type IncRec, type MetaTuple, type SelfRec, type ServerMsg, type Snap, type Welcome,
@@ -104,6 +105,8 @@ export class NetClient {
   private snapMode: DriverState['mode'] = 'board';
   /** the player has taken a job or left for Police HQ and the authority has not answered yet */
   private choosing(): boolean { return this.pending.some((x) => x.a.k === 'accept' || x.a.k === 'toHQ'); }
+  /** the colony market as the authority last sent it (#58), or null before the first */
+  market: MarketWire | null = null;
   /** what decides whether a job board that waited its turn still opens */
   boardGate(): BoardGate { return { mode: this.driver.st.mode, authorityMode: this.authorityMode, choosing: this.choosing() }; }
   /** the latest job board the authority showed this driver */
@@ -306,6 +309,8 @@ export class NetClient {
   private absorb(snap: Snap, bytes: number, newest = true, at = this.now()) {
     this.stats.snaps++; this.stats.bytes += bytes; this.stats.maxSnapBytes = Math.max(this.stats.maxSnapBytes, bytes);
     this.snapMode = snap.me.st.mode;
+    // sent only when it changes, like the route: kept even from a snapshot skipped over
+    if (snap.market) this.market = snap.market;
     for (const e of snap.ev) { const s = this.event(e); if (s) this.driver.events.push(s); }
     // what a ship looks like is sent once, when it first comes into view: keep it even from a snapshot skipped over
     for (const m of snap.meta) this.meta.set(m[0], m);
