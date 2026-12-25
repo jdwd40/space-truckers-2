@@ -78,6 +78,8 @@ export type Outcome = (
  */
 export interface WorldSystem {
   readonly name: string;
+  /** one full tick of `ms` world milliseconds, with the drivers on the road: the same arithmetic as the quiet step */
+  step?(ms: number): void;
   /** a quiet step of `ms` world milliseconds: production, consumption, journeys and deadlines in one go */
   quietStep?(ms: number): void;
   checkpoint?(): unknown;
