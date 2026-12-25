@@ -695,6 +695,8 @@ export class UIScene extends Phaser.Scene {
     const pb = this.pendingBoard; if (!pb) return;
     // the player chose from the board already open while this one waited its turn: they are driving, not at a board (#57)
     if (!boardStillWanted(this.world.mp?.boardGate() ?? null)) return;
+    // docked with the sector map open (a shared drive goes on under it): the board takes over, and its keys with it
+    if (this.world.sectorOpen) this.world.closeSectorMap();
     const { st, jobs, summary } = pb, market = this.world.mp?.market ?? null, online = !!this.world.mp;
     const W = this.scale.width, H = this.scale.height;
     // a narrow portrait screen gets its own scale and taller rows: at the HUD's scale the small print is unreadable

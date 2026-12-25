@@ -234,6 +234,7 @@ export class MapInspector {
     if (d.sub) { const s = txt(x0 + pad, y, d.sub, 14, '#8fa6d8'); parts.push(s); y += s.height + 6 * u; }
     // the market is a small table under the colony's own lines: finer print where there is room for the map beside it
     const fine = d.lines.length - market.length;
+    if (d.lines.length) wrap = cw - 2 * pad; // below the cross, the whole width
     for (const [i, line] of d.lines.entries()) { const head = i >= fine && line.startsWith('Jobs '); const l = txt(x0 + pad, y, line, i >= fine && !narrow ? 13 : 15, head ? '#9fe9ff' : '#e6eeff', 0, head); parts.push(l); y += l.height + 3 * u; }
     // closures get a lane diagram: one box per lane, left to right, red with a cross where closed
     let lanesY = -1;

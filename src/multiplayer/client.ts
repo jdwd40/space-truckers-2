@@ -175,7 +175,9 @@ export class NetClient {
     // their events, so what waits is bounded
     if (this.inbox.length > 40) {
       const i = this.inbox.findIndex((m) => m.msg.t === 'snap');
-      if (i >= 0 && i < this.inbox.length - 1) { const [old] = this.inbox.splice(i, 1); this.absorb(old.msg as Snap, old.bytes, false, old.at); }
+      // in the order they came: a refusal ahead of the snapshot says what the snapshot's board is for, and read after
+      // it, the refused job was no longer waiting and the driver was left at the dock with no board (#58)
+      if (i >= 0 && i < this.inbox.length - 1) for (const m of this.inbox.splice(0, i + 1)) this.take(m.msg, m.bytes, false, m.at);
     }
   }
 
@@ -266,30 +268,33 @@ export class NetClient {
     // after a stall several snapshots arrive at once: every one's events count, but only the newest world does
     let lastSnap = -1;
     msgs.forEach((m, i) => { if (m.msg.t === 'snap') lastSnap = i; });
-    for (const [i, { msg, bytes, at }] of msgs.entries()) {
-      switch (msg.t) {
-        case 'snap': this.absorb(msg, bytes, i === lastSnap, at); break;
-        case 'pong': this.timePong(msg.c); break;
-        case 'refused':
-          this.stats.refused++; this.stats.refusedCodes[msg.code] = (this.stats.refusedCodes[msg.code] ?? 0) + 1;
-          if (msg.seq !== null) {
-            const was = this.pending.find((x) => x.seq === msg.seq);
-            this.pending = this.pending.filter((x) => x.seq !== msg.seq);
-            // a job that was not to be had, or no leaving for HQ (#60): back to the board (the page closed it when the player chose)
-            if (was?.a.k === 'toHQ') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
-            // only while the authority still has the rig at a board: a choice refused because an earlier one went through
-            // (a late board clicked while already driving) must never bring the board back over the road (#57)
-            if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard && this.authorityMode === 'board' && !this.choosing()) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
-            // a shift the desk would not start or end: say why, and show the desk again (#60)
-            if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
-              this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
-              if (this.lastDesk && this.driver.pstate === 'hq') this.driver.events.push(this.lastDesk);
-            }
+    for (const [i, { msg, bytes, at }] of msgs.entries()) this.take(msg, bytes, i === lastSnap, at);
+  }
+
+  /** one message from the authority; `newest` is a snapshot no later one has overtaken */
+  private take(msg: ServerMsg, bytes: number, newest: boolean, at: number) {
+    switch (msg.t) {
+      case 'snap': this.absorb(msg, bytes, newest, at); break;
+      case 'pong': this.timePong(msg.c); break;
+      case 'refused':
+        this.stats.refused++; this.stats.refusedCodes[msg.code] = (this.stats.refusedCodes[msg.code] ?? 0) + 1;
+        if (msg.seq !== null) {
+          const was = this.pending.find((x) => x.seq === msg.seq);
+          this.pending = this.pending.filter((x) => x.seq !== msg.seq);
+          // a job that was not to be had, or no leaving for HQ (#60): back to the board (the page closed it when the player chose)
+          if (was?.a.k === 'toHQ') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
+          // only while the authority still has the rig at a board: a choice refused because an earlier one went through
+          // (a late board clicked while already driving) must never bring the board back over the road (#57)
+          if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard && this.authorityMode === 'board' && !this.choosing()) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
+          // a shift the desk would not start or end: say why, and show the desk again (#60)
+          if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
+            this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
+            if (this.lastDesk && this.driver.pstate === 'hq') this.driver.events.push(this.lastDesk);
           }
-          break;
-        case 'bye': this.closed = msg.why; break;
-        case 'welcome': break;
-      }
+        }
+        break;
+      case 'bye': this.closed = msg.why; break;
+      case 'welcome': break;
     }
   }
 

@@ -185,6 +185,21 @@ describe('the job board', () => {
     expect(waiting).toBeGreaterThan(0);
   }, 30_000);
 
+  it('brings the board back after a refused job although the page stood still while the answer came (#58)', () => {
+    // two seconds of snapshots waiting are folded in as they arrive; the refusal ahead of them has to be read first
+    const a = new Authority({ seed: 11, populate: false }), net = new LocalNet(a);
+    const b = net.connect('a1', 'ada', { rttMs: 20, station: 'jove' }), c = net.connect('a2', 'bob', { rttMs: 20, station: 'jove' });
+    net.run(1, 1 / 60, () => { b.driver.drain(); c.driver.drain(); });
+    const job = b.lastBoard!.jobs.find((j) => !j.locked && c.lastBoard!.jobs.some((x) => x.id === j.id))!;
+    for (const x of [b, c]) { x.driver.st.mode = 'drive'; x.control({ k: 'accept', job: job.id }); }
+    net.run(4, 4);
+    const boards = c.driver.drain().filter((e) => e.kind === 'board');
+    expect(c.stats.refusedCodes.illegal).toBe(1);
+    expect(boards.length).toBeGreaterThan(0);
+    expect((boards[boards.length - 1] as { jobs: Job[] }).jobs.some((j) => j.id === job.id)).toBe(false);
+    expect(boardStillWanted(c.boardGate())).toBe(true);
+  });
+
   it('keeps the delivery summary on a board that is refreshed', () => {
     const a = new Authority({ seed: 11, populate: false });
     a.connect('a1', { name: 'ada', station: 'terra' });
