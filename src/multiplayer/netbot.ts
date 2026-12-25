@@ -12,6 +12,8 @@ export type NetBot = (c: NetClient, events: SimEvent[]) => void;
 export function netBot(toward?: string): NetBot {
   let board: Job[] | null = null;
   let laneT = 0, boardT = -Infinity;
+  /** loads asked for and not had (another driver was first, say): the board shown again right after is the old one */
+  const tried = new Set<string>();
   return (c, events) => {
     for (const e of events) if (e.kind === 'board') board = e.jobs;
     if (c.unacked > 0 || c.closed) return;
@@ -20,12 +22,13 @@ export function netBot(toward?: string): NetBot {
     if (st.mode === 'board' && !board && c.lastBoard && c.ct - boardT > 2) board = c.lastBoard.jobs;
     if (st.mode === 'board' && board && d.station) {
       boardT = c.ct;
-      const here = d.station.id, open = board.filter((j) => !j.locked && j.from === here);
-      const job = open.find((j) => j.to === toward) ?? open[0] ?? board.find((j) => !j.locked);
+      const here = d.station.id, rows = board.filter((j) => !j.locked && !tried.has(j.id)), open = rows.filter((j) => j.from === here);
+      const job = open.find((j) => j.to === toward) ?? open[0] ?? rows[0];
       board = null;
-      if (job) c.control({ k: 'accept', job: job.id });
+      if (job) { tried.add(job.id); c.control({ k: 'accept', job: job.id }); }
       return;
     }
+    if (st.mode === 'drive' && tried.size) tried.clear();
     // a lay-by is a break, not a destination: pull out again
     if (st.mode === 'drive' && d.pstate === 'parked') { c.control({ k: 'speed', n: 2 }); return; }
     if (st.mode !== 'drive' || d.pstate !== 'drive' || p.state === 'crashed') return;

@@ -44,7 +44,7 @@ Start the game with `npm run dev`. Do not alter production saves to run a playte
 ### Accident camera (#15)
 
 - Cause a player collision and watch the view transition to a centred incident overview.
-- The rig, police/repair crew ahead, cone taper and an upstream queue must remain visible, without the HUD obscuring the scene.
+- The view steps back only slightly (80% of the stationary driving zoom, `ACCIDENT_ZOOM`). The rig and the police/repair crew by it must be easy to read, clear of the HUD; cones and queue further back may run off screen (#91).
 - Keep the view through waiting and repair; confirm normal look-ahead framing returns after release.
 - Repeat at desktop and narrow portrait sizes, including a resize during the incident.
 - Pause during the transition; simulation and camera movement must remain frozen until resume.

@@ -122,7 +122,8 @@ describe('a shared world', () => {
 
 describe('driving across the link', () => {
   it('merges, turns, queues and docks at a 200 ms round trip, with the prediction staying on the authority', () => {
-    const { authority, net, a, b } = pair(200);
+    // a traffic layout in which neither rig misses the Vesta exit: a detour costs more than the five minutes allowed
+    const { authority, net, a, b } = pair(200, 'terra', 14);
     const bots = [netBot('vesta'), netBot('vesta')];
     const seen = [new Set<string>(), new Set<string>()];
     // drive until both have docked (a missed exit costs a detour), five minutes at most
@@ -159,10 +160,11 @@ describe('driving across the link', () => {
     // at 200 ms the client has finished its lane change (0.12 s) well before the authority picks the request up
     const { authority, net, a, b } = pair(200);
     // get a onto a motorway at cruising speed, in a lane with an open lane to its left on both client and authority
+    // (the first stretch out of Terra Nova is busy: it can take a couple of minutes for the moment to come)
     const bot = netBot('vesta');
     const seat = authority.seat('acct-1')!, rig = seat.driver.veh;
     let ready = false;
-    net.run(90, 1 / 60, () => {
+    net.run(180, 1 / 60, () => {
       bot(a, a.driver.drain()); b.driver.drain();
       const p = a.driver.veh, seg = p.seg;
       ready = seg.kind === 'motorway' && p.lane > 0 && p.lane < seg.lanes - 1 && p.pend === null && p.v > 120 && a.unacked === 0 && a.driver.pstate === 'drive'

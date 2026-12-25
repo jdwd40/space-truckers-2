@@ -195,6 +195,20 @@ export class WorldStore {
     return r ? contractFromRow(r) : null;
   }
 
+  /**
+   * Contracts whose status the books changed at or after `worldMs` (#57): what a restored engine must reconcile its
+   * freight books with, since those are kept only with checkpoints.
+   */
+  contractsSettledSince(worldMs: number): { id: string; status: string }[] {
+    return this.#store
+      .all<{ id: string; status: string }>(
+        `SELECT DISTINCT c.id, c.status FROM contracts c
+         JOIN settlements s ON substr(s.event_id, 1, length(c.id) + 10) = 'contract:' || c.id || ':'
+         WHERE s.world_time_ms >= ? ORDER BY c.id`,
+        worldMs,
+      );
+  }
+
   contractsFor(accountId: number): Contract[] {
     return this.#store.all<ContractRow>("SELECT * FROM contracts WHERE account_id = ? ORDER BY offered_world_ms, id", accountId).map(contractFromRow);
   }

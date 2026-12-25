@@ -63,13 +63,20 @@ export interface Checkpoint extends WorldState {
 export type Outcome = (
   | {
       t: 'accept'; key: string; eventId: string; tick: number;
-      contract: { id: string; from: string; to: string; cargo: string; pay: number; targetSeconds: number };
+      /** a freight contract (#57) names its commodity and whole units; `cargo` is what the board called the load */
+      contract: { id: string; from: string; to: string; cargo: string; pay: number; targetSeconds: number; commodity?: string; quantity?: number };
     }
   | {
       t: 'money'; key: string; eventId: string; tick: number; amount: number;
       reason: 'delivery' | 'fine' | 'fare' | 'services';
       /** delivery: the contract it settles */
       contractId: string | null;
+    }
+  | {
+      /** a contract ended without delivery (#57): its status moves on, nothing is paid or charged */
+      t: 'contract'; key: string; eventId: string; tick: number; contractId: string;
+      to: 'cancelled' | 'failed';
+      reason: string;
     }
   | {
       /** a career change at the Police HQ desk (#60): a shift started in department vehicle `vehicle`, or ended */

@@ -85,7 +85,6 @@ export class WorldScene extends Phaser.Scene {
   mp: NetClient | null = null;
   camH = 0; zoomCur = 0.9; miniZoom = 0.05;
   cameraOverview = 0;
-  private incidentCameraPoints: Pt[] = [];
   /** the road across the rig the driving camera keeps in view, eased (#54) */
   private cameraRoad: RoadSpan | null = null;
   /** world-space direction of one screen-space unit to the right and down, from the camera rotation: shadows fall that way */
@@ -801,19 +800,6 @@ export class WorldScene extends Phaser.Scene {
     // playerIncident() includes the seven-second clear phase: restore as soon as the rig is released.
     const overviewActive = p.state === 'crashed' && incident?.phase !== 'clear';
     this.cameraOverview = advanceCameraOverview(this.cameraOverview, overviewActive, dt);
-    if (overviewActive && incident) {
-      // Casualties can coast into the next section before stopping. Each s is local to its own segment,
-      // so build the envelope in world space without borrowing incident.front/rear (measured from incident.seg).
-      const casualties = [p, ...incident.cas.filter((v) => !v.dead && v !== p)];
-      this.incidentCameraPoints = [];
-      for (const v of casualties) {
-        const halfWidth = v.seg.lanes * LW / 2 + LW;
-        this.incidentCameraPoints.push({ x: v.x, y: v.y }, v.back(v.totLen));
-        // Crews park up to 110 ahead; cones start 430 behind. Include another 420 for the forming queue.
-        for (const s of [v.s + 170, v.s - v.totLen - 850]) for (const lat of [-halfWidth, halfWidth])
-          this.incidentCameraPoints.push(v.seg.path.at(s, lat));
-      }
-    } else if (this.cameraOverview < 0.001) this.incidentCameraPoints = [];
     // frame the whole carriageway, plus the exit lane on the side the route leaves by once it is near (#54)
     const span = { left: -p.seg.innerHalf - p.lat, right: p.seg.outerHalf - p.lat };
     const exit = G.mode === 'drive' ? nextCarriagewayExit(p.seg, p.s, p.route) : null;
@@ -821,7 +807,7 @@ export class WorldScene extends Phaser.Scene {
     this.cameraRoad = easeRoadSpan(this.cameraRoad, span, dt);
     const input = { width: cam.width, height: cam.height, speed: p.v, heading: this.camH, front: p,
       rigCenter: p.back(p.totLen / 2), rigLength: p.totLen, currentZoom: this.zoomCur,
-      overview: this.cameraOverview, scenePoints: this.incidentCameraPoints, roadSpan: this.cameraRoad };
+      overview: this.cameraOverview, roadSpan: this.cameraRoad };
     const tz = calculateCameraTargets(input).zoom;
     this.zoomCur += (tz - this.zoomCur) * Math.min(1, dt * 1.2);
     const target = calculateCameraTargets({ ...input, currentZoom: this.zoomCur });
