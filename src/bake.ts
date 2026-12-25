@@ -19,9 +19,13 @@ export class Baked {
   /** world position of the drawing's centre (road chunks draw world coordinates from a source at the origin): used by
    * the sweep that frees far-away textures */
   x: number; y: number;
+  /** opacity on top of the source's own; kept here so it survives the texture being freed and baked again */
+  private fade = 1;
   constructor(private baker: Baker, public src: Src | null, public box: Box, public scale: number, public depth: number, public permanent: boolean) {
     this.x = (src ? src.x : 0) + (box.x0 + box.x1) / 2; this.y = (src ? src.y : 0) + (box.y0 + box.y1) / 2;
   }
+  get alpha() { return this.fade; }
+  setAlpha(a: number) { if (a === this.fade) return; this.fade = a; this.img?.setAlpha((this.src ? this.src.alpha : 1) * a); }
   /** the cull loop's hook: becoming visible bakes on demand */
   setVisible(v: boolean) {
     if (v) {
@@ -73,13 +77,15 @@ export class Baker {
     // (x0 in the tens of thousands) is a visible gap between neighbouring chunks.
     // Phaser rounds dynamic textures up to even sizes, so read the size it actually made rather than the one asked for.
     const tw = tex.width / S, th = tex.height / S, cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
+    // a Container's own mode is SKIP_CHECK (-1): on an image it means whatever was drawn just before, such as additive glows
+    const blend = src.blendMode === Phaser.BlendModes.SKIP_CHECK ? Phaser.BlendModes.NORMAL : src.blendMode;
     const img = this.scene.add.image(src.x, src.y, b.key)
       .setOrigin(0.5 - cx / tw, 0.5 - cy / th)
       .setScale(sx / S, sy / S)
       .setRotation(rot)
       .setDepth(b.depth)
-      .setAlpha(src.alpha)
-      .setBlendMode(src.blendMode);
+      .setAlpha(src.alpha * b.alpha)
+      .setBlendMode(blend);
     this.layer.add(img);
     b.img = img;
     this.bakes++;
