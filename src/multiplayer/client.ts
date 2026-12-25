@@ -21,6 +21,7 @@ import type { Job } from '../sim/rules';
 import type { Seg, Station } from '../network';
 import type { Veh, VType } from '../traffic';
 import type { Incident, Block } from '../incidents';
+import { lingerSeconds } from './interest';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
   type Action, type ClientMsg, type EvWire, type IncRec, type MetaTuple, type SelfRec, type ServerMsg, type Snap, type Welcome,
@@ -95,6 +96,8 @@ export class NetClient {
   private pingT = 0;
   private sigBase: number[]; private sigT0: number;
   private segs: Seg[];
+  /** seconds a ship left out of the snapshots is kept: a fixed number of snapshots at the authority's announced rate */
+  readonly linger: number;
   private authorityMode: DriverState['mode'] = 'board';
   /** the latest job board the authority showed this driver */
   lastBoard: Extract<SimEvent, { kind: 'board' }> | null = null;
@@ -106,6 +109,7 @@ export class NetClient {
     const net = this.sim.net;
     if (netFingerprint(net) !== welcome.net) throw new Error(`this build's roads differ from the server's (${netFingerprint(net)} ≠ ${welcome.net})`);
     this.segs = net.segs;
+    this.linger = lingerSeconds(welcome.snapshotHz);
     // nothing is spawned or simulated here beyond the own rig: every other ship comes from the authority
     const tr = this.sim.traffic;
     tr.spawnT.fill(Infinity); tr.localT = Infinity; tr.onCollide = () => {};
@@ -464,7 +468,10 @@ export class NetClient {
       const g = this.upsert(r.id, { ta, seg: r.seg, s: r.s, lat: r.lat, v: r.v, lane: r.lane, pend: r.pend, sig: r.sig, flags: r.flags, state: r.state, alpha: 1, crashAng: 0 });
       if (g && (g.v.trailers.length !== r.trailers.length || g.v.trailers.some((x, i) => x !== r.trailers[i]))) g.v.setTrailers(r.trailers);
     }
-    for (const [id, g] of this.ghosts) if (!seen.has(id)) { g.v.dead = true; this.ghosts.delete(id); this.meta.delete(id); this.names.delete(id); }
+    // a ship left out of a snapshot is kept, dead-reckoned, for a few snapshots' worth of time at the authority's
+    // snapshot rate: the authority thins the ones further out (#53); one gone for longer than that has left the rig's
+    // surroundings or the world, and the authority has forgotten telling us about it, so its details come again
+    for (const [id, g] of this.ghosts) if (!seen.has(id) && ta - g.last.ta > this.linger) { g.v.dead = true; this.ghosts.delete(id); this.meta.delete(id); this.names.delete(id); }
   }
 
   private upsert(id: number, smp: Sample): Ghost | null {

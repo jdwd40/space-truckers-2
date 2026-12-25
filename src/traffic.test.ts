@@ -314,20 +314,28 @@ describe('bounded traffic', () => {
     expect(live(tr)).toHaveLength(3);
     expect(tr.vs).toHaveLength(5);
   });
-  it('keeps replenishing a busy hub beyond the old target without visible pop-in', () => {
+  it('tops a busy hub up towards its roads\' class density without visible pop-in, and no further', () => {
     seed();
     const tr = traffic();
     tr.view = { x: 6000, y: 0, r: 1500 };
     tr.zones = [{ x: 6000, y: 0, r: 10000, w: 1 }];
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 20; i++) {
       const v = tr.add('mite', tr.net.segs[0], 4500 + Math.floor(i / 3) * 80, i % 3, 0);
       v.local = true;
     }
+    const want = tr.regionPlan(tr.regions()[0]).want;
+    expect(want).toBeGreaterThan(30);
     const spawnDistances: number[] = [];
     tr.onAdd = v => spawnDistances.push(Math.hypot(v.x - tr.view.x, v.y - tr.view.y));
     for (let i = 0; i < 10; i++) tr.update(0.12);
-    expect(live(tr).length).toBeGreaterThan(100);
+    expect(live(tr).length).toBeGreaterThan(30);
+    expect(spawnDistances.length).toBeGreaterThan(5);
     expect(spawnDistances.every(d => d >= tr.view.r + 250)).toBe(true);
+    // full, the neighbourhood gets nothing more
+    for (let i = 0; i < 60; i++) { const v = tr.add('mite', tr.net.segs[0], 7000 + Math.floor(i / 3) * 80, i % 3, 0); v.local = true; }
+    spawnDistances.length = 0;
+    for (let i = 0; i < 10; i++) tr.update(0.12);
+    expect(spawnDistances).toHaveLength(0);
   });
   it('seeds a visibly busy neighbourhood around the initial player view', () => {
     seed();

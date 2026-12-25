@@ -325,8 +325,9 @@ function teleport(d: Driver, seg: Seg, s: number, lane: number, v: number) {
 function world(seed: number, from: string, to: string, seg: Seg, s: number, lane: number, v: number) {
   const sim = new Sim({ seed, roadworks: false });
   const d = sim.addDriver('rig', loaded(from, to), sim.net.byId[from]);
-  const live = sim.net.segs[net.segs.indexOf(seg)];
-  teleport(d, live, s, lane, v);
+  // a start before the section's beginning is on the section before it, where the rig can see the traffic around it
+  const at = net.place(seg, s), live = sim.net.segs[net.segs.indexOf(at.seg)];
+  teleport(d, live, at.s, Math.min(lane, live.lanes - 1), v);
   sim.populate();
   sim.inc.spawnT = sim.inc.stopT = Infinity;
   return { sim, d, seg: live };

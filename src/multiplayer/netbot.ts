@@ -33,6 +33,9 @@ export function netBot(toward?: string): NetBot {
     const ahead = d.net.place(p.seg, p.s + 450);
     const want = Math.max(1, Math.min(5, Math.min(p.seg.limitAt(p.s), ahead.seg.limitAt(ahead.s))));
     if (st.braking || st.speedSet !== want) { c.control({ k: 'speed', n: want }); return; }
+    // a lane that ends ahead (the HUD's lane-drop warning): move in a lane at a time, from where the sat-nav warns
+    const drop = p.seg.drop > 0 && p.lane >= p.seg.lanes - p.seg.drop && p.lane < p.seg.lanes && p.s > p.seg.len - 2200;
+    if (drop && p.pend === null && c.ct - laneT >= 0.8) { laneT = c.ct; c.control({ k: 'lane', d: -1 }); return; }
     // move over for the sat-nav's next exit a lane at a time, then into the exit lane; ask again while traffic is in the
     // way (a blocked lane change lapses after a while)
     const exit = p.route.find((t) => t.type === 'exit');
