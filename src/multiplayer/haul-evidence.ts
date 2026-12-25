@@ -49,6 +49,8 @@ function live(ms: number) {
   keys.forEach((k, i) => { a.connect(k, { name: `d${i + 1}`, station: at(i) }); seqs[i] = 0; });
   const bots = keys.map(() => bot()), stuck = keys.map(() => false);
   for (let t = 0; t < ms; t += STEP * 1000) {
+    // a long live stretch says how it is getting on every ten minutes
+    if (t && t % 600_000 === 0) console.log(`  ${t / 60_000} min: ${audit.of('ai').length} AI and ${audit.of('driver').length} driver contracts closed; ${boards} boards opened, ${dry} with nothing to take, ${r1(waitMs / 60_000)} driver-minutes waited; ${audit.errors.length} errors in the books`);
     keys.forEach((k, i) => {
       const seat = a.seat(k)!, d = seat.driver;
       if (d.st.mode !== 'board') { stuck[i] = false; bots[i](d, a.tick); return; }
