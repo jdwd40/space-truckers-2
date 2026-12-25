@@ -14,7 +14,8 @@ import { Landmarks } from './scenery';
 import { Favours } from './favours';
 import { ZoneDef, ZoneId, ZONE_BY_ID, ZoneLook, zoneAt, lookOf, lerpLook } from './zones';
 import { SetPieces, PieceKind } from './setpieces';
-import { advanceCameraOverview, calculateCameraTargets } from './camera';
+import { advanceCameraOverview, calculateCameraTargets, easeRoadSpan, type RoadSpan } from './camera';
+import { nextCarriagewayExit } from './guidance';
 import { SectorView } from './sectorview';
 import type { SectorMapScene } from './sectormap';
 import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type RepairQuote, type RouteComparison } from './sim/sim';
@@ -84,6 +85,8 @@ export class WorldScene extends Phaser.Scene {
   camH = 0; zoomCur = 0.9; miniZoom = 0.05;
   cameraOverview = 0;
   private incidentCameraPoints: Pt[] = [];
+  /** the road across the rig the driving camera keeps in view, eased (#54) */
+  private cameraRoad: RoadSpan | null = null;
   /** world-space direction of one screen-space unit to the right and down, from the camera rotation: shadows fall that way */
   shX = { x: 1, y: 0 }; shY = { x: 0, y: 1 };
   // the driver's state, read here by the HUD, the map, favours and the tests
@@ -770,9 +773,14 @@ export class WorldScene extends Phaser.Scene {
           this.incidentCameraPoints.push(v.seg.path.at(s, lat));
       }
     } else if (this.cameraOverview < 0.001) this.incidentCameraPoints = [];
+    // frame the whole carriageway, plus the exit lane on the side the route leaves by once it is near (#54)
+    const span = { left: -p.seg.innerHalf - p.lat, right: p.seg.outerHalf - p.lat };
+    const exit = G.mode === 'drive' ? nextCarriagewayExit(p.seg, p.s, p.route) : null;
+    if (exit && exit.d < 4500) { if (exit.exit.side > 0) span.right += LW * 1.5; else span.left -= LW * 1.5; }
+    this.cameraRoad = easeRoadSpan(this.cameraRoad, span, dt);
     const input = { width: cam.width, height: cam.height, speed: p.v, heading: this.camH, front: p,
       rigCenter: p.back(p.totLen / 2), rigLength: p.totLen, currentZoom: this.zoomCur,
-      overview: this.cameraOverview, scenePoints: this.incidentCameraPoints };
+      overview: this.cameraOverview, scenePoints: this.incidentCameraPoints, roadSpan: this.cameraRoad };
     const tz = calculateCameraTargets(input).zoom;
     this.zoomCur += (tz - this.zoomCur) * Math.min(1, dt * 1.2);
     const target = calculateCameraTargets({ ...input, currentZoom: this.zoomCur });

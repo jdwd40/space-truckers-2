@@ -18,7 +18,7 @@ function bind(scene: WorldScene, props: Record<string, unknown>) {
 function cameraScene(width = 1280, height = 720, heading = 0) {
   const scene = new WorldScene();
   bind(scene, { clk: 0 });
-  const seg = { lanes: 3, laneLat: () => 0, path: { at: (s: number, lat = 0) => ({ x: Math.cos(heading) * s - Math.sin(heading) * lat, y: Math.sin(heading) * s + Math.cos(heading) * lat, h: heading }) } } as unknown as Seg;
+  const seg = { lanes: 3, innerHalf: 48, outerHalf: 48, laneLat: () => 0, path: { at: (s: number, lat = 0) => ({ x: Math.cos(heading) * s - Math.sin(heading) * lat, y: Math.sin(heading) * s + Math.cos(heading) * lat, h: heading }) } } as unknown as Seg;
   bind(scene, { player: new Veh('player', seg, 2000, 0, 0) });
   scene.player.setTrailers([50, 50]);
   const cam = { width, height, zoom: 1.1, rotation: 0, midPoint: { x: 0, y: 0 }, scrollX: 0, scrollY: 0,
