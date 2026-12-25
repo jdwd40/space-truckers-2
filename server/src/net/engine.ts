@@ -50,7 +50,11 @@ export type EngineOutcome = (
       readonly key: string;
       readonly eventId: string;
       readonly tick: number;
-      readonly contract: { readonly id: string; readonly from: string; readonly to: string; readonly cargo: string; readonly pay: number; readonly targetSeconds: number };
+      readonly contract: {
+        readonly id: string; readonly from: string; readonly to: string; readonly cargo: string; readonly pay: number; readonly targetSeconds: number;
+        /** a freight contract (#57): its commodity and whole units; absent means one lot of `cargo` */
+        readonly commodity?: string; readonly quantity?: number;
+      };
     }
   | {
       readonly t: "money";
@@ -60,6 +64,16 @@ export type EngineOutcome = (
       readonly amount: number;
       readonly reason: string;
       readonly contractId: string | null;
+    }
+  | {
+      /** a contract ended without delivery (#57): a status change only, nothing paid or charged */
+      readonly t: "contract";
+      readonly key: string;
+      readonly eventId: string;
+      readonly tick: number;
+      readonly contractId: string;
+      readonly to: "cancelled" | "failed";
+      readonly reason: string;
     }) & {
     /** the seat at the end of the tick the outcome happened in, to commit with it */
     readonly seat?: EngineSeatState;
@@ -104,7 +118,12 @@ export interface EngineOptions {
   readonly snapshotHz?: number;
   readonly roadworks?: boolean | number;
   readonly graceSeconds?: number;
-  readonly restore?: { readonly checkpoint: EngineCheckpoint; readonly minTick: number };
+  readonly restore?: {
+    readonly checkpoint: EngineCheckpoint;
+    readonly minTick: number;
+    /** contracts the books settled since the checkpoint was kept, with their status (#57) */
+    readonly settled?: readonly { readonly id: string; readonly status: string }[];
+  };
 }
 
 export type EngineFactory = (opts: EngineOptions) => Engine;

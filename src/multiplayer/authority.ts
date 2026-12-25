@@ -10,10 +10,11 @@
  * Privacy: a seat's snapshot carries that driver's own career, contract, fuel, money and route; every other driver
  * appears only as a rig on the road with a public name (`RigRec`).
  */
-import { Sim, STEP, newDriverState, type Driver, type DriverState, type SimEvent } from '../sim/sim';
+import { Sim, STEP, DEADLINE, CORRIDOR_DEADLINE, newDriverState, type Driver, type DriverState, type SimEvent } from '../sim/sim';
 import { CHECKPOINT_VERSION, type Checkpoint, type Outcome, type SeatState, type WorldState, type WorldSystem } from './lifecycle';
 import { ColonyEconomy, type Economy } from '../economy';
-import type { Job } from '../sim/rules';
+import { Freight, FREIGHT } from '../freight';
+import { rankOf, type Job } from '../sim/rules';
 import type { Seg } from '../network';
 import type { Veh } from '../traffic';
 import type { Incident } from '../incidents';
@@ -103,6 +104,8 @@ export class Authority {
   readonly graceTicks: number;
   /** colony stocks (#56): advanced every tick and in quiet steps, kept in checkpoints under the name `colonies` */
   readonly economy: Economy;
+  /** the freight market (#57): every online job board, contract, reservation and settlement; kept as `freight` */
+  readonly freight: Freight;
 
   readonly seed: number;
 
@@ -116,6 +119,13 @@ export class Authority {
     const colonies = new ColonyEconomy();
     this.economy = colonies.economy;
     this.addSystem(colonies);
+    const net = this.sim.net;
+    this.freight = new Freight(this.economy, {
+      legal: this.sim.legalRoutes, corridor: (a, b) => !!net.corridor(a, b), deadline: DEADLINE, corridorDeadline: CORRIDOR_DEADLINE,
+    }, { seed: this.seed });
+    this.addSystem(this.freight);
+    // every job board a driver sees here is the market's: real spare stock to real room, quoted at the stocks of the day
+    this.sim.jobs = (d, st) => this.freight.board(st.id, { rank: rankOf(d.st.earned), first: d.st.deliveries === 0, nowMs: this.worldMs() });
   }
 
   seat(key: string): Seat | undefined { return this.seats.get(key); }
@@ -210,6 +220,7 @@ export class Authority {
     this.tick += ticks;
     this.sim.clk += dt;
     for (const d of this.sim.drivers) if (d.st.job && d.held) d.st.job.elapsed += dt;
+    for (const seat of this.seats.values()) this.checkContractClock(seat);
     for (const sig of this.sim.net.signals) sig.t += dt;
     for (const lb of this.sim.net.laybys) if (lb.refillT > 0) { lb.refillT -= dt; if (lb.refillT <= 0) lb.waiting = 1 + this.sim.rng.int(3); }
     for (const sys of this.systems) sys.quietStep?.(ticks * stepMs);
@@ -337,6 +348,7 @@ export class Authority {
     for (const seat of this.seats.values()) {
       this.collect(seat);
       if (!seat.driver.held) this.track(seat, prev.get(seat)!);
+      this.freightTick(seat);
       this.settle(seat, before.get(seat)!);
       if (!seat.connected) this.holdIfFree(seat);
       if (seat.graceUntil !== null && this.tick >= seat.graceUntil) { seat.graceUntil = null; seat.rev++; }
@@ -353,11 +365,38 @@ export class Authority {
     if (!amount && !(delivered && seat.contractId)) return;
     seat.moneySeen += amount;
     const contractId = delivered ? seat.contractId : null;
+    // the load lands at the destination dock as the pay is settled: stock, demand and wallet move in the same tick, once
+    if (contractId) this.freight.deliver(contractId, this.worldMs());
     if (delivered) seat.contractId = null;
     const reason = delivered ? 'delivery' : st.fines > before.fines ? 'fine' : amount > 0 ? 'fare' : 'services';
     const eventId = contractId ? `contract:${contractId}:delivered` : `drive:${seat.key}:${this.tick}`;
     this.outcomes.push({ t: 'money', key: seat.key, eventId, tick: this.tick, amount, reason, contractId });
     seat.rev++;
+  }
+
+  /** a remote pickup's load goes aboard when the job turns to its delivery leg; a contract past twice its deadline fails */
+  private freightTick(seat: Seat) {
+    const job = seat.driver.st.job, id = seat.contractId;
+    if (!job || !id) return;
+    const c = this.freight.contract(id);
+    if (c && c.status === 'accepted' && job.stage === 'deliver') this.freight.load(id, this.worldMs());
+    this.checkContractClock(seat);
+  }
+
+  /** the contract clock has run far past its deadline: the contract fails, and whatever it held is released or lost */
+  private checkContractClock(seat: Seat) {
+    const d = seat.driver, job = d.st.job, id = seat.contractId;
+    if (!job || !id || job.elapsed <= job.target * FREIGHT.timeoutFactor) return;
+    const r = this.freight.fail(id, 'timeout', this.worldMs());
+    this.endContract(seat, id, 'failed', 'timeout');
+    d.dropJob(r === 'lost' ? `Contract failed — far past its deadline. The load aboard is written off.` : `Contract failed — far past its deadline. The goods stay at the depot.`, '#ffb4b4');
+    this.collect(seat);
+  }
+
+  /** a contract ended without delivery: an outcome for the host to commit, by the contract id, once */
+  private endContract(seat: Seat, contractId: string, to: 'cancelled' | 'failed', reason: string) {
+    seat.contractId = null; seat.rev++;
+    this.outcomes.push({ t: 'contract', key: seat.key, eventId: `contract:${contractId}:${to}`, tick: this.tick, contractId, to, reason });
   }
 
   /** whether this tick sends snapshots */
@@ -393,17 +432,31 @@ export class Authority {
         break;
       case 'accept': {
         const job = st.mode === 'board' && d.station ? seat.offered?.find((j) => j.id === a.job && !j.locked) : undefined;
-        if (!job) why = 'that job is not on offer here';
-        else {
-          seat.offered = null; d.acceptJob(job);
-          // the job becomes a stored contract, committed with the driver's seat before anything else happens to it
-          const id = `c_${globalThis.crypto.randomUUID()}`;
-          seat.contractId = id; seat.rev++;
-          this.outcomes.push({
-            t: 'accept', key: seat.key, eventId: `contract:${id}:accepted`, tick: this.tick,
-            contract: { id, from: job.from, to: job.to, cargo: job.cargo, pay: job.pay, targetSeconds: job.target },
-          });
-        }
+        if (!job) { why = 'that job is not on offer here'; break; }
+        // the offer is taken on the market first: goods reserved at the depot and room claimed at the destination as one
+        // action, or (another driver was first, or the offer expired) not at all, and the board is shown again
+        const c = this.freight.accept(job.id, seat.key, d.station!.id, this.worldMs(), rankOf(st.earned));
+        if (!c) { why = 'that job has just gone; here is the board again'; seat.offered = null; d.openFirstBoard(); break; }
+        seat.offered = null;
+        // the driver's job is the contract as quoted for them: its pay and clock are fixed now
+        const mine: Job = { ...job, pay: c.pay, target: c.target, commodity: c.commodity, qty: c.qty };
+        d.acceptJob(mine);
+        seat.contractId = c.id; seat.rev++;
+        // a load taken at its own depot goes aboard at once; a remote pickup loads when the rig docks there
+        if (mine.stage === 'deliver') this.freight.load(c.id, this.worldMs());
+        // the job becomes a stored contract, committed with the driver's seat before anything else happens to it
+        this.outcomes.push({
+          t: 'accept', key: seat.key, eventId: `contract:${c.id}:accepted`, tick: this.tick,
+          contract: { id: c.id, from: c.from, to: c.to, cargo: mine.cargo, pay: c.pay, targetSeconds: c.target, commodity: c.commodity, quantity: c.qty },
+        });
+        break;
+      }
+      case 'cancel': {
+        const id = seat.contractId;
+        if (st.mode !== 'drive' || !st.job || !id) { why = 'no contract to cancel'; break; }
+        const r = this.freight.cancel(id, this.worldMs());
+        this.endContract(seat, id, r === 'lost' ? 'failed' : 'cancelled', r === 'lost' ? 'lost' : 'cancelled');
+        d.dropJob(r === 'lost' ? 'Contract cancelled — the load aboard is written off. Dock anywhere for the job board.' : 'Contract cancelled — the goods stay at the depot. Dock anywhere for the job board.');
         break;
       }
       case 'quote': if (d.pstate !== 'repair') why = 'no quote to answer'; else d.answerQuote(a.ok); break;
@@ -518,7 +571,7 @@ export class Authority {
    * A rig in a facility, an encounter or a crash comes back standing on the road at the same place; what was owed for it
    * was committed when it happened. Traffic is drawn afresh.
    */
-  restore(cp: Checkpoint, minTick = 0) {
+  restore(cp: Checkpoint, minTick = 0, settled: readonly { id: string; status: string }[] = []) {
     if (cp.v !== CHECKPOINT_VERSION) throw new Error(`checkpoint version ${cp.v} is not ${CHECKPOINT_VERSION}`);
     if (cp.seed !== undefined && cp.seed !== this.seed) throw new Error(`checkpoint is of world ${cp.seed}, not ${this.seed}`);
     if (this.seats.size) throw new Error('restore needs an empty world');
@@ -558,7 +611,32 @@ export class Authority {
       this.seats.set(ss.key, seat);
     }
     for (const sys of this.systems) if (sys.restore && cp.systems[sys.name] !== undefined) sys.restore(cp.systems[sys.name]);
+    this.reconcileFreight(settled);
     this.trafficStale = true;
+  }
+
+  /**
+   * Seats are saved with every outcome, the market only with checkpoints (#49), so after a restart the two can
+   * disagree by up to a checkpoint interval. A contract a seat carries that the market does not know is adopted, with
+   * its units reserved (or in transit) now; one the market holds that the books say was settled since is landed,
+   * released or written off, once; one whose holder no longer carries it is closed conservatively (nothing is made).
+   */
+  private reconcileFreight(settled: readonly { id: string; status: string }[]) {
+    const now = this.worldMs();
+    for (const seat of this.seats.values()) {
+      const job = seat.driver.st.job;
+      if (!job || !seat.contractId || !job.commodity || !job.qty) continue;
+      this.freight.adopt({
+        id: seat.contractId, holder: seat.key, from: job.from, to: job.to, commodity: job.commodity, qty: job.qty, cls: job.cls,
+        pay: job.pay, target: job.target, remote: !!job.remote, acceptedMs: Math.max(0, now - Math.round(job.elapsed * 1000)), loadedMs: null,
+        loaded: job.stage === 'deliver',
+      });
+    }
+    this.freight.reconcile(settled, now);
+    for (const c of this.freight.active()) {
+      const seat = this.seats.get(c.holder);
+      if (!seat || seat.contractId !== c.id || !seat.driver.st.job) this.freight.fail(c.id, 'orphaned', now);
+    }
   }
 
   // ------------------------------------------------------------------ what is sent

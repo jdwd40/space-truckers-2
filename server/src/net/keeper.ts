@@ -61,7 +61,7 @@ export class WorldKeeper implements WorldKeeping {
    * table has it (a delivery committed after the copy was saved clears it).
    * minTick keeps world time from running back behind any committed outcome.
    */
-  restorePoint(): { checkpoint: EngineCheckpoint; minTick: number } | null {
+  restorePoint(): { checkpoint: EngineCheckpoint; minTick: number; settled: { id: string; status: string }[] } | null {
     const row = this.#p.world.worldRow();
     const world = row.snapshot as EngineWorldState | null;
     const players = this.#p.world.players();
@@ -85,7 +85,9 @@ export class WorldKeeper implements WorldKeeping {
     const base: EngineWorldState = world ?? { v: 1, tick: 0, clk: 0, quietCarryMs: 0, signals: [], pax: [], systems: {} };
     // seats saved before any checkpoint (a crash in the first interval) come back in a world of the configured seed
     const minTick = Math.ceil(Math.max(row.worldMs, this.#p.world.lastSettledWorldMs()) / TICK_MS);
-    return { checkpoint: { ...base, seats }, minTick };
+    // what became of contracts since the checkpoint: the engine's freight books stop at the checkpoint, the ledger does not
+    const settled = this.#p.world.contractsSettledSince(row.checkpointWorldMs ?? 0);
+    return { checkpoint: { ...base, seats }, minTick, settled };
   }
 
   /**
@@ -167,14 +169,21 @@ export class WorldKeeper implements WorldKeeping {
   #apply(o: EngineOutcome): "applied" | "already-applied" {
     const accountId = accountOf(o.key);
     const worldTimeMs = o.tick * TICK_MS;
+    if (o.t === "contract") {
+      return this.#p.settlement.settleInTransaction({
+        eventId: o.eventId,
+        worldTimeMs,
+        transitions: [{ entity: "contract", id: o.contractId, from: "accepted", to: o.to }],
+      }).status;
+    }
     if (o.t === "accept") {
       const c = o.contract;
       this.#p.world.offerContract({
         id: c.id,
         depotStation: c.from,
         destinationStation: c.to,
-        cargo: c.cargo,
-        quantity: 1,
+        cargo: c.commodity ?? c.cargo,
+        quantity: c.quantity ?? 1,
         quotedPay: Math.max(0, Math.round(c.pay)),
         offeredWorldMs: worldTimeMs,
         deadlineWorldMs: worldTimeMs + Math.round(c.targetSeconds * 1000),

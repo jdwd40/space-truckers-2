@@ -9,8 +9,11 @@
  *   available  on the shelf and free to use. Only this is consumed, and only this is offered for a job.
  *   reserved   set aside for an accepted job. Still in the store (it counts against capacity) but never consumed.
  *   incoming   on the road to this colony. Not stock: it cannot be consumed or offered until it arrives.
- * What a job does with these (reserving on acceptance, loading, settling, cancelling) belongs to #57; the four
- * primitives here (`reserve`, `release`, `dispatch`, `arrive`) are the accounting it builds on.
+ *   claimed    room at this colony promised to an accepted job that has not loaded yet (#57): the demand it will fill.
+ *              Not stock either; it holds the room against capacity so two jobs cannot both fill the same shortage.
+ * What a job does with these (reserving on acceptance, loading, settling, cancelling) is src/freight.ts (#57); the
+ * primitives here (`reserve`, `release`, `claim`, `unclaim`, `dispatch`, `arrive`, `writeOff`) are the accounting it
+ * builds on. None of them creates units: `writeOff` is the only one that destroys any, for a load lost on the road.
  */
 import { COLONIES, PROFILES, type Commodity, type StockProfile } from './colonies';
 import type { WorldSystem } from './multiplayer/lifecycle';
@@ -33,6 +36,7 @@ interface Slot {
   available: number;
   reserved: number;
   incoming: number;
+  claimed: number;
   /** thousandths of consumption that could not be met, running total */
   unmet: number;
   /** consumption was short in the last cycle that ran */
@@ -50,10 +54,12 @@ export interface StockView {
   available: number;
   reserved: number;
   incoming: number;
+  /** room promised to accepted jobs not yet loaded (#57) */
+  claimed: number;
   /** available + reserved: what the store holds */
   held: number;
   capacity: number;
-  /** room left for a delivery: capacity less held and incoming */
+  /** room left for a new job to fill: capacity less held, incoming and claimed. What freight (#57) offers to deliver. */
   free: number;
   target: number;
   /** units still wanted to reach the target, counting nothing reserved or incoming: 0 at or above it */
@@ -81,7 +87,9 @@ export interface EconomyCheckpoint {
   carry: number;
   /** cycles run since the world began */
   cycles: number;
-  slots: { station: string; commodity: Commodity; available: number; reserved: number; incoming: number; unmet: number; short: boolean; recovered: number; output: number }[];
+  slots: { station: string; commodity: Commodity; available: number; reserved: number; incoming: number; claimed?: number; unmet: number; short: boolean; recovered: number; output: number }[];
+  /** thousandths of a unit made and used since the world began: with what is held and lost, the whole account */
+  made?: number; used?: number;
 }
 
 const units = (milli: number) => Math.floor(milli / MILLI);
@@ -105,6 +113,8 @@ export class Economy {
   private order: string[] = [];
   private carry = 0;
   private cycles = 0;
+  private made = 0;
+  private used = 0;
 
   constructor(profiles: Readonly<Record<string, readonly StockProfile[]>> = PROFILES) {
     for (const station of Object.keys(profiles)) {
@@ -113,7 +123,7 @@ export class Economy {
         validateProfile(p, `${station}/${p.commodity}`);
         if (seen.has(p.commodity)) throw new Error(`${station}/${p.commodity}: listed twice`);
         seen.add(p.commodity);
-        this.slots.set(key(station, p.commodity), { profile: p, available: p.start * MILLI, reserved: 0, incoming: 0, unmet: 0, short: false, recovered: 0, output: MILLI });
+        this.slots.set(key(station, p.commodity), { profile: p, available: p.start * MILLI, reserved: 0, incoming: 0, claimed: 0, unmet: 0, short: false, recovered: 0, output: MILLI });
         this.order.push(key(station, p.commodity));
       }
     }
@@ -121,6 +131,16 @@ export class Economy {
 
   /** world milliseconds the economy has been advanced by, in whole cycles */
   get elapsedMs() { return this.cycles * CYCLE_MS; }
+  /**
+   * The whole account, in thousandths of a unit: what every store holds (available, reserved and incoming, which no
+   * primitive here creates or destroys), and what production has made and consumption used since the world began.
+   * held - made + used is constant but for units written off (#57).
+   */
+  totals(): { held: number; made: number; used: number } {
+    let held = 0;
+    for (const s of this.slots.values()) held += s.available + s.reserved + s.incoming;
+    return { held, made: this.made, used: this.used };
+  }
   get cycleCount() { return this.cycles; }
 
   /**
@@ -159,11 +179,11 @@ export class Economy {
   private cycle(s: Slot): void {
     const p = s.profile;
     const make = Math.floor(perCycle(p.produce) * s.output / MILLI);
-    if (make > 0) s.available += Math.min(make, Math.max(0, p.capacity * MILLI - s.available - s.reserved));
+    if (make > 0) { const added = Math.min(make, Math.max(0, p.capacity * MILLI - s.available - s.reserved)); s.available += added; this.made += added; }
     const use = perCycle(p.consume);
     if (use > 0) {
       const taken = Math.min(s.available, use);
-      s.available -= taken;
+      s.available -= taken; this.used += taken;
       const missed = use - taken;
       if (missed > 0) { s.unmet = Math.min(UNMET_LIMIT, s.unmet + missed); s.short = true; }
       else if (s.short) { s.short = false; s.recovered++; }
@@ -203,15 +223,52 @@ export class Economy {
     return true;
   }
 
-  /** load reserved units and send them: they leave the source and show as incoming at the destination */
+  /**
+   * Promise room for whole units a job will bring (#57): the destination's demand, set aside with the goods at the
+   * source so the two are reserved as one. False, changing nothing, if the store has not that much room free.
+   */
+  claim(station: string, commodity: Commodity, qty: number): boolean {
+    const s = this.slot(station, commodity);
+    const m = whole(qty) * MILLI;
+    if (m <= 0 || m > this.room(s)) return false;
+    s.claimed += m;
+    return true;
+  }
+
+  /** give promised room back (a job cancelled before loading). False if fewer are claimed. */
+  unclaim(station: string, commodity: Commodity, qty: number): boolean {
+    const s = this.slot(station, commodity);
+    const m = whole(qty) * MILLI;
+    if (m <= 0 || m > s.claimed) return false;
+    s.claimed -= m;
+    return true;
+  }
+
+  /**
+   * Load reserved units and send them: they leave the source and show as incoming at the destination, taking the
+   * room a claim promised them (a load without a claim needs the room to be free).
+   */
   dispatch(from: string, to: string, commodity: Commodity, qty: number): boolean {
     const src = this.slot(from, commodity), dst = this.slot(to, commodity);
     const m = whole(qty) * MILLI;
     if (m <= 0 || m > src.reserved) return false;
-    if (dst.available + dst.reserved + dst.incoming + m > dst.profile.capacity * MILLI) return false;
-    src.reserved -= m; dst.incoming += m;
+    const claimed = Math.min(m, dst.claimed);
+    if (m - claimed > this.room(dst)) return false;
+    src.reserved -= m; dst.claimed -= claimed; dst.incoming += m;
     return true;
   }
+
+  /** units on the road that will never arrive (lost, confiscated): they leave the books. Returns the units written off. */
+  writeOff(to: string, commodity: Commodity, qty: number): number {
+    const dst = this.slot(to, commodity);
+    const m = Math.min(whole(qty) * MILLI, dst.incoming);
+    if (m <= 0) return 0;
+    dst.incoming -= m;
+    return units(m);
+  }
+
+  /** room not yet spoken for, in thousandths */
+  private room(s: Slot): number { return Math.max(0, s.profile.capacity * MILLI - s.available - s.reserved - s.incoming - s.claimed); }
 
   /** incoming units reach the dock and become available. Returns the units kept: none are made, none lost to overflow. */
   arrive(to: string, commodity: Commodity, qty: number): number {
@@ -231,8 +288,8 @@ export class Economy {
     const availableU = units(s.available);
     return {
       commodity, role: p.produce > 0 ? 'producer' : 'consumer',
-      available: availableU, reserved: units(s.reserved), incoming: units(s.incoming), held: units(held),
-      capacity: p.capacity, free: Math.max(0, units(p.capacity * MILLI - held - s.incoming)),
+      available: availableU, reserved: units(s.reserved), incoming: units(s.incoming), claimed: units(s.claimed), held: units(held),
+      capacity: p.capacity, free: units(this.room(s)),
       target: p.target, wanted: Math.max(0, p.target - availableU), spare: Math.max(0, availableU - p.target),
       producePerHour: produce, consumePerHour: consume,
       hoursOfCover: consume > 0 ? Math.round((s.available / MILLI / consume) * 10) / 10 : null,
@@ -253,11 +310,11 @@ export class Economy {
 
   checkpoint(): EconomyCheckpoint {
     return {
-      v: ECONOMY_VERSION, carry: this.carry, cycles: this.cycles,
+      v: ECONOMY_VERSION, carry: this.carry, cycles: this.cycles, made: this.made, used: this.used,
       slots: this.order.map((k) => {
         const s = this.slots.get(k)!;
         const [station, commodity] = k.split('/') as [string, Commodity];
-        return { station, commodity, available: s.available, reserved: s.reserved, incoming: s.incoming, unmet: s.unmet, short: s.short, recovered: s.recovered, output: s.output };
+        return { station, commodity, available: s.available, reserved: s.reserved, incoming: s.incoming, claimed: s.claimed, unmet: s.unmet, short: s.short, recovered: s.recovered, output: s.output };
       }),
     };
   }
@@ -273,12 +330,15 @@ export class Economy {
     const int = (n: unknown, lo: number, hi: number, fallback: number) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(lo, Math.min(hi, Math.round(n))) : fallback);
     this.carry = int(d.carry, 0, CYCLE_MS - 1, 0);
     this.cycles = int(d.cycles, 0, Number.MAX_SAFE_INTEGER, 0);
+    this.made = int(d.made, 0, Number.MAX_SAFE_INTEGER, 0);
+    this.used = int(d.used, 0, Number.MAX_SAFE_INTEGER, 0);
     for (const e of d.slots) {
       if (!e || !this.has(e.station, e.commodity)) continue;
       const s = this.slot(e.station, e.commodity), cap = s.profile.capacity * MILLI;
       s.available = int(e.available, 0, cap, s.available);
       s.reserved = int(e.reserved, 0, cap - s.available, 0);
       s.incoming = int(e.incoming, 0, cap - s.available - s.reserved, 0);
+      s.claimed = int(e.claimed, 0, cap - s.available - s.reserved - s.incoming, 0);
       s.unmet = int(e.unmet, 0, UNMET_LIMIT, 0);
       s.short = e.short === true;
       s.recovered = int(e.recovered, 0, Number.MAX_SAFE_INTEGER, 0);

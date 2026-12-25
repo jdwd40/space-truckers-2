@@ -41,6 +41,8 @@ export type Action =
   | { k: 'brake' }
   | { k: 'lane'; d: -1 | 1 }
   | { k: 'accept'; job: string }
+  /** give the current contract up (#57): before loading the goods are released, after it the load is written off */
+  | { k: 'cancel' }
   | { k: 'quote'; ok: boolean }
   | { k: 'waypoint'; x: number; y: number }
   | { k: 'unwaypoint' }
@@ -65,8 +67,8 @@ export const IDENTITY_FIELDS = ['account', 'accountId', 'user', 'userId', 'drive
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isInt = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= lo && v <= hi;
 const isNum = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
-/** a job on a board is named `<from>-<to>` by station id */
-export const JOB_ID = /^[a-z]{2,16}-[a-z]{2,16}$/;
+/** a job on a board is a freight contract id (`c_` and a UUID, #57) or a solo board's `<from>-<to>` by station id */
+export const JOB_ID = /^(c_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z]{2,16}-[a-z]{2,16})$/;
 
 export type Parsed = { ok: true; msg: ClientMsg } | { ok: false; code: RefusalCode; why: string; seq: number | null };
 
@@ -86,6 +88,7 @@ function parseAction(a: unknown): Action | string {
     case 'brake': return extra([]) ?? { k: 'brake' };
     case 'lane': return extra(['d']) ?? (a.d === -1 || a.d === 1 ? { k: 'lane', d: a.d } : 'lane d must be -1 or 1');
     case 'accept': return extra(['job']) ?? (typeof a.job === 'string' && JOB_ID.test(a.job) ? { k: 'accept', job: a.job } : 'accept needs a job id');
+    case 'cancel': return extra([]) ?? { k: 'cancel' };
     case 'quote': return extra(['ok']) ?? (typeof a.ok === 'boolean' ? { k: 'quote', ok: a.ok } : 'quote ok must be true or false');
     case 'waypoint': return extra(['x', 'y']) ?? (isNum(a.x, -1e6, 1e6) && isNum(a.y, -1e6, 1e6) ? { k: 'waypoint', x: a.x, y: a.y } : 'waypoint needs x and y');
     case 'unwaypoint': return extra([]) ?? { k: 'unwaypoint' };
