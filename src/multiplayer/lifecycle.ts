@@ -2,7 +2,7 @@
  * What the authority hands its host to keep (#49): one-time outcomes to commit, each seat's lasting state, and the
  * world's checkpoint. Plain JSON throughout, so it crosses the engine boundary and lands in the database as text.
  *
- * - An outcome (a contract taken, money paid or charged) is committed by the host as it happens, exactly once: its
+ * - An outcome (a contract taken, money paid or charged, a police shift started or ended) is committed by the host as it happens, exactly once: its
  *   `eventId` names the game event, and world time never runs back behind a committed outcome (see `minTick` in
  *   `Authority.restore`), so an id is never reused.
  * - A seat's state is saved with every outcome and every disconnect, and with the whole world at each checkpoint. It may
@@ -32,6 +32,13 @@ export interface SeatState {
   waypoint: [number, number] | null;
   odo: number;
   epoch: number;
+  /**
+   * on a police shift (#60): the department vehicle issued, and the truck's tank as it was parked at HQ. Absent in a
+   * seat kept before #60, which reads as off duty. Committed with the `role` outcome that changed it.
+   */
+  duty?: { vehicle: string; truckFuel: number } | null;
+  /** the HQ desk has been seen on this visit and the rig is leaving it (it does not stop there again) */
+  hqDone?: boolean;
 }
 
 /** the world apart from its seats: the clock, what quiet steps have left over, signal phases, passengers waiting */
@@ -63,6 +70,10 @@ export type Outcome = (
       reason: 'delivery' | 'fine' | 'fare' | 'services';
       /** delivery: the contract it settles */
       contractId: string | null;
+    }
+  | {
+      /** a career change at the Police HQ desk (#60): a shift started in department vehicle `vehicle`, or ended */
+      t: 'role'; key: string; eventId: string; tick: number; role: 'trucker' | 'officer'; vehicle: string | null;
     })
   & {
     /**

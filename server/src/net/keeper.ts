@@ -2,7 +2,10 @@
 //
 // - Outcomes (a contract taken, money paid or charged) commit as they happen,
 //   each in one transaction with its seat, exactly once: the settlement's
-//   event ID is the game event, so a repeat is a no-op.
+//   event ID is the game event, so a repeat is a no-op. A police shift started
+//   or ended at the HQ desk (#60) commits the same way: the account's role and
+//   issued vehicle with the seat that carries the duty, never one without the
+//   other; a repeat finds the role already set and changes nothing.
 // - A disconnect saves its seat at once, so the grace period it starts
 //   survives a crash.
 // - A checkpoint saves the world and every seat in one transaction, with the
@@ -11,6 +14,7 @@
 //   ledger and the contracts table, not from the checkpoint.
 // - World time stops while the server is down. A downtime catch-up, if
 //   configured, is applied once per downtime and recorded with its checkpoint.
+import { CareerError } from "../careers.ts";
 import type { Persistence } from "../index.ts";
 import { SettlementError, type LedgerEntryInput, type Transition } from "../settlement.ts";
 import type { WorldStep } from "../world.ts";
@@ -25,7 +29,7 @@ export interface KeeperOptions {
   readonly now?: () => number;
   /** Test-only: runs inside a checkpoint's transaction, before it commits. */
   readonly beforeCheckpointCommit?: (step: WorldStep) => void;
-  /** Reports an outcome the database refused; the world keeps running. */
+  /** Reports an outcome the books or the careers refused; the world keeps running. */
   readonly onRefused?: (outcome: EngineOutcome, err: Error) => void;
 }
 
@@ -80,7 +84,16 @@ export class WorldKeeper implements WorldKeeping {
           contractId = null;
         }
       }
-      seats.push({ ...ss, contractId, st: { ...ss.st, money: careers.trucker.funds, job } });
+      // a shift is as the careers record it (#60); the seat committed with the role change agrees unless edited by hand
+      let st: EngineSeatState["st"] = { ...ss.st, money: careers.trucker.funds, job };
+      let duty = ss.duty ?? null;
+      if (careers.role === "trucker" && duty) {
+        st = { ...st, fuel: duty.truckFuel };
+        duty = null;
+      } else if (careers.role === "officer" && careers.officer.issuedVehicle && duty?.vehicle !== careers.officer.issuedVehicle) {
+        duty = { vehicle: careers.officer.issuedVehicle, truckFuel: duty?.truckFuel ?? (typeof st["fuel"] === "number" ? st["fuel"] : 1) };
+      }
+      seats.push({ ...ss, contractId, st, duty });
     }
     const base: EngineWorldState = world ?? { v: 1, tick: 0, clk: 0, quietCarryMs: 0, signals: [], pax: [], systems: {} };
     // seats saved before any checkpoint (a crash in the first interval) come back in a world of the configured seed
@@ -96,7 +109,7 @@ export class WorldKeeper implements WorldKeeping {
    */
   commit(engine: Engine, outcomes: readonly EngineOutcome[]): void {
     const counts = { committed: 0, repeated: 0, refused: 0 };
-    const refusals: [EngineOutcome, SettlementError][] = [];
+    const refusals: [EngineOutcome, Error][] = [];
     this.#p.store.transaction(() => {
       const seats = new Map<string, { state: EngineSeatState | null; worldMs: number }>();
       for (const o of outcomes) {
@@ -104,7 +117,7 @@ export class WorldKeeper implements WorldKeeping {
           const status = this.#p.store.savepoint(() => this.#apply(o));
           counts[status === "already-applied" ? "repeated" : "committed"]++;
         } catch (err) {
-          if (!(err instanceof SettlementError)) throw err;
+          if (!(err instanceof SettlementError || err instanceof CareerError)) throw err;
           counts.refused++;
           refusals.push([o, err]);
         }
@@ -167,6 +180,10 @@ export class WorldKeeper implements WorldKeeping {
   #apply(o: EngineOutcome): "applied" | "already-applied" {
     const accountId = accountOf(o.key);
     const worldTimeMs = o.tick * TICK_MS;
+    if (o.t === "role") {
+      const status = this.#p.careers.changeRoleInTransaction(accountId, { role: o.role, vehicle: o.vehicle });
+      return status === "repeated" ? "already-applied" : "applied";
+    }
     if (o.t === "accept") {
       const c = o.contract;
       this.#p.world.offerContract({

@@ -14,6 +14,7 @@ import { Sim, STEP, newDriverState, type Driver, type DriverState, type SimEvent
 import { CHECKPOINT_VERSION, type Checkpoint, type Outcome, type SeatState, type WorldState, type WorldSystem } from './lifecycle';
 import { ColonyEconomy, type Economy } from '../economy';
 import type { Job } from '../sim/rules';
+import { fleetFor, fleetVehicle, lockedReason, rankName, type OfficerStanding } from '../sim/fleet';
 import type { Seg } from '../network';
 import type { Veh } from '../traffic';
 import type { Incident } from '../incidents';
@@ -21,7 +22,7 @@ import { INTEREST, selectInterest } from './interest';
 import {
   PROTOCOL, LIMITS, FLAG, NO_PEND, VTYPES, VSTATES, q, netFingerprint, parseClientMessage,
   type Action, type ClientMsg, type EvWire, type IncRec, type MetaTuple, type RefusalCode, type RigRec, type SelfRec,
-  type ServerMsg, type Snap, type VehTuple, type Welcome,
+  type ServerMsg, type Snap, type VehTuple, type Welcome, type HQDesk,
 } from './protocol';
 
 export interface AuthorityOptions {
@@ -37,7 +38,13 @@ export interface AuthorityOptions {
 }
 
 /** who a seat is: an account's public name and where its rig first appears */
-export interface SeatProfile { name: string; money?: number; station?: string }
+export interface SeatProfile {
+  name: string; money?: number; station?: string;
+  /** the officer career's standing, for the HQ desk's fleet (#60) */
+  officer?: OfficerStanding;
+  /** the department vehicle issued for a shift under way: the driver rejoins on duty, at the HQ desk */
+  duty?: string | null;
+}
 
 interface Queued { seq: number; tick: number; a: Action }
 
@@ -61,6 +68,8 @@ export class Seat {
   known = new Map<number, number>();
   /** the job board on offer, for checking an accepted job */
   offered: Job[] | null = null;
+  /** the officer career's standing, as the server last told it (#60) */
+  officer: OfficerStanding = { rank: 0, reputation: 0 };
   /** distance driven, and the count of times the authority moved the rig outright */
   odo = 0; epoch = 0;
   /** the route last sent, as a signature */
@@ -137,22 +146,37 @@ export class Authority {
       if (profile.money !== undefined && Number.isFinite(profile.money)) st.money = Math.max(0, profile.money);
       const at = this.sim.net.byId[profile.station ?? 'harbor'] ?? this.sim.net.byId.harbor;
       const driver = this.sim.addDriver(key, st, at);
+      driver.hqDesk = true;
       seat = new Seat(key, profile.name, driver);
       seat.moneySeen = st.money;
-      this.clearOfRigs(driver.veh, at.dep);
+      // the standing first: the desk a rejoining officer is parked at is offered with it
+      if (profile.officer) seat.officer = { rank: Math.max(0, Math.floor(profile.officer.rank)), reputation: Math.floor(profile.officer.reputation) };
       this.seats.set(key, seat);
-      st.mode = 'board';
-      driver.openFirstBoard();
+      const hq = this.sim.net.policeHQs[0];
+      if (profile.duty && fleetVehicle(profile.duty) && hq) {
+        // a shift the career records but no kept seat carries (a world started afresh): back in the patrol car at the
+        // HQ desk, the truck parked there. Its tank was never kept apart from the seat, so it is the new seat's (full);
+        // a seat kept by #49 comes back through `restore`, with the tank it was parked with
+        driver.duty = { vehicle: profile.duty, truckFuel: st.fuel };
+        this.sim.issueVehicle(driver, 'patrol');
+        this.sim.parkAtHQ(driver, hq);
+      } else {
+        this.clearOfRigs(driver.veh, at.dep);
+        st.mode = 'board';
+        driver.openFirstBoard();
+      }
       this.collect(seat);
     }
     if (seat.driver.held) this.release(seat);
+    if (profile.officer) seat.officer = { rank: Math.max(0, Math.floor(profile.officer.rank)), reputation: Math.floor(profile.officer.reputation) };
     seat.connected = true; seat.ready = false; seat.graceUntil = null; seat.rev++;
     seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = '';
     seat.tokens = LIMITS.inputBurst; seat.refusals = 0;
-    // a board still open is shown again to the new connection
+    // a board still open is shown again to the new connection; so is the HQ desk the rig is standing at
     if (seat.driver.st.mode === 'board' && seat.driver.station && !seat.ev.some((e) => e.kind === 'board')) {
       seat.driver.openFirstBoard(); this.collect(seat);
     }
+    if (seat.driver.pstate === 'hq' && !seat.ev.some((e) => e.kind === 'hqDesk')) seat.ev.push({ kind: 'hqDesk', desk: this.desk(seat) });
     return this.welcome(seat);
   }
 
@@ -262,6 +286,8 @@ export class Authority {
     const d = seat.driver, p = d.veh;
     this.sim.releaseDriver(d);
     if (d.pstate === 'docked' && d.station) { this.clearOfRigs(p, d.station.dep); return; }
+    // standing at the HQ desk: it stays at the desk (#60)
+    if (d.pstate === 'hq') return;
     const clear = (seg: Seg, s: number, lane: number) => !seg.veh.some((o) => o !== p && !o.dead && o.lane === lane && s > o.s - o.totLen - 40 && s - p.totLen < o.s + 40);
     if (clear(p.seg, p.s, p.lane)) return;
     for (let ahead = 0; ahead <= 6; ahead++) for (let lane = p.seg.lanes - 1; lane >= 0; lane--) {
@@ -410,6 +436,28 @@ export class Authority {
       case 'quote': if (d.pstate !== 'repair') why = 'no quote to answer'; else d.answerQuote(a.ok); break;
       case 'waypoint': if (st.mode !== 'drive' || !d.setWaypoint(a.x, a.y)) why = 'no road there'; break;
       case 'unwaypoint': if (!d.waypoint) why = 'no waypoint set'; else d.clearWaypoint(); break;
+      case 'duty': {
+        why = a.on ? this.startBlockers(seat, a.fleet)[0] ?? null : this.endBlockers(seat)[0] ?? null;
+        if (why) break;
+        if (a.on) d.startDuty(a.fleet); else d.endDuty();
+        // the career change is an outcome, committed with the seat as it stands at the end of this tick (#49): until then
+        // the host sends this driver no snapshot and no welcome, so nobody sees a shift the database might not keep
+        seat.rev++;
+        this.outcomes.push({
+          t: 'role', key: seat.key, eventId: `role:${seat.key}:${this.tick}:${seat.rev}`, tick: this.tick,
+          role: a.on ? 'officer' : 'trucker', vehicle: a.on ? a.fleet : null,
+        });
+        break;
+      }
+      case 'leaveHQ': if (d.pstate !== 'hq') why = 'not at the Police HQ desk'; else d.leaveHQ(); break;
+      case 'toHQ': {
+        const hq = this.sim.net.policeHQs[0];
+        if (!hq || !d.hqDesk) why = 'there is no Police HQ desk here';
+        else if (st.mode !== 'board' || !d.station || d.pstate !== 'docked') why = 'leave for Police HQ from a job board';
+        else if (st.job) why = 'you have a contract';
+        else { seat.offered = null; d.departForHQ(hq); }
+        break;
+      }
       case 'policy': if (st.mode !== 'drive' || !st.job) why = 'no contract to route'; else if (!d.setRoutePolicy(a.p)) why = 'unknown route policy'; break;
       case 'unpolicy': if (d.routePolicy === null) why = 'no route policy chosen'; else d.setRoutePolicy(null); break;
     }
@@ -439,8 +487,57 @@ export class Authority {
       // the solo save, telemetry and the shared lay-bys are not a driver's events here
       case 'save': case 'track': case 'paxChanged': return null;
       case 'repairQuote': return { kind: 'repairQuote', quote: e.quote };
+      case 'hqDesk': return { kind: 'hqDesk', desk: this.desk(seat) };
       default: return e;
     }
+  }
+
+  // ------------------------------------------------------------------ Police HQ (#60)
+
+
+  /**
+   * A driver's open police cases (inspections, arrests: #61 onwards). A shift cannot end with one open; there are none
+   * until those issues add them.
+   */
+  openCases: (key: string) => string[] = () => [];
+
+  /** why a shift cannot start here now in vehicle `vehicle` (or any vehicle, when it is not given): empty when it can */
+  private startBlockers(seat: Seat, vehicle?: string): string[] {
+    const d = seat.driver, st = d.st, why: string[] = [];
+    if (d.duty) return ['already on duty'];
+    if (!d.atHQDesk()) return ['start a shift at the Police HQ desk, with the rig parked'];
+    if (this.sim.inc.playerIncident(d.veh)) why.push('not while your rig is part of an incident');
+    // ADR 0002: trucker to officer is refused while a contract is accepted or cargo is aboard
+    if (st.job) why.push(st.job.stage === 'deliver' ? `deliver your ${st.job.cargo} first: a shift never starts with cargo aboard` : `finish or hand back your ${st.job.cargo} contract first`);
+    if (st.pax > 0) why.push('drop your passengers at a station first');
+    if (vehicle !== undefined) {
+      const v = fleetVehicle(vehicle);
+      if (!v) why.push('the department has no such vehicle');
+      else { const locked = lockedReason(v, seat.officer); if (locked) why.push(`${v.name} is locked: ${locked}`); }
+    }
+    return why;
+  }
+  /** why the shift under way cannot end here now: empty when it can */
+  private endBlockers(seat: Seat): string[] {
+    const d = seat.driver;
+    if (!d.duty) return ['not on duty'];
+    if (!d.atHQDesk()) return ['end your shift at the Police HQ desk, with the patrol car parked'];
+    const why: string[] = [];
+    if (this.sim.inc.playerIncident(d.veh)) why.push('not while your patrol car is part of an incident');
+    for (const c of this.openCases(seat.key)) why.push(`close your open case first: ${c}`);
+    return why;
+  }
+  /** the HQ desk as offered to this driver now */
+  private desk(seat: Seat): HQDesk {
+    const d = seat.driver;
+    return {
+      hq: d.veh.seg.hq?.name ?? 'Police HQ',
+      role: d.duty ? 'officer' : 'trucker',
+      duty: d.duty?.vehicle ?? null,
+      rank: rankName(seat.officer.rank), reputation: seat.officer.reputation,
+      fleet: fleetFor(seat.officer),
+      blockers: d.duty ? this.endBlockers(seat) : this.startBlockers(seat),
+    };
   }
 
   /** the odometer, and the epoch whenever the rig was moved outright rather than driven */
@@ -491,6 +588,7 @@ export class Authority {
       st: JSON.parse(JSON.stringify(d.st)) as DriverState,
       waypoint: d.waypoint ? [d.waypoint.x, d.waypoint.y] : null,
       odo: seat.odo, epoch: seat.epoch,
+      duty: d.duty ? { ...d.duty } : null, hqDone: d.hqDone,
     };
   }
 
@@ -538,9 +636,19 @@ export class Authority {
       seat.rev = ss.rev + 1; seat.contractId = st.job ? ss.contractId : null; seat.moneySeen = st.money;
       seat.odo = ss.odo; seat.epoch = ss.epoch + 1;
       seat.graceUntil = ss.connected ? this.tick + this.graceTicks : ss.graceUntil !== null && ss.graceUntil > this.tick ? ss.graceUntil : null;
+      d.hqDesk = true;
+      // on a shift (#60): back in the patrol car, with the truck's tank as it was parked
+      if (ss.duty && fleetVehicle(ss.duty.vehicle)) {
+        d.duty = { vehicle: ss.duty.vehicle, truckFuel: Math.max(0, Math.min(1, ss.duty.truckFuel)) };
+        this.sim.issueVehicle(d, 'patrol');
+      }
+      const hq = net.policeHQs[0];
       if (ss.pstate === 'docked' && station) {
         d.pstate = 'docked'; d.station = station;
         this.clearOfRigs(d.veh, station.dep);
+      } else if (ss.pstate === 'hq' && hq) {
+        // standing at the HQ desk: back at the desk, which is offered again on joining
+        this.sim.parkAtHQ(d, hq);
       } else {
         const seg = net.segs[ss.place.seg];
         if (seg) {
@@ -550,6 +658,7 @@ export class Authority {
         }
         d.pstate = 'drive'; d.station = null;
         st.mode = 'drive'; st.braking = true; st.speedSet = 0;
+        d.hqDone = !!ss.hqDone;
       }
       d.refreshRig();
       if (ss.waypoint && st.mode === 'drive') d.setWaypoint(ss.waypoint[0], ss.waypoint[1]);
@@ -592,7 +701,7 @@ export class Authority {
       const v = other.driver.veh;
       rigs.push({
         id: v.id, name: other.name, seg: this.segOf(v), s: q(v.s), lat: q(v.lat), v: q(v.v), lane: v.lane,
-        pend: v.pend ?? NO_PEND, sig: v.sig, flags: this.flags(v), state: VSTATES.indexOf(v.state), trailers: [...v.trailers],
+        pend: v.pend ?? NO_PEND, sig: v.sig, flags: this.flags(v), state: VSTATES.indexOf(v.state), trailers: [...v.trailers], patrol: v.livery === 'patrol',
       });
     }
     // other ships around this rig (#53): everything near in every snapshot, the ring beyond thinned, within the cap
@@ -639,6 +748,7 @@ export class Authority {
       nav: d.nav, hazardMsg: d.hazardMsg, limit: d.limit, remain: d.remain, redAhead: d.redAhead, autoHold: d.autoHold,
       routeDiverted: d.routeDiverted, waypoint: d.waypoint ? [d.waypoint.x, d.waypoint.y] : null, quote: d.quote, armed: !!d.armed,
       policy: d.routePolicy, bayDone: d.bayDone, slotS: d.laybySlot ? d.laybySlot.s : null,
+      duty: d.duty?.vehicle ?? null, hqDone: d.hqDone,
     };
     if (routeSig !== seat.routeSig) {
       seat.routeSig = routeSig; seat.routeV++;

@@ -31,6 +31,7 @@ describe("account create, authenticate, resume and sign out", () => {
         underworldReputation: 0,
         station: "harbor",
         vehicles: [{ id: `rig_${s.accountId}_1`, model: "starter" }],
+        parkedRig: null,
       },
       officer: { funds: 0, professionalReputation: 0, rank: 0, issuedVehicle: null },
     });

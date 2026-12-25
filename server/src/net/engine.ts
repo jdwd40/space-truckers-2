@@ -9,6 +9,10 @@ export interface SeatProfile {
   readonly name: string;
   readonly money?: number;
   readonly station?: string;
+  /** The officer career's standing: which department vehicles the HQ desk offers (#60). */
+  readonly officer?: { readonly rank: number; readonly reputation: number };
+  /** The department vehicle issued for a shift under way: the driver rejoins on duty at HQ. */
+  readonly duty?: string | null;
 }
 
 export interface ReceiveResult {
@@ -30,6 +34,8 @@ export interface EngineSeatState {
   readonly graceUntil: number | null;
   readonly contractId: string | null;
   readonly st: { money: number; job: unknown; [k: string]: unknown };
+  /** On a police shift (#60): the department vehicle and the parked truck's tank. */
+  readonly duty?: { readonly vehicle: string; readonly truckFuel: number } | null;
   readonly [k: string]: unknown;
 }
 
@@ -60,6 +66,15 @@ export type EngineOutcome = (
       readonly amount: number;
       readonly reason: string;
       readonly contractId: string | null;
+    }
+  | {
+      /** a career change at the Police HQ desk (#60): a shift started in department vehicle `vehicle`, or ended */
+      readonly t: "role";
+      readonly key: string;
+      readonly eventId: string;
+      readonly tick: number;
+      readonly role: "trucker" | "officer";
+      readonly vehicle: string | null;
     }) & {
     /** the seat at the end of the tick the outcome happened in, to commit with it */
     readonly seat?: EngineSeatState;
