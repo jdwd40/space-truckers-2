@@ -85,3 +85,6 @@ export function sirenLevel(own: { x: number; y: number }, ships: Iterable<{ x: n
   }
   return Math.max(0, Math.min(1, level));
 }
+
+/** how an officer's car's roof lamps are drawn, in world units: each lamp's radius, and how far its colour spills with the lights and with the siren */
+export const PATROL_LAMP = { r: 4.2, glow: 48, sirenGlow: 76 } as const;

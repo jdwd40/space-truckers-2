@@ -23,7 +23,7 @@ import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type R
 import { STATION_R } from './sim/dock';
 import { mpSession, createClient } from './multiplayer/session';
 import type { NetClient } from './multiplayer/client';
-import { roofLamp, sirenLevel, type PatrolMove } from './sim/patrol';
+import { PATROL_LAMP, roofLamp, sirenLevel, type PatrolMove } from './sim/patrol';
 
 // the rules behind these moved to the simulation; the names stay for the code that imports them from here
 export { STATION_R } from './sim/dock';
@@ -958,10 +958,25 @@ export class WorldScene extends Phaser.Scene {
       }
       // the roof lamp: a patrol AI ship's always, an officer's car's while its emergency lights are on (#61)
       const lamp = roofLamp(v);
-      if (lamp?.kind === 'police') {
+      if (lamp?.kind === 'police' && v.type !== 'police') {
+        // an officer's car: a red and a blue lamp side by side on the roof, flashing in turn, each throwing its colour
+        // onto the road; brighter and wider with the siren, and plain to see at driving zoom
+        const b = Math.floor(this.clk * (lamp.strong ? 7 : 5) + v.id) % 2, off = hw * 0.6;
+        const glow = lamp.strong ? PATROL_LAMP.sirenGlow : PATROL_LAMP.glow;
+        for (const side of [-1, 1]) {
+          const on = (side > 0 ? 1 : 0) === b, col = side < 0 ? 0xff1a2e : 0x2a66ff;
+          const lx = c0.x + fnx * off * side, ly = c0.y + fny * off * side;
+          // the colour thrown on the road, out to the lamp's own side; the lamp that is off keeps a faint wash
+          const gx = lx + fnx * glow * 0.45 * side, gy = ly + fny * glow * 0.45 * side;
+          gl.soft(gx, gy, glow, col, (on ? (lamp.strong ? 1 : 0.85) : 0.18) * v.alpha);
+          if (on) { gl.soft(gx, gy, glow * 0.6, col, 0.9 * v.alpha); gl.soft(lx, ly, glow * 0.3, 0xffffff, 0.55 * v.alpha); }
+          gl.dot(lx, ly, PATROL_LAMP.r, on ? col : 0x1a1f33, (on ? 1 : 0.85) * v.alpha);
+          if (on) gl.dot(lx, ly, PATROL_LAMP.r * 0.5, 0xffffff, 0.95 * v.alpha);
+        }
+      } else if (lamp?.kind === 'police') {
         const b = Math.floor(this.clk * 5 + v.id) % 2;
-        gl.dot(c0.x, c0.y, lamp.strong ? 5 : 6, b ? 0xff3344 : 0x3366ff, lamp.strong ? 0.9 : v.type === 'police' ? 0.45 : 0.75);
-        if (lamp.strong || v.type !== 'police') gl.soft(c0.x, c0.y, lamp.strong ? 18 : 12, b ? 0xff3344 : 0x3366ff, lamp.strong ? 0.35 : 0.25);
+        gl.dot(c0.x, c0.y, v.siren ? 5 : 6, b ? 0xff3344 : 0x3366ff, v.siren ? 0.9 : 0.45);
+        if (v.siren) gl.soft(c0.x, c0.y, 18, b ? 0xff3344 : 0x3366ff, 0.35);
       } else if (lamp) {
         if (blinkOn) { gl.dot(c0.x, c0.y, 4, 0xffb020, 0.85); gl.soft(c0.x, c0.y, 14, 0xffb020, 0.3); }
       }
