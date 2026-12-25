@@ -45,11 +45,17 @@ export function run(sc: Scene, seconds: number, each?: (t: number) => boolean | 
   const p = sc.p;
   let maxJump = 0;
   for (let i = 0, n = Math.round(seconds / STEP); i < n; i++) {
-    const x = p.x, y = p.y;
+    const was = mid(p);
     sc.sim.step(STEP);
     sc.sim.events.length = 0;
-    maxJump = Math.max(maxJump, Math.hypot(p.x - x, p.y - y));
+    const now = mid(p);
+    maxJump = Math.max(maxJump, Math.hypot(now.x - was.x, now.y - was.y));
     if (each?.(i * STEP)) break;
   }
   return { maxJump };
+}
+/** the middle of a ship's cab on the ground: what stays put when a car turns round within its own length */
+export function mid(v: Veh): { x: number; y: number } {
+  const at = v.seg.path.at(v.s - v.totLen / 2, v.lat);
+  return { x: at.x, y: at.y };
 }

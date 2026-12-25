@@ -59,3 +59,29 @@ export const PATROL_CAR = {
   speed: 1.25, aMax: 135, bComf: 210, maxBrake: 520,
   junctionClear: 700, rejoinAhead: 450, holdShort: 40, standstill: 12, contraSpeed: 90, clearBase: 300, clearTime: 3,
 } as const;
+
+/**
+ * The roof lamp a ship shows on the road: the red and blue police lamp (`strong` when its siren is going), the amber
+ * lamp of a tow truck or a responder with its siren on, or none. A patrol AI ship always shows its lamp; an officer's
+ * patrol car shows it only while the emergency lights are switched on, so every page draws what the authority set.
+ */
+export function roofLamp(v: { type: string; livery: string; beacons: boolean; siren: boolean }): { kind: 'police' | 'amber'; strong: boolean } | null {
+  if (v.type === 'police') return { kind: 'police', strong: v.siren };
+  if (v.livery === 'patrol') return v.beacons ? { kind: 'police', strong: v.siren } : null;
+  return v.siren || v.type === 'tow' ? { kind: 'amber', strong: false } : null;
+}
+
+/** how far a patrol car's siren carries to another driver, in world units */
+export const SIREN_EARSHOT = 1600;
+/**
+ * How loud patrol sirens are for the driver of `own`, 0 to 1: full in the officer's own car, falling off with distance
+ * to nothing at `SIREN_EARSHOT` for any other officer's car. Only cars whose siren the authority has switched on count.
+ */
+export function sirenLevel(own: { x: number; y: number }, ships: Iterable<{ x: number; y: number; livery: string; siren: boolean; dead?: boolean }>): number {
+  let level = 0;
+  for (const v of ships) {
+    if (v.livery !== 'patrol' || !v.siren || v.dead) continue;
+    level = Math.max(level, v === own ? 1 : 1 - Math.hypot(v.x - own.x, v.y - own.y) / SIREN_EARSHOT);
+  }
+  return Math.max(0, Math.min(1, level));
+}

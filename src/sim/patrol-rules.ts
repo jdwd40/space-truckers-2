@@ -107,11 +107,7 @@ export class PatrolRules implements PatrolMoveRules {
         const q = this.crossing(p);
         if (typeof q === 'string') return no(q);
         // whatever is coming along the strip must have room to stop
-        for (const o of seg.veh) {
-          if (o === p || o.dead || o.s >= p.s) continue;
-          const [b0, b1] = tr.spanOf(o, true);
-          if (p.lat - p.w / 2 < b1 && p.lat + p.w / 2 > b0 && o.s > p.s - PATROL_CAR.clearBase - o.v * PATROL_CAR.clearTime) return no('the strip is not clear behind you');
-        }
+        if (this.coming(seg, p.s - p.totLen, p.lat - p.w / 2, p.lat + p.w / 2, p, 0)) return no('the strip is not clear behind you');
         const lane = q.lat / q.seg.laneW + (q.seg.lanes - 1) / 2;
         return { why: null, go: () => { this.turnOnto(d, q, lane); p.emergency = true; } };
       }
@@ -123,21 +119,38 @@ export class PatrolRules implements PatrolMoveRules {
         const q = this.crossing(p);
         if (typeof q === 'string') return no(q);
         const B = q.seg, to = B.stripLane('emergency') ?? 0, lt = B.laneLat(to), half = B.laneW * 0.5;
-        for (const o of B.veh) {
-          if (o.dead) continue;
-          const [b0, b1] = tr.spanOf(o, true);
-          if (!(lt - half < b1 && lt + half > b0)) continue;
-          if (o.s > q.s - PATROL_CAR.clearBase - o.v * PATROL_CAR.clearTime && o.s - o.totLen < q.s + 150) return no('the other carriageway is not clear');
-        }
+        if (this.coming(B, q.s, lt - half, lt + half, p, 150)) return no('the other carriageway is not clear');
         return { why: null, go: () => { this.turnOnto(d, q, to); p.emergency = B.stripAt(to) !== 'running'; } };
       }
     }
   }
 
-  /** where the car physically is on the opposite carriageway */
+  /**
+   * Where the car's tail is, on the opposite carriageway: where its nose will be once it has turned round. The car
+   * turns within its own length, so it takes up exactly the ground it already stands on.
+   */
   private place(p: Veh): Across | null {
-    const at = p.seg.path.at(p.s, p.lat);
+    const at = p.seg.path.at(p.s - p.totLen, p.lat);
     return this.sim.traffic.acrossAt(p.seg, at.x, at.y);
+  }
+
+  /**
+   * A ship coming towards the point s of `seg` across the lateral band [l0, l1], too close for a car to turn in front
+   * of: within `clearBase` plus `clearTime` of its speed behind, on this section or over the join before it. `upTo`
+   * is how far ahead of s a standing ship still counts.
+   */
+  private coming(seg: Seg, s: number, l0: number, l1: number, self: Veh, upTo: number): boolean {
+    const tr = this.sim.traffic;
+    const near = (o: Veh, os: number, shift: number) => {
+      if (o === self || o.dead) return false;
+      const [b0, b1] = tr.spanOf(o, true);
+      if (!(l0 < b1 + shift && l1 > b0 + shift)) return false;
+      return os > s - PATROL_CAR.clearBase - o.v * PATROL_CAR.clearTime && os - o.totLen < s + upTo;
+    };
+    for (const o of seg.veh) if (near(o, o.s, 0)) return true;
+    const prev = seg.prev?.endT;
+    if (prev?.to === seg) for (const o of prev.from.veh) if (near(o, o.s - prev.fromS + prev.toS, prev.latShift)) return true;
+    return false;
   }
 
   /**
@@ -155,8 +168,9 @@ export class PatrolRules implements PatrolMoveRules {
   }
 
   /**
-   * The standing car turns round where it stands: from here on it is indexed on the opposite carriageway's section, at
-   * the same place on the ground, and slides to lane position `lane` of it like any lane change. The join is recorded
+   * The standing car turns round within its own length: from here on it is indexed on the opposite carriageway's
+   * section, on the same ground (`q` is where its tail was, now its nose), and slides to lane position `lane` of it
+   * like any lane change. It swings into no space it did not already occupy. The join is recorded
    * as one (`prevSeg`), so the authority's odometer carries on and no client is told the car was moved outright.
    */
   private turnOnto(d: Driver, q: Across, lane: number) {

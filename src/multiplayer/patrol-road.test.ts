@@ -8,7 +8,7 @@
  */
 import { writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { emptyRoads, npc, put } from '../sim/patrol-testkit';
+import { emptyRoads, mid, npc, put } from '../sim/patrol-testkit';
 import { PATROL_CAR, type PatrolMove } from '../sim/patrol';
 import { isAcross, type Veh } from '../traffic';
 import { Authority } from './authority';
@@ -47,17 +47,17 @@ const dist = (p: { x: number; y: number }, q: { x: number; y: number }) => Math.
 /** run on, the trucker keeping station behind the car, measuring every frame; `until` ends it early */
 function drive(w: World, seconds: number, until?: () => boolean): boolean {
   const { net, ca, cb, A, B } = w;
-  let own = { x: ca.driver.veh.x, y: ca.driver.veh.y }, g = cb.vehicle(A.id), ghost = g ? { x: g.x, y: g.y } : null, done = false;
+  let own = mid(ca.driver.veh), g = cb.vehicle(A.id), ghost = g ? mid(g) : null, done = false;
   net.run(seconds, FRAME, () => {
     // the trucker: hangs back 350 to 800 behind the car while on its carriageway
     const st = w.bob.driver.st, gap = A.seg === B.seg ? A.s - B.s : B.seg === w.seg && isAcross(A) ? A.across!.s - B.s : 600;
     if (gap < 350 && !st.braking && !cb.unacked) cb.control({ k: 'brake' });
     else if (gap > 500 && st.braking && !cb.unacked) cb.control({ k: 'brake' });
     const me = ca.driver.veh, seen = cb.vehicle(A.id);
-    w.jump.own = Math.max(w.jump.own, dist(me, own)); own = { x: me.x, y: me.y };
+    w.jump.own = Math.max(w.jump.own, dist(mid(me), own)); own = mid(me);
     w.apart.own = Math.max(w.apart.own, dist(me, A));
-    if (seen && ghost) { w.jump.ghost = Math.max(w.jump.ghost, dist(seen, ghost)); w.apart.ghost = Math.max(w.apart.ghost, dist(seen, A)); }
-    ghost = seen ? { x: seen.x, y: seen.y } : null;
+    if (seen && ghost) { w.jump.ghost = Math.max(w.jump.ghost, dist(mid(seen), ghost)); w.apart.ghost = Math.max(w.apart.ghost, dist(seen, A)); }
+    ghost = seen ? mid(seen) : null;
     if (until?.()) { done = true; return true; }
   });
   return done;
@@ -179,11 +179,11 @@ describe('two clients and the authority through a patrol drive', () => {
     drive(w, 3, () => A.lane === n && Math.abs(A.lat - seg.laneLat(n)) < 1);
     expect(move(w, 'contraflow')).toBe('stop first');
     stop(w);
-    const stood = { x: A.x, y: A.y, s: A.s };
+    const stood = { ...mid(A), s: A.s };
     expect(move(w, 'contraflow')).toBeNull();
     settle(w, 0.6);
     expect(agree(w, 'turned round on the shoulder')).toMatchObject({ across: true, emergency: true });
-    for (const v of [A, ca.driver.veh, cb.vehicle(A.id)!]) expect(dist(v, stood)).toBeLessThan(6);
+    for (const v of [A, ca.driver.veh, cb.vehicle(A.id)!]) expect(dist(mid(v), stood)).toBeLessThan(6);
     go(w, 5);
     drive(w, 4);
     expect(A.v).toBeLessThanOrEqual(PATROL_CAR.contraSpeed + 1);

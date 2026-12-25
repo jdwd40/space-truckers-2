@@ -22,7 +22,7 @@ import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type R
 import { STATION_R } from './sim/dock';
 import { mpSession, createClient } from './multiplayer/session';
 import type { NetClient } from './multiplayer/client';
-import type { PatrolMove } from './sim/patrol';
+import { roofLamp, sirenLevel, type PatrolMove } from './sim/patrol';
 
 // the rules behind these moved to the simulation; the names stay for the code that imports them from here
 export { STATION_R } from './sim/dock';
@@ -752,7 +752,7 @@ export class WorldScene extends Phaser.Scene {
     // a frame in a shared drive covers the wall-clock time it took, however slow, or the page would fall behind the world
     const dt = this.mp ? this.mp.frameDt() : Math.min(0.05, dms / 1000);
     // a shared world never pauses: behind the pause menu or the sector map the rig drives on, and the page keeps up
-    if (G.paused) { if (this.mp) this.advance(dt); return; }
+    if (G.paused) { sfx.patrolSiren(0); if (this.mp) this.advance(dt); return; }
     this.blink += dt;
     this.upcomingT -= dt;
     const p = this.player;
@@ -790,6 +790,8 @@ export class WorldScene extends Phaser.Scene {
     this.updateMap(dt);
     sfx.engine(p.v, p.braking);
     sfx.tick(dt, p.sig !== 0 && G.mode === 'drive');
+    // patrol sirens the authority has switched on: the officer's own, and other officers' within earshot (#61)
+    sfx.patrolSiren(G.mode === 'drive' ? sirenLevel(p, this.traffic.vs) : 0);
   }
 
   private updateCamera(dt: number) {
@@ -949,11 +951,13 @@ export class WorldScene extends Phaser.Scene {
         gl.dot(fx + fnx * hw * sd, fy + fny * hw * sd, 2.6, 0xffa51f, v.alpha); gl.dot(rx + nx * hw * sd, ry + ny * hw * sd, 2.6, 0xffa51f, v.alpha);
         gl.soft(fx + fnx * hw * sd, fy + fny * hw * sd, 8, 0xffa51f, 0.35 * v.alpha); gl.soft(rx + nx * hw * sd, ry + ny * hw * sd, 8, 0xffa51f, 0.35 * v.alpha);
       }
-      if (v.type === 'police') {
+      // the roof lamp: a patrol AI ship's always, an officer's car's while its emergency lights are on (#61)
+      const lamp = roofLamp(v);
+      if (lamp?.kind === 'police') {
         const b = Math.floor(this.clk * 5 + v.id) % 2;
-        gl.dot(c0.x, c0.y, v.siren ? 5 : 6, b ? 0xff3344 : 0x3366ff, v.siren ? 0.9 : 0.45);
-        if (v.siren) gl.soft(c0.x, c0.y, 18, b ? 0xff3344 : 0x3366ff, 0.35);
-      } else if (v.siren || v.type === 'tow') {
+        gl.dot(c0.x, c0.y, lamp.strong ? 5 : 6, b ? 0xff3344 : 0x3366ff, lamp.strong ? 0.9 : v.type === 'police' ? 0.45 : 0.75);
+        if (lamp.strong || v.type !== 'police') gl.soft(c0.x, c0.y, lamp.strong ? 18 : 12, b ? 0xff3344 : 0x3366ff, lamp.strong ? 0.35 : 0.25);
+      } else if (lamp) {
         if (blinkOn) { gl.dot(c0.x, c0.y, 4, 0xffb020, 0.85); gl.soft(c0.x, c0.y, 14, 0xffb020, 0.3); }
       }
       if (v.hazard && blinkOn) {

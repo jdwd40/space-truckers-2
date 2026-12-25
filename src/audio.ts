@@ -12,6 +12,7 @@ export class Sfx {
   muted = false;
   private tickT = 0;
   private sirenOn = 0;
+  private wail: { o: OscillatorNode; g: GainNode } | null = null;
   /** engine automation runs at 10 Hz, not every frame; these remember the last values sent */
   private engT = -1; private engK = -1; private engBrake = false;
   /** one second of white noise, shared by every noise burst instead of filling a fresh buffer per call */
@@ -100,6 +101,24 @@ export class Sfx {
     if (!this.ctx || this.sirenOn > this.ctx.currentTime) return;
     this.sirenOn = this.ctx.currentTime + 2.4;
     for (let i = 0; i < 4; i++) { this.tone(740, 0.28, 'triangle', 0.05, i * 0.6); this.tone(988, 0.28, 'triangle', 0.05, i * 0.6 + 0.3); }
+  }
+  /**
+   * A patrol car's siren, held for as long as it is called with a level above 0 (0 to 1, by distance): the same two
+   * tones as `siren()`, as one voice that stops within a moment of the level going to 0. Call every frame, and with 0
+   * while the game is paused. It plays through the master gain, so mute silences it.
+   */
+  patrolSiren(level: number) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (!this.wail) {
+      if (level <= 0) return;
+      const o = this.ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = 740;
+      const g = this.ctx.createGain(); g.gain.value = 0;
+      o.connect(g); g.connect(this.master); o.start();
+      this.wail = { o, g };
+    }
+    this.wail.g.gain.setTargetAtTime(0.05 * Math.max(0, Math.min(1, level)), t, 0.05);
+    if (level > 0) this.wail.o.frequency.setTargetAtTime(Math.floor(t / 0.3) % 2 ? 988 : 740, t, 0.02);
   }
   bump() { this.noise(0.18, 220, 0.2, 1.2); this.tone(120, 0.18, 'square', 0.08, 0, 0.6); }
   crash() { this.noise(0.7, 180, 0.35, 0.8); this.noise(0.4, 1200, 0.15, 2, 0.05); this.tone(90, 0.5, 'sawtooth', 0.12, 0, 0.4); }

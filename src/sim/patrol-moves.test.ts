@@ -9,11 +9,11 @@ import { describe, expect, it } from 'vitest';
 import { calculateHandling } from '../handling';
 import { Network, type Seg } from '../network';
 import { isAcross, YIELD, type Veh } from '../traffic';
-import { PATROL_CAR, type PatrolMove } from './patrol';
+import { PATROL_CAR, SIREN_EARSHOT, roofLamp, sirenLevel, type PatrolMove } from './patrol';
 import { onStrip, stripLimit } from './patrol-rules';
 import { CLASSES, SPEEDS } from './rules';
 import { STEP } from './sim';
-import { emptyRoads, npc, put, run, scene, type Scene } from './patrol-testkit';
+import { emptyRoads, mid, npc, put, run, scene, type Scene } from './patrol-testkit';
 
 emptyRoads();
 
@@ -345,10 +345,10 @@ describe('patrol manoeuvres on the road', () => {
     expect(ask(sc, 'contraflow')).toBe('the strip is not clear behind you');
     comer.dead = true;
     run(sc, 0.04);
-    const at = { x: sc.p.x, y: sc.p.y, h: sc.p.h, s: sc.p.s };
+    const at = { ...mid(sc.p), h: sc.p.h, s: sc.p.s };
     expect(ask(sc, 'contraflow')).toBeNull();
     // the same place on the ground, facing the other way, indexed on the opposite carriageway beyond its median edge
-    expect(Math.hypot(sc.p.x - at.x, sc.p.y - at.y)).toBeLessThan(1);
+    expect(Math.hypot(mid(sc.p).x - at.x, mid(sc.p).y - at.y)).toBeLessThan(1);
     expect(Math.abs(Math.cos(sc.p.h - at.h) + 1)).toBeLessThan(0.02);
     expect(sc.p.seg).not.toBe(seg);
     expect(tr.opposite(seg)).toContain(sc.p.seg);
@@ -381,12 +381,12 @@ describe('patrol manoeuvres on the road', () => {
     expect(sc.p.v).toBeGreaterThan(30);
     expect(ask(sc, 'rejoin')).toBe('stop first');
     stop(sc);
-    const there = { x: sc.p.x, y: sc.p.y };
+    const there = mid(sc.p);
     expect(ask(sc, 'rejoin')).toBeNull();
     expect(sc.p.seg).toBe(seg);
     expect(sc.p.lane).toBe(n);
     expect(sc.p.emergency).toBe(true);
-    expect(Math.hypot(sc.p.x - there.x, sc.p.y - there.y)).toBeLessThan(1);
+    expect(Math.hypot(mid(sc.p).x - there.x, mid(sc.p).y - there.y)).toBeLessThan(1);
     run(sc, 0.1);
     expect(ask(sc, 'rejoin')).toBeNull();
     go(sc);
@@ -413,6 +413,99 @@ describe('patrol manoeuvres on the road', () => {
     expect(sc.p.across!.s - tow.s).toBeLessThan(40);
   }, 60_000);
 
+  it('turns round within its own length: nose to nose with a standing ship, or queued behind one, it touches nothing', () => {
+    // against the traffic up to a ship standing on the shoulder, then turning back: the normal way out
+    const sc = scene(), seg = belt(sc), n = seg.lanes;
+    lit(sc, seg, 9000, n - 1);
+    ask(sc, 'shoulder'); run(sc, 2); stop(sc);
+    const wreck = parked(sc, seg, sc.p.s - 600, n);
+    expect(ask(sc, 'contraflow')).toBeNull();
+    go(sc, 5);
+    run(sc, 20);
+    expect(sc.p.v).toBeLessThan(1);
+    const gap = sc.p.across!.s - wreck.s; // standing nose to nose
+    expect(gap).toBeGreaterThan(0);
+    expect(gap).toBeLessThan(20);
+    const where = { wreck: wreck.s, car: mid(sc.p), money: sc.d.st.money, tail: sc.p.across!.s };
+    stop(sc);
+    expect(ask(sc, 'rejoin')).toBeNull();
+    run(sc, 1);
+    expect(sc.bumps).toBe(0);
+    expect(wreck.s).toBe(where.wreck);
+    expect(sc.d.st.money).toBe(where.money);
+    expect(sc.p.seg).toBe(seg);
+    // the same ground: its tail is now where its nose was, clear of the wreck by the same gap
+    expect(Math.hypot(mid(sc.p).x - where.car.x, mid(sc.p).y - where.car.y)).toBeLessThan(1);
+    expect(Math.abs(sc.p.s - sc.p.totLen - wreck.s - gap)).toBeLessThan(1.5);
+
+    // queued on the shoulder behind a standing ship, then turning round
+    const sd = scene(), seg2 = belt(sd);
+    lit(sd, seg2, 9000, n - 1);
+    ask(sd, 'shoulder'); run(sd, 2);
+    const ahead = parked(sd, seg2, sd.p.s + 500, n);
+    run(sd, 10);
+    expect(sd.p.v).toBeLessThan(1);
+    expect(ahead.s - ahead.totLen - sd.p.s).toBeLessThan(30);
+    const car = mid(sd.p), aheadS = ahead.s;
+    expect(ask(sd, 'contraflow')).toBeNull();
+    expect(Math.hypot(mid(sd.p).x - car.x, mid(sd.p).y - car.y)).toBeLessThan(1);
+    run(sd, 1); // it drives away from the ship, back along the shoulder
+    expect(sd.bumps).toBe(0);
+    expect(ahead.s).toBe(aheadS);
+    expect(ahead.s - ahead.totLen - (sd.p.across!.s + sd.p.totLen)).toBeGreaterThan(0);
+
+    // queued in the inside lane behind a standing ship, then a U-turn
+    const su = scene(), seg3 = belt(su);
+    lit(su, seg3, 9000, 0);
+    const front = parked(su, seg3, 9500, 0);
+    run(su, 10);
+    expect(su.p.v).toBeLessThan(1);
+    expect(front.s - front.totLen - su.p.s).toBeLessThan(30);
+    stop(su);
+    const frontS = front.s, money = su.d.st.money;
+    expect(ask(su, 'uturn')).toBeNull();
+    go(su);
+    run(su, 4);
+    expect(su.bumps).toBe(0);
+    expect(front.s).toBe(frontS);
+    expect(su.d.st.money).toBe(money);
+    expect(su.p.seg).not.toBe(seg3);
+    expect(su.p.lane).toBe(0);
+  }, 60_000);
+
+  it('shows its red and blue lamp only while the emergency lights are on, stronger with the siren', () => {
+    const sc = scene();
+    expect(sc.p.livery).toBe('patrol');
+    expect(roofLamp(sc.p)).toBeNull();
+    sc.p.beacons = true;
+    expect(roofLamp(sc.p)).toEqual({ kind: 'police', strong: false });
+    sc.p.siren = true;
+    expect(roofLamp(sc.p)).toEqual({ kind: 'police', strong: true });
+    // other ships as before: a patrol AI ship always, a tow truck amber, an ordinary truck nothing
+    expect(roofLamp({ type: 'police', livery: 'truck', beacons: false, siren: false })).toEqual({ kind: 'police', strong: false });
+    expect(roofLamp({ type: 'tow', livery: 'truck', beacons: false, siren: false })).toEqual({ kind: 'amber', strong: false });
+    expect(roofLamp({ type: 'ambulance', livery: 'truck', beacons: false, siren: true })).toEqual({ kind: 'amber', strong: false });
+    expect(roofLamp({ type: 'player', livery: 'truck', beacons: false, siren: false })).toBeNull();
+  });
+
+  it('is heard with the siren on: in full in its own car, fading with distance for others, and not at all once it is off', () => {
+    const sc = scene(), car = sc.p;
+    const ear = (dx: number) => ({ x: car.x + dx, y: car.y });
+    expect(sirenLevel(car, [car])).toBe(0);
+    car.beacons = true;
+    expect(sirenLevel(car, [car])).toBe(0); // lights alone are silent
+    car.siren = true;
+    expect(sirenLevel(car, [car])).toBe(1);
+    expect(sirenLevel(ear(0), [car])).toBe(1);
+    expect(sirenLevel(ear(SIREN_EARSHOT / 2), [car])).toBeCloseTo(0.5, 5);
+    expect(sirenLevel(ear(SIREN_EARSHOT), [car])).toBe(0);
+    expect(sirenLevel(ear(SIREN_EARSHOT * 3), [car])).toBe(0);
+    // a responder's siren is not a patrol siren (it keeps its own sound)
+    expect(sirenLevel(ear(100), [{ x: car.x, y: car.y, livery: 'truck', siren: true }])).toBe(0);
+    car.siren = false;
+    expect(sirenLevel(ear(100), [car])).toBe(0);
+  });
+
   it('makes a U-turn across the central separation only standing in the inside lane, away from junctions, with the far side clear', () => {
     const sc = scene(), seg = belt(sc), n = seg.lanes, tr = sc.sim.traffic;
     lit(sc, seg, 9000, n - 1);
@@ -427,11 +520,11 @@ describe('patrol manoeuvres on the road', () => {
     expect(ask(sc, 'uturn')).toBe('the other carriageway is not clear');
     comer.dead = true;
     run(sc, 0.04);
-    const at = { x: sc.p.x, y: sc.p.y };
+    const at = mid(sc.p);
     expect(ask(sc, 'uturn')).toBeNull();
     expect(sc.p.seg).toBe(far.seg);
     expect(sc.p.lane).toBe(0);
-    expect(Math.hypot(sc.p.x - at.x, sc.p.y - at.y)).toBeLessThan(1);
+    expect(Math.hypot(mid(sc.p).x - at.x, mid(sc.p).y - at.y)).toBeLessThan(1);
     go(sc);
     const { maxJump } = run(sc, 4);
     expect(maxJump).toBeLessThan(STEP_REACH(sc.p.v));

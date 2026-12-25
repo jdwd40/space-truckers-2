@@ -69,12 +69,25 @@ not pull onto the strip in front of it.
 its true place on the ground, with a lane position far beyond that carriageway's median-side edge (`isAcross`). It so
 always moves forward along its section, and odometer, snapshots and prediction need nothing new. The traffic model
 finds which carriageway it is physically on each step (`Veh.across`) and uses that for everything that meets it. The
-turn itself is recorded as a section join (`prevSeg`), so the authority's odometer runs on and no `epoch` is spent: on
-every page the car stays where it stood and only its heading changes. A client takes such a turn from the authority
+turn itself is recorded as a section join (`prevSeg`), so the authority's odometer runs on and no `epoch` is spent.
+The car turns within its own length: its nose ends where its tail was, so it takes up exactly the ground it already
+stood on and swings into nothing. A car standing nose to nose with a ship, or queued behind one, can always turn
+round without touching it. On every page the car stays where it stood and only its heading changes. A client takes such a turn from the authority
 at once (`NetClient.reconcile`), without counting a correction.
 
 Normal vehicles keep regular routing: `Seg.admits` is unchanged, and only `Veh.emergency` (responders, and a patrol
 car on a manoeuvre) opens a reserved strip.
+
+The clear-distance checks (a ship coming along the strip, or in the lane a U-turn ends in) read the section the car
+is on and the one before it, over the join.
+
+## Lights and siren on the road
+
+`roofLamp` (`src/sim/patrol.ts`) decides the roof lamp every page draws: an officer's patrol car shows the red and
+blue lamp only while the authority has its emergency lights on, brighter with the siren; patrol AI ships and the amber
+lamp of tow trucks and responders are as before. `sirenLevel` gives how loud patrol sirens are for a driver: full in
+the officer's own car, falling to nothing at `SIREN_EARSHOT` (1600) for other officers' cars. `Sfx.patrolSiren` holds
+the two-tone siren at that level each frame; it is silent when paused, muted, out of drive mode or once the siren is off.
 
 ## Tuning
 
