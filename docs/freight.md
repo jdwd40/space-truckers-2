@@ -16,7 +16,7 @@ An offer names the depot (the station where the load goes aboard), the destinati
 | Deadline | the solo rules unchanged: `(legal time + 7 s per leg) × 1.15 + 40 s` along a corridor, `legal time × 1.25 + 45 s` elsewhere; a remote pickup adds the leg to the depot |
 | Base pay | `(80 + km × 15) × class multiplier`, to the nearest 5, as before; a remote pickup pays `× 1.2` |
 | Shortage | `pay = base × (1 + 0.5 × urgency)`, `urgency = wanted / target` at the destination (0 at or above its target, 1 when it is going short). Comparable loads to a shorter colony pay more, never beyond 1.5 × base |
-| Starter | every board keeps a small load to the nearest colony that wants the export, open to a rookie; a first-timer sees it first |
+| Starter | every depot keeps two small loads to the nearest colony that wants the export, open to a rookie; a first-timer sees them first, each newcomer starting on a different one, so two arriving together need not race for one load |
 | Ids | `c_` and a UUID, issued by the authority; two loads on the same route are two offers with two ids |
 | Expiry | an offer stands 20 world minutes, then is withdrawn and requoted at the stocks of the day; one the depot or destination can no longer fill is withdrawn at the next board |
 
@@ -58,7 +58,7 @@ Seats are saved with every outcome, the market only with checkpoints, so after a
 
 ## Tuning values
 
-`FREIGHT` in `src/freight.ts`: 4 open offers per depot, 20 min offer life, shortage premium up to 50 %, remote premium 1.2, timeout at 2 × deadline, 3-unit minimum lot, 64 closed contracts kept. None tuned by play yet; the pay and deadline rules are the solo game's.
+`FREIGHT` in `src/freight.ts`: 4 open offers per depot, 2 of them starter loads, 20 min offer life, shortage premium up to 50 %, remote premium 1.2, timeout at 2 × deadline, 3-unit minimum lot, 64 closed contracts kept. None tuned by play yet; the pay and deadline rules are the solo game's.
 
 ## Tests and evidence
 

@@ -135,7 +135,10 @@ export class Authority {
     }, { seed: this.seed });
     this.addSystem(this.freight);
     // every job board a driver sees here is the market's: real spare stock to real room, quoted at the stocks of the day
-    this.sim.jobs = (d, st) => this.freight.board(st.id, { rank: rankOf(d.st.earned), first: d.st.deliveries === 0, nowMs: this.worldMs() });
+    this.sim.jobs = (d, st) => this.freight.board(st.id, {
+      rank: rankOf(d.st.earned), first: d.st.deliveries === 0, nowMs: this.worldMs(),
+      key: [...this.seats.values()].find((s) => s.driver === d)?.key,
+    });
   }
 
   seat(key: string): Seat | undefined { return this.seats.get(key); }

@@ -36,6 +36,8 @@ export const FREIGHT = {
   timeoutFactor: 2,
   /** the smallest load offered, in units */
   minLot: 3,
+  /** small loads kept open at every depot for drivers of any rank: newcomers arriving together each find one */
+  starters: 2,
   /** closed contracts kept for the record */
   keepClosed: 64,
 } as const;
@@ -103,7 +105,13 @@ export interface FreightCheckpoint {
 }
 
 /** how a viewer sees a board: their rank, whether this is their first delivery, and the world time */
-export interface Viewer { rank: number; first: boolean; nowMs: number }
+export interface Viewer {
+  rank: number; first: boolean; nowMs: number;
+  /** who is looking: first-timers at one board start on different starter rows, so two need not race for one load */
+  key?: string;
+}
+/** a small stable hash of a holder key, to vary a board's order by viewer */
+const hashOf = (s: string) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h; };
 
 const COMMODITY_NAME: Record<Commodity, string> = { water: 'Water', ore: 'Ore', gold: 'Gold', food: 'Food' };
 /** what the job board and the HUD call a load */
@@ -179,8 +187,8 @@ export class Freight implements WorldSystem {
       .sort((a, b) => a.time - b.time);
     if (!takers.length) return;
     let open = this.offersFrom(station);
-    // a starter load: the smallest class to the nearest taker, so a new driver always has a run they can take
-    if (!open.some((o) => o.cls === 0)) {
+    // starter loads: the smallest class to the nearest taker, so new drivers always have a run they can take
+    for (let n = open.filter((o) => o.cls === 0).length; n < FREIGHT.starters && open.length < FREIGHT.perStation; n++) {
       const t = takers[0];
       this.issue(station, t.station, col.exports, Math.min(lotMax(0), spare, t.stock.free), 0, t.stock, nowMs);
       open = this.offersFrom(station);
@@ -236,7 +244,13 @@ export class Freight implements WorldSystem {
    */
   board(station: string, viewer: Viewer): Job[] {
     this.refresh(station, viewer.nowMs);
-    const local = this.offersFrom(station).sort((a, b) => (viewer.first ? a.cls - b.cls : 0) || a.issuedMs - b.issuedMs);
+    let local = this.offersFrom(station).sort((a, b) => (viewer.first ? a.cls - b.cls : 0) || a.issuedMs - b.issuedMs);
+    if (viewer.first && viewer.key) {
+      // the same starter loads to every newcomer, each starting on a different one
+      const starters = local.filter((o) => o.cls === 0), rest = local.filter((o) => o.cls !== 0);
+      const r = starters.length ? hashOf(viewer.key) % starters.length : 0;
+      local = [...starters.slice(r), ...starters.slice(0, r), ...rest];
+    }
     const rows = local.slice(0, viewer.first || local.length < 2 ? 3 : 2).map((o) => this.quote(o, station, viewer.rank));
     if (!viewer.first && rows.length < 3) {
       const remote = this.remoteFor(station, viewer.nowMs);

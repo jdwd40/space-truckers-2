@@ -47,7 +47,7 @@ describe('route policies on the wire', () => {
     const job = seat.offered!.find((j) => !j.locked && j.to === 'glacier')!;
     a.control({ k: 'accept', job: job.id });
     net.run(0.5);
-    expect(d.st.job?.id).toBe('harbor-glacier');
+    expect(d.st.job?.id).toBe(job.id);
     expect(d.veh.seg.road).toBe('Polar Express');
     expect(a.driver.routePolicy).toBeNull();
     // the policy moves the rig to the Harbor Run gate and the route round by Kestrel Station, on the authority and the client

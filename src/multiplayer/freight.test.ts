@@ -35,12 +35,16 @@ describe('the job board', () => {
     const w1 = a.connect('a1', { name: 'ada', station: 'terra' }), w2 = a.connect('a2', { name: 'bo', station: 'terra' });
     const b1 = boards(w1.snap.ev)[0], b2 = boards(w2.snap.ev)[0];
     expect(b1.jobs.length).toBe(3);
-    expect((b1.jobs as Job[]).map((j) => j.id)).toEqual((b2.jobs as Job[]).map((j) => j.id));
+    const ids = (b: typeof b1) => (b.jobs as Job[]).map((j) => j.id).sort();
+    expect(ids(b1)).toEqual(ids(b2));
+    // two newcomers start on different starter rows, so they need not race for one load
+    expect((b1.jobs as Job[])[0].id).not.toBe((b2.jobs as Job[])[0].id);
     for (const j of b1.jobs as Job[]) { expect(j.from).toBe('terra'); expect(j.commodity).toBe('food'); expect(j.qty).toBeGreaterThan(0); }
     // away and back: the board shows the same offers
     a.disconnect('a1');
     const w1b = a.connect('a1', { name: 'ada', station: 'terra' });
     expect((boards(w1b.snap.ev)[0].jobs as Job[]).map((j) => j.id)).toEqual((b1.jobs as Job[]).map((j) => j.id));
+    expect(boards(w1b.snap.ev)[0].jobs.length).toBe(3);
     // an offer that is not on the board, or no longer open, is refused and the board comes again
     expect(a.receive('a1', frame(a, 1, { k: 'accept', job: 'c_00000000-0000-4000-8000-000000000000' })).ok).toBe(true);
     a.step();

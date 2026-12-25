@@ -73,8 +73,12 @@ describe('a driver who disconnects', () => {
   it('stays in a breakdown until it is cleared, and the world stays awake for it meanwhile', () => {
     const a = new Authority({ seed: 11, graceSeconds: 1 });
     const { seat, drive } = hired(a);
-    run(a, 30, drive);
-    const inc = a.sim.inc.playerBreakdown(seat.driver.veh);
+    run(a, 20, drive);
+    // out on a motorway running lane, in no other incident: where a dry tank strands a rig
+    const rig = seat.driver.veh;
+    const stranded = () => rig.seg.kind === 'motorway' && rig.lane >= 0 && rig.lane < rig.seg.lanes && rig.state === 'drive' && seat.driver.pstate === 'drive' && !a.sim.inc.playerIncident(rig);
+    for (let t = 0; t < 120 && !stranded(); t++) run(a, 1, drive);
+    const inc = a.sim.inc.playerBreakdown(rig);
     expect(inc).not.toBeNull();
     a.disconnect('a1');
     run(a, 2);
@@ -110,9 +114,9 @@ describe('the quiet world', () => {
   it('gives the same clock, contracts and outcomes for one long quiet step as for many short ones', () => {
     const cp = quietWorld();
     const long = resumed(cp), short = resumed(cp), ragged = resumed(cp);
-    long.quietStep(600_000);
-    for (let i = 0; i < 10; i++) short.quietStep(60_000);
-    for (const ms of [1, 33_333, 7, 120_000.4, 250_000, 96_659, 99_999.6]) ragged.quietStep(ms);
+    long.quietStep(240_000);
+    for (let i = 0; i < 4; i++) short.quietStep(60_000);
+    for (const ms of [1, 33_333, 7, 120_000.4, 56_659, 29_999.6]) ragged.quietStep(ms);
     for (const w of [short, ragged]) {
       expect(w.tick).toBe(long.tick);
       expect(w.worldMs()).toBe(long.worldMs());
@@ -122,8 +126,20 @@ describe('the quiet world', () => {
       expect([x.contractId, x.place, x.graceUntil]).toEqual([y.contractId, y.place, y.graceUntil]);
       expect(w.drainOutcomes()).toEqual(long.drainOutcomes());
     }
-    expect(long.tick - cp.tick).toBe(600_000 / 20);
-    expect(long.seatState('a1')!.st.job!.elapsed - cp.seats[0].st.job!.elapsed).toBeCloseTo(600, 6);
+    expect(long.tick - cp.tick).toBe(240_000 / 20);
+    expect(long.seatState('a1')!.st.job!.elapsed - cp.seats[0].st.job!.elapsed).toBeCloseTo(240, 6);
+    // far past its deadline the contract times out in the quiet world too (#57), the same way however the time is cut
+    long.quietStep(600_000);
+    for (let i = 0; i < 10; i++) short.quietStep(60_000);
+    const ended = (w: Authority) => w.drainOutcomes().map((o) => ({ t: o.t, eventId: o.eventId, ...(o.t === 'contract' ? { to: o.to, reason: o.reason } : {}) }));
+    const closedByLong = ended(long);
+    expect(closedByLong).toEqual([expect.objectContaining({ t: 'contract', to: 'failed', reason: 'timeout' })]);
+    expect(ended(short)).toEqual(closedByLong);
+    for (const w of [long, short]) {
+      expect(w.seatState('a1')!.st.job).toBeNull();
+      expect(w.seatState('a1')!.contractId).toBeNull();
+      expect(w.freight.active()).toEqual([]);
+    }
   }, 60_000);
 
   it('wakes with fresh traffic around the rigs and drives on at full rate', () => {
