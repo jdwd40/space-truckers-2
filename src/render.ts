@@ -3,16 +3,20 @@ import { Network, Seg, LW, TAPER, Sign, SignPanel, Station, Services, PoliceHQ }
 import { edgeS } from './sim/dock';
 import { Pt, rand, clamp as clampV } from './geom';
 import type { Outposts } from './outposts';
-import type { Baker, Box } from './bake';
+import type { Baked, Baker, Box } from './bake';
+import type { Gantry } from './gantry';
 
 export interface Cullable { obj: { setVisible(v: boolean): unknown }; x0: number; y0: number; x1: number; y1: number }
+/** the overhead part of a gantry sign, which fades while the player's rig is under it */
+export interface GantryItem { at: Gantry; obj: Pick<Baked, 'alpha' | 'setAlpha'> }
 /** texels per world unit when static scenery is baked into textures: fine enough for the camera's closest zoom */
 export const BAKE = { station: 1, road: 1.5, decor: 1.5, sign: 2 };
 
 const ASPH = 0x3a4153, RIM = 0xa9b3c8, SHOULDER = 0x30364a, NEON = 0x5ad8ff;
 /** the emergency lane's surface and markings, and the central barrier beside it on a super-spaceway */
 const EMERG_SURF = 0x3e2a3a, EMERG_MARK = 0xff5a4e, BARRIER = 0xc9d2e3;
-export const DEPTH = { road: (l: number) => 5 + l * 3, veh: (l: number) => 6 + l * 3, sign: 7.6, station: 17, fxTop: 19 };
+/** `gantry` is above everything a deck's ships draw (lamps and glows reach veh + 0.4) and below the next deck's road */
+export const DEPTH = { road: (l: number) => 5 + l * 3, veh: (l: number) => 6 + l * 3, gantry: (l: number) => 6.8 + l * 3, sign: 7.6, station: 17, fxTop: 19 };
 
 // ---------------------------------------------------------------- textures
 const MITE_COLORS = [0xe8473f, 0x2ec4b6, 0xffc93c, 0x9b5de5, 0xf15bb5, 0x4ea8ff];
@@ -726,11 +730,11 @@ function drawPoliceHQ(scene: Phaser.Scene, hq: PoliceHQ, add: (obj: Phaser.GameO
   add(g, { x0: cx - 500, y0: cy - 500, x1: cx + 500, y1: cy + 500 }, { x0: -W / 2 - 14, y0: -H / 2 - 12, x1: W / 2 + 14, y1: H / 2 + 14 }, BAKE.decor);
 }
 
-export function drawWorld(scene: Phaser.Scene, net: Network, layer: Phaser.GameObjects.Layer, baker: Baker): Cullable[] {
+export function drawWorld(scene: Phaser.Scene, net: Network, layer: Phaser.GameObjects.Layer, baker: Baker, gantries: GantryItem[] = []): Cullable[] {
   const items: Cullable[] = [];
   // everything here is static, so it is handed to the baker: the Graphics itself never renders, an Image of it does.
   // `box` is the drawing's extent in the object's local space (world space for the graphics drawn at the origin).
-  const add = (obj: Phaser.GameObjects.Graphics | Phaser.GameObjects.Container, bb: { x0: number; y0: number; x1: number; y1: number }, box: Box, scale: number) => { items.push({ obj: baker.add(obj, box, scale), ...bb }); };
+  const add = (obj: Phaser.GameObjects.Graphics | Phaser.GameObjects.Container, bb: { x0: number; y0: number; x1: number; y1: number }, box: Box, scale: number) => { const baked = baker.add(obj, box, scale); items.push({ obj: baked, ...bb }); return baked; };
   const order = (s: Seg) => (s.kind === 'motorway' ? 0 : s.kind === 'avenue' ? 1 : s.kind === 'services' ? 3 : 2);
   const segs = net.segs.slice().sort((a, b) => order(a) - order(b));
   for (const seg of segs) {
@@ -817,7 +821,10 @@ export function drawWorld(scene: Phaser.Scene, net: Network, layer: Phaser.GameO
     add(g, { x0: p.x - 300, y0: p.y - 300, x1: p.x + 300, y1: p.y + 300 }, { x0: p.x - 130, y0: p.y - 130, x1: p.x + 130, y1: p.y + 130 }, BAKE.decor);
   }
   // signs
-  for (const sg of net.signs) { const r = makeSign(scene, sg); add(r.obj, r.bb, r.box, BAKE.sign); }
+  for (const sg of net.signs) {
+    const r = makeSign(scene, sg), baked = add(r.obj, r.bb, r.box, BAKE.sign);
+    if (r.over) { add(r.over.shadow, r.bb, r.box, BAKE.sign); gantries.push({ at: r.over.at, obj: baked }); }
+  }
   for (const ls of net.limitSigns) { const r = makeLimitSign(scene, ls.seg, ls.s, ls.limit); add(r.obj, r.bb, r.box, BAKE.sign); }
   // speed cameras
   for (const cam of net.cameras) {
@@ -884,10 +891,13 @@ function drawIcon(g: G, x: number, y: number, icon: string) {
   }
 }
 
-function panel(scene: Phaser.Scene, c: Phaser.GameObjects.Container, cx: number, cy: number, p: SignPanel, w = 168) {
-  const h = 58;
+const PANEL_H = 58;
+/** `shadow`: where to draw the board's shadow, when it falls on the road well below instead of right behind the board */
+function panel(scene: Phaser.Scene, c: Phaser.GameObjects.Container, cx: number, cy: number, p: SignPanel, w = 168, shadow?: Phaser.GameObjects.Graphics) {
+  const h = PANEL_H;
   const g = scene.add.graphics();
-  g.fillStyle(0x0b0f18, 0.35); g.fillRoundedRect(cx - w / 2 + 4, cy - h / 2 + 5, w, h, 7);
+  const s = shadow ?? g;
+  s.fillStyle(0x0b0f18, 0.35); s.fillRoundedRect(cx - w / 2 + 4, cy - h / 2 + 5, w, h, 7);
   g.fillStyle(p.color, 1); g.fillRoundedRect(cx - w / 2, cy - h / 2, w, h, 7);
   g.lineStyle(2.5, 0xffffff, 1); g.strokeRoundedRect(cx - w / 2 + 3, cy - h / 2 + 3, w - 6, h - 6, 5);
   const arrowRight = p.side === 'R' || (p.side === 'C' && false);
@@ -907,18 +917,19 @@ function makeSign(scene: Phaser.Scene, sg: Sign) {
   const base = seg.path.at(sg.s, 0);
   const c = scene.add.container(base.x, base.y);
   c.setRotation(base.h + Math.PI / 2);
-  // a gantry board used to sit above the vehicles on its own level, so every rig passing under it blinked out for a
-  // few frames; it now sits just above the road surface instead. Side signs stay on top but clear of any aux lane.
-  // every sign sits just above its own deck and below that deck's ships; the HUD lives in the UI scene, so nothing
-  // here can ever draw over it
+  // Side signs stand clear of any aux lane, just above their own deck. A gantry spans the road above its deck's ships
+  // (#90), with its shadow on the road beneath them; the world fades it while the player's rig is under it, because a
+  // solid board hid the rig for a few frames and read as flashing. The HUD lives in the UI scene, over all of this.
   c.setDepth(DEPTH.road(seg.level) + 0.7);
-  let box: Box;
+  let box: Box, over: { shadow: Phaser.GameObjects.Graphics; at: Gantry } | null = null;
   if (sg.kind === 'gantry') {
-    const g = scene.add.graphics();
+    c.setDepth(DEPTH.gantry(seg.level));
+    const g = scene.add.graphics(), shadow = scene.add.graphics().setPosition(base.x, base.y).setRotation(base.h + Math.PI / 2).setDepth(DEPTH.road(seg.level) + 0.7);
     const barW = sg.panels.length > 1 ? Math.max(n * LW + sh + em + 36, sg.panels.length * 144 + 16) : n * LW + sh + em + 36;
     const bx = (sh - em) / 2 - barW / 2;
     box = { x0: bx - 12, y0: -36, x1: bx + barW + 14, y1: 42 };
-    g.fillStyle(0x0b0f18, 0.3); g.fillRect(bx + 6, -3 + 8, barW, 7);
+    over = { shadow, at: { x: base.x, y: base.y, h: base.h, level: seg.level, left: bx, right: bx + barW, halfDepth: PANEL_H / 2 } };
+    shadow.fillStyle(0x0b0f18, 0.3); shadow.fillRect(bx + 6, -3 + 8, barW, 7);
     g.fillStyle(0x8d97ab, 1); g.fillRect(bx, -3, barW, 7);
     g.fillStyle(0x5c6478, 1); g.fillCircle(bx, 0, 7); g.fillCircle(bx + barW, 0, 7);
     c.add(g);
@@ -926,11 +937,11 @@ function makeSign(scene: Phaser.Scene, sg: Sign) {
     if (panels.length === 1) {
       const p = panels[0];
       const x = p.side === 'R' ? half + sh - 70 : p.side === 'L' ? -half - em + 70 : 0;
-      panel(scene, c, x, 0, p);
+      panel(scene, c, x, 0, p, undefined, shadow);
     } else {
       const pw = 140, off = (sh - em) / 2;
       const xs: Record<string, number> = { L: -pw - 4, C: 0, R: pw + 4 };
-      for (const p of panels) panel(scene, c, xs[p.side] + off, 0, p, pw);
+      for (const p of panels) panel(scene, c, xs[p.side] + off, 0, p, pw, shadow);
     }
   } else {
     const p = sg.panels[0];
@@ -942,7 +953,7 @@ function makeSign(scene: Phaser.Scene, sg: Sign) {
     panel(scene, c, x, 0, p);
     box = { x0: x - 90, y0: -34, x1: x + 94, y1: 42 };
   }
-  return { obj: c, bb: { x0: base.x - 520, y0: base.y - 520, x1: base.x + 520, y1: base.y + 520 }, box };
+  return { obj: c, bb: { x0: base.x - 520, y0: base.y - 520, x1: base.x + 520, y1: base.y + 520 }, box, over };
 }
 
 function makeLimitSign(scene: Phaser.Scene, seg: Seg, s: number, limit: number) {

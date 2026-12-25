@@ -1,7 +1,8 @@
 import Phaser from 'phaser';
 import { Network, Seg, Trans, Services, Station, LW, Layby, Road, Goal, type RoutePolicy } from './network';
 import { Traffic, Veh, HITCH } from './traffic';
-import { Cullable, DEPTH, BAKE, strokeRoute, markRouteEnd, drawWorld, drawStation, edgeS, makeTextures, planetTex, trailerTex, STRUCT_VARIANTS, STRUCT_SIZE } from './render';
+import { easeGantry, gantryAlpha, gantryGap } from './gantry';
+import { Cullable, GantryItem, DEPTH, BAKE, strokeRoute, markRouteEnd, drawWorld, drawStation, edgeS, makeTextures, planetTex, trailerTex, STRUCT_VARIANTS, STRUCT_SIZE } from './render';
 import { Baker } from './bake';
 import { GlowLayer, makeGlowTextures } from './glow';
 import { angDiff, clamp, pick, rand, Pt } from './geom';
@@ -58,6 +59,8 @@ export class WorldScene extends Phaser.Scene {
   mapLayer!: Phaser.GameObjects.Layer;
   culls: Cullable[] = [];
   baker!: Baker;
+  /** overhead signs, faded while the player's rig is under them (#90) */
+  private gantries: GantryItem[] = [];
   fx: Phaser.GameObjects.Graphics[] = [];
   fxTop!: Phaser.GameObjects.Graphics;
   /** pooled glow images beside each fx layer: lights and halos go here, the fx Graphics keep only lines */
@@ -162,7 +165,8 @@ export class WorldScene extends Phaser.Scene {
 
     this.buildScenery();
     this.baker = new Baker(this, this.layer);
-    this.culls = drawWorld(this, this.net, this.layer, this.baker);
+    this.gantries = [];
+    this.culls = drawWorld(this, this.net, this.layer, this.baker, this.gantries);
     for (const lb of this.net.laybys) {
       const g = this.add.graphics().setDepth(DEPTH.veh(0) + 0.2); this.layer.add(g); this.paxG.set(lb, g);
       this.culls.push({ obj: g, x0: lb.x - 500, y0: lb.y - 500, x1: lb.x + 500, y1: lb.y + 500 });
@@ -884,11 +888,11 @@ export class WorldScene extends Phaser.Scene {
     let ang = Math.atan2(fr.y - cr.y, fr.x - cr.x);
     if (v.v < 1 && v.age < 0.3) ang = v.h;
     ang += v.crashAng;
-    const units: { x: number; y: number; a: number; L: number }[] = [{ x: (fr.x + cr.x) / 2, y: (fr.y + cr.y) / 2, a: ang, L: v.cab }];
+    const units: { x: number; y: number; a: number; L: number; lvl: number }[] = [{ x: (fr.x + cr.x) / 2, y: (fr.y + cr.y) / 2, a: ang, L: v.cab, lvl: 0 }];
     let d = v.cab + HITCH;
     for (const t of v.trailers) {
       const F = v.back(d), R = v.back(d + t);
-      units.push({ x: (F.x + R.x) / 2, y: (F.y + R.y) / 2, a: Math.atan2(F.y - R.y, F.x - R.x), L: t });
+      units.push({ x: (F.x + R.x) / 2, y: (F.y + R.y) / 2, a: Math.atan2(F.y - R.y, F.x - R.x), L: t, lvl: 0 });
       d += t + HITCH;
     }
     let lvl = 0, back = 0;
@@ -896,7 +900,7 @@ export class WorldScene extends Phaser.Scene {
       const im = vis.units[i], sh = vis.shadows[i];
       const dk = deck(back + u.L / 2);
       back += u.L + HITCH;
-      lvl = dk.lvl;
+      lvl = u.lvl = dk.lvl;
       if (!im) return;
       const depth = DEPTH.veh(dk.lvl);
       // the shadow falls down and to the right on screen whichever way the camera is turned
@@ -926,6 +930,7 @@ export class WorldScene extends Phaser.Scene {
       else if (v.isPlayer && (v.gfx as Vis).livery !== v.livery) this.buildUnits(v);
       const vis = v.gfx as Vis;
       const { units, lvl } = this.placeVis(v, vis);
+      if (v.isPlayer && v === this.player) for (const s of this.gantries) s.obj.setAlpha(easeGantry(s.obj.alpha, gantryAlpha(gantryGap(s.at, units)), dt));
       if (v.alpha < 0.05) continue;
       // lights: lamps and halos are pooled images (gl), only the exhaust streak and the player ring stay as lines (g)
       const g = this.fx[lvl], gl = this.glow[lvl];
