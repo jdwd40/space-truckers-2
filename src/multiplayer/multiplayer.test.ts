@@ -312,7 +312,7 @@ describe('what a driver is told about the others', () => {
     const raw = JSON.stringify(snap);
     // the other driver appears only as a public rig record
     const rig = snap.rigs.find((r) => r.id === seatB.vid)!;
-    expect(Object.keys(rig).sort()).toEqual(['flags', 'id', 'lane', 'lat', 'name', 'pend', 's', 'seg', 'sig', 'state', 'trailers', 'v']);
+    expect(Object.keys(rig).sort()).toEqual(['flags', 'id', 'lane', 'lat', 'name', 'patrol', 'pend', 's', 'seg', 'sig', 'state', 'trailers', 'v']);
     expect(snap.me.id).toBe(authority.seat('acct-1')!.vid);
     // b's cargo, money, contract and route are nowhere in what a is sent
     const job = seatB.driver.st.job!;

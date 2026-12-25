@@ -24,5 +24,6 @@ export function createEngine(opts: EngineOptions) {
     connectedCount: () => a.connectedCount(),
     hasSeat: (key: string) => !!a.seat(key),
     isConnected: (key: string) => !!a.seat(key)?.connected,
+    drainCareerChanges: () => a.drainCareerChanges(),
   };
 }

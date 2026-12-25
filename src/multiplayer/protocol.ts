@@ -41,7 +41,17 @@ export type Action =
   | { k: 'accept'; job: string }
   | { k: 'quote'; ok: boolean }
   | { k: 'waypoint'; x: number; y: number }
-  | { k: 'unwaypoint' };
+  | { k: 'unwaypoint' }
+  /**
+   * at the Police HQ desk (#60): start a shift in department vehicle `fleet` (an id from src/sim/fleet.ts; not
+   * `vehicle`, which names an identity), or end it (`on: false`)
+   */
+  | { k: 'duty'; on: true; fleet: string }
+  | { k: 'duty'; on: false }
+  /** at the Police HQ desk: drive on without changing anything */
+  | { k: 'leaveHQ' }
+  /** from a job board with no contract: leave empty for the Police HQ desk, to change career there (#60) */
+  | { k: 'toHQ' };
 
 /**
  * `in`: one control. `seq` numbers a connection's inputs from 1 upwards; `tick` is the authority tick the client's
@@ -59,6 +69,11 @@ export const IDENTITY_FIELDS = ['account', 'accountId', 'user', 'userId', 'drive
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isInt = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= lo && v <= hi;
 const isNum = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+import type { HQDesk } from '../sim/fleet';
+export type { HQDesk } from '../sim/fleet';
+
+/** a department vehicle's id (src/sim/fleet.ts) */
+export const VEHICLE_ID = /^[a-z]{2,16}$/;
 /** a job on a board is named `<from>-<to>` by station id */
 export const JOB_ID = /^[a-z]{2,16}-[a-z]{2,16}$/;
 
@@ -83,6 +98,12 @@ function parseAction(a: unknown): Action | string {
     case 'quote': return extra(['ok']) ?? (typeof a.ok === 'boolean' ? { k: 'quote', ok: a.ok } : 'quote ok must be true or false');
     case 'waypoint': return extra(['x', 'y']) ?? (isNum(a.x, -1e6, 1e6) && isNum(a.y, -1e6, 1e6) ? { k: 'waypoint', x: a.x, y: a.y } : 'waypoint needs x and y');
     case 'unwaypoint': return extra([]) ?? { k: 'unwaypoint' };
+    case 'duty':
+      if (a.on === false) return extra(['on']) ?? { k: 'duty', on: false };
+      if (a.on !== true) return 'duty on must be true or false';
+      return extra(['on', 'fleet']) ?? (typeof a.fleet === 'string' && VEHICLE_ID.test(a.fleet) ? { k: 'duty', on: true, fleet: a.fleet } : 'duty needs a fleet vehicle id');
+    case 'leaveHQ': return extra([]) ?? { k: 'leaveHQ' };
+    case 'toHQ': return extra([]) ?? { k: 'toHQ' };
     default: return `unknown control ${String(a.k).slice(0, 20)}`;
   }
 }
@@ -137,6 +158,8 @@ export interface RigRec {
   id: number; name: string;
   seg: number; s: number; lat: number; v: number; lane: number; pend: number; sig: number; flags: number; state: number;
   trailers: number[];
+  /** on a police shift: the patrol car they are driving instead of their truck (#60) */
+  patrol: boolean;
 }
 
 /** what a driver's own presentation needs about their rig and career; sent only to that driver */
@@ -158,7 +181,12 @@ export interface SelfRec {
   routeDiverted: boolean; waypoint: [number, number] | null; quote: unknown; armed: boolean;
   /** the repair bay has quoted and the rig is leaving it; the lay-by slot the rig is pulling into */
   bayDone: boolean; slotS: number | null;
+  /** on a police shift: the department vehicle issued (#60); the truck is parked at HQ meanwhile */
+  duty: string | null;
+  /** the HQ desk has been seen on this visit and the rig is leaving it */
+  hqDone: boolean;
 }
+
 
 /** an incident on the road, as every driver sees it */
 export interface IncRec {
@@ -177,6 +205,7 @@ export type EvWire =
   | { kind: 'board'; station: string; jobs: unknown[]; result: unknown }
   | { kind: 'police'; reason: string; fine: number }
   | { kind: 'repairQuote'; quote: unknown }
+  | { kind: 'hqDesk'; desk: HQDesk }
   | { kind: 'docked'; station: string }
   | { kind: 'trans'; trans: number }
   | { kind: 'depart'; seg: number }

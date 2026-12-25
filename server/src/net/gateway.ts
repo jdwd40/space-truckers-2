@@ -131,7 +131,15 @@ export function createGameServer(deps: GatewayDeps): Server {
     if (!r || !token) return refuse(401, "Unauthorized");
     const key = seatKey(r.accountId);
     wss.handleUpgrade(req, socket, head, (ws) => {
-      host.admit(ws, key, token, { name: r.careers.name, money: r.careers.trucker.funds, station: r.careers.trucker.station ?? undefined });
+      const c = r.careers;
+      host.admit(ws, key, token, {
+        name: c.name,
+        money: c.trucker.funds,
+        station: c.trucker.station ?? undefined,
+        officer: { rank: c.officer.rank, reputation: c.officer.professionalReputation },
+        // an officer whose shift the careers still record rejoins on duty at Police HQ (#60)
+        duty: c.role === "officer" ? c.officer.issuedVehicle : null,
+      });
     });
   });
 

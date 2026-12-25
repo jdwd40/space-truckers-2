@@ -5,7 +5,7 @@
 // engine never waits for anyone: a client with its map or pause menu open
 // just sends nothing, and every other client keeps receiving the world.
 import type { WebSocket } from "ws";
-import type { Engine, SeatProfile } from "./engine.ts";
+import type { CareerChange, Engine, SeatProfile } from "./engine.ts";
 
 interface Conn {
   readonly ws: WebSocket;
@@ -26,6 +26,14 @@ export interface HostOptions {
   readonly stillSignedIn?: (token: string, key: string) => boolean;
   /** Snapshots are skipped for a connection with more than this many bytes still unsent. */
   readonly maxBufferedBytes?: number;
+  /**
+   * Keeps a profession change made at the Police HQ desk (#60) in the
+   * careers. A change it throws on is kept and tried again, in order, on the
+   * next tick (keeping one is idempotent).
+   */
+  readonly onCareerChange?: (change: CareerChange) => void;
+  /** A change `onCareerChange` threw on. */
+  readonly onCareerError?: (change: CareerChange, err: unknown) => void;
 }
 
 export interface HostStats {
@@ -35,6 +43,9 @@ export interface HostStats {
   maxTickMs: number;
   sentBytes: number;
   droppedSnapshots: number;
+  /** profession changes kept, and attempts that failed (#60) */
+  careerChanges: number;
+  careerFailures: number;
 }
 
 export type ByeReason = "replaced" | "timeout" | "full" | "protocol" | "signed-out" | "shutdown";
@@ -56,7 +67,8 @@ export class AuthorityHost {
   #timer: ReturnType<typeof setInterval> | null = null;
   #last = 0;
   #beatAt = 0;
-  readonly stats: HostStats = { ticks: 0, lateTicks: 0, maxTickMs: 0, sentBytes: 0, droppedSnapshots: 0 };
+  #careerQueue: CareerChange[] = [];
+  readonly stats: HostStats = { ticks: 0, lateTicks: 0, maxTickMs: 0, sentBytes: 0, droppedSnapshots: 0, careerChanges: 0, careerFailures: 0 };
 
   constructor(engine: Engine, opts: HostOptions) {
     this.#engine = engine;
@@ -65,6 +77,8 @@ export class AuthorityHost {
       now: () => performance.now(),
       stillSignedIn: () => true,
       maxBufferedBytes: 1 << 20,
+      onCareerChange: () => {},
+      onCareerError: () => {},
       ...opts,
     };
   }
@@ -114,6 +128,7 @@ export class AuthorityHost {
   tickOnce(): void {
     const t0 = performance.now();
     this.#engine.step();
+    this.#keepCareers();
     const due = this.#engine.snapshotDue();
     for (const conn of this.#conns.values()) {
       // decided before the snapshot is made: making one hands over this connection's events, routes and ship looks,
@@ -124,6 +139,24 @@ export class AuthorityHost {
     }
     this.stats.ticks++;
     this.stats.maxTickMs = Math.max(this.stats.maxTickMs, performance.now() - t0);
+  }
+
+  /** Profession changes from the HQ desk, kept in order; one that fails waits, with those after it, for the next tick. */
+  #keepCareers(): void {
+    this.#careerQueue.push(...this.#engine.drainCareerChanges());
+    const keep = this.#opts.onCareerChange;
+    while (this.#careerQueue.length) {
+      const c = this.#careerQueue[0]!;
+      try {
+        keep(c);
+      } catch (err) {
+        this.stats.careerFailures++;
+        this.#opts.onCareerError(c, err);
+        return;
+      }
+      this.#careerQueue.shift();
+      this.stats.careerChanges++;
+    }
   }
 
   /**

@@ -7,6 +7,7 @@ import { sfx } from './audio';
 import { ZoneDef } from './zones';
 import { radio } from './radio';
 import { FONT } from './render';
+import { fleetVehicle, type HQDesk } from './sim/fleet';
 
 const PANEL = 0x111a33, EDGE = 0x3c5a9a, CYAN = 0x5ad8ff;
 
@@ -35,6 +36,8 @@ export class UIScene extends Phaser.Scene {
   modal: Phaser.GameObjects.Container | null = null;
   /** the repair bay quote on screen, if any: it is answered with its buttons, Enter (authorise) or Esc (decline) */
   quoteOpen = false;
+  /** the Police HQ desk on screen, if any (#60): its buttons, 1–4, Enter, A/D and Esc answer it */
+  hqDesk: HQDesk | null = null;
   navC = { x: 0, y: 0, R: 100 };
   banner = { x: 0, y: 0, w: 0, h: 0 };
   last: Record<string, string> = {};
@@ -63,6 +66,7 @@ export class UIScene extends Phaser.Scene {
     bus.on('hint', (m: string) => this.showHint(m));
     bus.on('hintHide', () => { if (this.hintTimer > 0.5) this.hintTimer = 0.5; });
     bus.on('repairQuote', (q: RepairQuote) => this.openQuote(q));
+    bus.on('hqDesk', (d: HQDesk) => this.openHQ(d));
     bus.on('board', (st: Station, jobs: Job[], summary: any) => { this.pendingBoard = { st, jobs, summary }; this.time.delayedCall(summary ? 900 : 200, () => this.openBoard()); });
     bus.on('zone', (z: ZoneDef) => { this.pendingZone = z; });
     // the sector map covers the whole screen: hide the HUD under it and bring it back as it was
@@ -74,6 +78,20 @@ export class UIScene extends Phaser.Scene {
   }
 
   private onKey(e: KeyboardEvent) {
+    if (this.hqDesk) {
+      const d = this.hqDesk, k = e.key.toLowerCase();
+      const takeable = (i: number) => d.role === 'trucker' && !d.blockers.length && d.fleet[i] && !d.fleet[i].locked;
+      if (k >= '1' && k <= '9') { const i = Number(k) - 1; if (takeable(i)) this.answerHQ({ duty: 'start', vehicle: d.fleet[i].id }); else if (d.fleet[i]) this.showToast(d.fleet[i].locked ? `${d.fleet[i].name} is locked: ${d.fleet[i].locked}` : d.blockers[0] ?? '', '#ffd27a', 3500); }
+      else if (e.key === 'Enter' || e.key === ' ') {
+        if (d.blockers.length) this.showToast(d.blockers[0], '#ffd27a', 3500);
+        else if (d.role === 'officer') this.answerHQ({ duty: 'end' });
+        else { const i = d.fleet.findIndex((f) => !f.locked); if (i >= 0) this.answerHQ({ duty: 'start', vehicle: d.fleet[i].id }); }
+      }
+      else if (k === 'escape' || k === 'backspace') this.answerHQ({ duty: 'leave' });
+      else if (k === 'a' || k === 'arrowleft') bus.emit('lane', -1);
+      else if (k === 'd' || k === 'arrowright') bus.emit('lane', 1);
+      return;
+    }
     if (this.quoteOpen) {
       if (e.key === 'Enter' || e.key === ' ') this.answerQuote(true);
       else if (e.key === 'Escape' || e.key === 'Backspace') this.answerQuote(false);
@@ -421,7 +439,9 @@ export class UIScene extends Phaser.Scene {
     set('money', money(G.money), this.moneyT);
     const rank = rankOf(G.earned);
     const nextAt = RANKS[rank + 1]?.at;
-    set('rank', `${RANKS[rank].name} · ${G.deliveries} deliveries` + (nextAt ? `` : ' · max rank'), this.rankT);
+    // on a police shift the line says so instead of the trucker's rank (#60)
+    const duty = w.duty;
+    set('rank', duty ? `🚓 On duty · ${fleetVehicle(duty)?.name ?? duty}` : `${RANKS[rank].name} · ${G.deliveries} deliveries` + (nextAt ? `` : ' · max rank'), this.rankT);
     const rk = `${rank}:${Math.round(G.earned)}`;
     if (this.last.rk !== rk) {
       this.last.rk = rk;
@@ -629,6 +649,9 @@ export class UIScene extends Phaser.Scene {
       const gb = this.btn(x0 + pw - 100 * u, y0 + 40 * u, 160 * u, 44 * u, afford ? 'Rig Garage ★' : 'Rig Garage', 18, () => { pb.summary = null; this.openGarage(); }, afford ? 0x8a6a1f : 0x1c2a52, afford ? 0xffe27a : EDGE);
       c.add(gb.c);
       if (afford) this.tweens.add({ targets: gb.c, scale: 1.06, yoyo: true, repeat: -1, duration: 700, ease: 'Sine.inOut' });
+    } else if (this.world.hasHQ) {
+      // online, the career changes only at the Police HQ desk (#60): leave for it with no contract
+      c.add(this.btn(x0 + pw - 100 * u, y0 + 40 * u, 160 * u, 44 * u, 'Police HQ ▸', 18, () => { this.closeModal(); sfx.click(); G.mode = 'drive'; this.world.departForHQ(); }, 0x1c2a52, 0x7fb4ff).c);
     }
     let y = y0 + 86 * u;
     if (summary) {
@@ -691,6 +714,65 @@ export class UIScene extends Phaser.Scene {
     const no = this.btn(x0 + pw / 2 + bw / 2 + 10 * u, y0 + 210 * u, bw, 52 * u, 'Decline', 19, () => this.answerQuote(false), 0x1c2a52, EDGE);
     c.add(ok.c); c.add(no.c);
     c.add(this.txt(W / 2, y0 + ph - 22 * u, 'Enter to authorise · Esc to decline', 13, '#8fa6d8', false, [0.5, 0.5]));
+  }
+
+  // ------------------------------------------------------------------ Police HQ desk (#60)
+  private answerHQ(r: { duty: 'start'; vehicle: string } | { duty: 'end' } | { duty: 'leave' }) {
+    this.hqDesk = null; this.closeModal(); sfx.click();
+    bus.emit('hqReply', r);
+  }
+  /**
+   * The duty desk at Police HQ: a trucker picks a department vehicle to start a shift (locked ones say why), an officer
+   * ends theirs and gets the truck back; either picks the way out and drives on. Every choice is a button for touch.
+   */
+  openHQ(d: HQDesk) {
+    const W = this.scale.width, H = this.scale.height, u = this.u;
+    const c = this.dim();
+    this.hqDesk = d;
+    const pw = Math.min(W - 24 * u, 600 * u), rowH = 60 * u;
+    const officer = d.role === 'officer';
+    // the wrapped lines are measured first, so a narrow (portrait) screen gets the height they need
+    const wrap = pw - 48 * u;
+    const blockT = d.blockers.length ? this.txt(0, 0, d.blockers.join(' · '), 14, '#ffd27a', false).setWordWrapWidth(wrap) : null;
+    const introT = this.txt(0, 0, officer ? 'End the shift here: the patrol car goes back and your truck is restored as you left it.' : 'Start a shift: the department issues the vehicle; your truck stays parked here.', officer ? 15 : 14, '#cfe0ff', false).setWordWrapWidth(wrap);
+    const blockH = blockT ? blockT.height + 10 * u : 0, introH = introT.height + 10 * u;
+    const ph = Math.min(H - 24 * u, 80 * u + blockH + introH + (officer ? 74 * u : d.fleet.length * rowH) + 104 * u);
+    const x0 = W / 2 - pw / 2, y0 = Math.max(12 * u, H / 2 - ph / 2);
+    c.add(this.panel(x0, y0, pw, ph, 0.97));
+    c.add(this.txt(x0 + 24 * u, y0 + 18 * u, `${d.hq} — Duty desk`, 24));
+    const standing = `Officer career: ${d.rank} · reputation ${d.reputation}`;
+    c.add(this.txt(x0 + 24 * u, y0 + 52 * u, officer ? `On duty in the ${fleetVehicle(d.duty ?? '')?.name ?? d.duty} · ${standing}` : `Trucker · ${standing}`, 14, '#9fe9ff', false));
+    let y = y0 + 80 * u;
+    if (blockT) { c.add(blockT.setPosition(x0 + 24 * u, y)); y += blockH; }
+    c.add(introT.setPosition(x0 + 24 * u, y)); y += introH;
+    if (officer) {
+      const end = this.btn(W / 2, y + 30 * u, Math.min(300 * u, pw - 48 * u), 52 * u, 'End shift', 19, () => d.blockers.length ? this.showToast(d.blockers[0], '#ffd27a', 3500) : this.answerHQ({ duty: 'end' }), d.blockers.length ? 0x2a2f45 : 0x1f8a5a, d.blockers.length ? EDGE : 0x7ff0c0);
+      c.add(end.c);
+      y += 74 * u;
+    } else {
+      d.fleet.forEach((f, i) => {
+        const g = this.add.graphics();
+        g.fillStyle(f.locked ? 0x1a2038 : 0x14503a, 1); g.fillRoundedRect(x0 + 16 * u, y, pw - 32 * u, rowH - 8 * u, 8 * u);
+        c.add(g);
+        c.add(this.txt(x0 + 28 * u, y + 8 * u, `${i + 1}  ${f.name}`, 17, f.locked ? '#8fa6d8' : '#ffffff'));
+        c.add(this.txt(x0 + 28 * u, y + 30 * u, f.locked ? `Locked: ${f.locked}` : f.role, 12, f.locked ? '#ffd27a' : '#b8ffd8', false).setWordWrapWidth(pw - 190 * u));
+        if (!f.locked) {
+          const ok = !d.blockers.length;
+          const b = this.btn(x0 + pw - 84 * u, y + (rowH - 8 * u) / 2, 120 * u, 40 * u, 'Take', 17, () => ok ? this.answerHQ({ duty: 'start', vehicle: f.id }) : this.showToast(d.blockers[0], '#ffd27a', 3500), ok ? 0x1f8a5a : 0x2a2f45, ok ? 0x7ff0c0 : EDGE);
+          c.add(b.c);
+        }
+        y += rowH;
+      });
+    }
+    // the way out, and driving on
+    const hq = this.world.sim.net.policeHQs.find((h) => h.name === d.hq) ?? this.world.sim.net.policeHQs[0];
+    const bw = Math.min(180 * u, (pw - 64 * u) / 3), by = y0 + ph - 62 * u;
+    if (hq) {
+      c.add(this.btn(x0 + 24 * u + bw / 2, by, bw, 46 * u, `◀ ${hq.waysOut[0]}`, 13, () => bus.emit('lane', -1)).c);
+      c.add(this.btn(x0 + pw - 24 * u - bw / 2, by, bw, 46 * u, `${hq.waysOut[1]} ▶`, 13, () => bus.emit('lane', 1)).c);
+    }
+    c.add(this.btn(W / 2, by, bw, 46 * u, 'Drive on', 16, () => this.answerHQ({ duty: 'leave' })).c);
+    c.add(this.txt(W / 2, y0 + ph - 22 * u, officer ? 'Enter: end shift · A/D: way out · Esc: drive on' : '1–4: take a vehicle · Enter: first available · A/D: way out · Esc: drive on', 12, '#8fa6d8', false, [0.5, 0.5]));
   }
 
   // ------------------------------------------------------------------ rig garage

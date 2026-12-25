@@ -9,6 +9,19 @@ export interface SeatProfile {
   readonly name: string;
   readonly money?: number;
   readonly station?: string;
+  /** The officer career's standing: which department vehicles the HQ desk offers (#60). */
+  readonly officer?: { readonly rank: number; readonly reputation: number };
+  /** The department vehicle issued for a shift under way: the driver rejoins on duty at HQ. */
+  readonly duty?: string | null;
+}
+
+/** A profession change made at the Police HQ desk, for the careers to keep (#60). */
+export interface CareerChange {
+  readonly key: string;
+  readonly tick: number;
+  readonly role: "trucker" | "officer";
+  /** The department vehicle issued, starting a shift; null ending one. */
+  readonly vehicle: string | null;
 }
 
 export interface ReceiveResult {
@@ -34,6 +47,8 @@ export interface Engine {
   connectedCount(): number;
   hasSeat(key: string): boolean;
   isConnected(key: string): boolean;
+  /** Profession changes made at the HQ desk since the last call. */
+  drainCareerChanges(): CareerChange[];
 }
 
 export interface EngineOptions {

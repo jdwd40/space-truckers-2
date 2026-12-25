@@ -27,7 +27,7 @@ export { STATION_R } from './sim/dock';
 export { DEADLINE, START_STOP_TIME, INCIDENT_ALLOWANCE, CORRIDOR_DEADLINE, type DeadlineRule, type ComparedRoute, type RouteComparison, type RepairQuote, type NavInfo } from './sim/sim';
 const TRAILER_FOR: Record<string, number> = { terra: 0, kestrel: 1, jove: 2, vesta: 4, harbor: 5, glacier: 7, ember: 6, aurum: 3 };
 
-interface Vis { keys: string[]; units: Phaser.GameObjects.Image[]; shadows: Phaser.GameObjects.Image[] }
+interface Vis { keys: string[]; units: Phaser.GameObjects.Image[]; shadows: Phaser.GameObjects.Image[]; livery?: Veh['livery'] }
 type Unit = { im: Phaser.GameObjects.Image; sh: Phaser.GameObjects.Image };
 /** ambient high-altitude ship; `a` is its target alpha (0 while it is over a road or station) */
 interface Flyer { img: Phaser.GameObjects.Image; sh: Phaser.GameObjects.Image; x: number; y: number; h: number; v: number; a: number }
@@ -95,6 +95,10 @@ export class WorldScene extends Phaser.Scene {
   set fuelTarget(v: Services | null) { this.driver.fuelTarget = v; }
   get repairTarget(): Services | null { return this.driver.repairTarget; }
   get hqOut(): Trans | null { return this.driver.hqOut; }
+  /** the department vehicle of the police shift under way, if any (#60) */
+  get duty(): string | null { return this.driver.duty?.vehicle ?? null; }
+  /** whether this drive has a Police HQ desk to change career at (online, #60) */
+  get hasHQ(): boolean { return !!this.mp && this.sim.net.policeHQs.length > 0; }
   get quote(): RepairQuote | null { return this.driver.quote; }
   get bayDone() { return this.driver.bayDone; }
   get holdT() { return this.driver.holdT; }
@@ -186,6 +190,8 @@ export class WorldScene extends Phaser.Scene {
     this.favours = new Favours(this.net, this.traffic, this);
     bus.on('act', () => this.favours.act());
     bus.on('repairReply', (authorise: boolean) => this.answerQuote(authorise));
+    // the Police HQ desk (#60): a shift in a department vehicle, its end, or driving on
+    bus.on('hqReply', (r: { duty: 'start'; vehicle: string } | { duty: 'end' } | { duty: 'leave' }) => this.answerHQ(r));
 
     // the player's rig starts at Terra Nova's departure gate; traffic is kept alive around the camera, not the rig
     this.attachDriver(this.mp ? this.mp.driver : this.sim.addDriver('solo', G, this.net.byId.terra));
@@ -528,6 +534,7 @@ export class WorldScene extends Phaser.Scene {
   private buildUnits(v: Veh) {
     const vis = v.gfx as Vis;
     this.releaseUnits(vis);
+    vis.livery = v.livery;
     const keys: string[] = [];
     if (v.type === 'mite') keys.push('mite' + v.variant);
     else if (v.type === 'pod') keys.push('pod' + v.variant);
@@ -537,7 +544,7 @@ export class WorldScene extends Phaser.Scene {
     else if (v.type === 'tow') keys.push('tow');
     else if (v.type === 'van') keys.push('van' + v.variant);
     else if (v.type === 'police') keys.push('police');
-    else if (v.type === 'player') keys.push('cab_player');
+    else if (v.type === 'player') keys.push(v.livery === 'patrol' ? 'police' : 'cab_player');
     else if (v.type === 'shuttle') keys.push('shuttle' + (v.variant % 3));
     else if (v.type === 'tanker') keys.push('cab_tank');
     else if (v.type === 'long' || v.type === 'train') keys.push('cabh' + v.variant);
@@ -580,6 +587,8 @@ export class WorldScene extends Phaser.Scene {
       case 'board': if (!(this.mp && G.mode === 'title')) bus.emit('board', e.station, e.jobs, e.result); break;
       case 'police': bus.emit('police', e.reason, e.fine); this.showEscort(); break;
       case 'repairQuote': bus.emit('repairQuote', e.quote); break;
+      // like the board, the desk waits behind the title screen, so a key pressed there never answers it (openFirstBoard)
+      case 'hqDesk': if (e.desk && !(this.mp && G.mode === 'title')) bus.emit('hqDesk', e.desk); break;
       case 'save': save(); break;
       case 'track': this.telemetry(e.name, e.data); break;
       case 'docked': this.favours?.onDocked(e.station); break;
@@ -623,9 +632,19 @@ export class WorldScene extends Phaser.Scene {
   jobStation(): Station | null { return this.driver.jobStation(); }
   answerQuote(authorise: boolean) { if (this.mp) this.mp.control({ k: 'quote', ok: authorise }); else this.driver.answerQuote(authorise); this.drainEvents(); }
   chooseHQExit(d: number) { this.driver.chooseHQExit(d); this.drainEvents(); }
+  /** the HQ desk's answer: only online careers have one, so it always goes to the authority */
+  /** from the job board, online: leave with no contract for the Police HQ desk (#60) */
+  departForHQ() { if (this.mp) this.mp.control({ k: 'toHQ' }); }
+  answerHQ(r: { duty: 'start'; vehicle: string } | { duty: 'end' } | { duty: 'leave' }) {
+    if (!this.mp) return;
+    if (r.duty === 'start') this.mp.control({ k: 'duty', on: true, fleet: r.vehicle });
+    else if (r.duty === 'end') this.mp.control({ k: 'duty', on: false });
+    else this.mp.control({ k: 'leaveHQ' });
+    this.drainEvents();
+  }
   chooseBay(sv: Services, bay: boolean) { this.driver.chooseBay(sv, bay); this.drainEvents(); }
   openFirstBoard() {
-    if (this.mp) { const board = this.mp.start(); if (board) this.handle(board); this.drainEvents(); return; }
+    if (this.mp) { const board = this.mp.start(), desk = this.mp.heldDesk(); if (board) this.handle(board); if (desk) this.handle(desk); this.drainEvents(); return; }
     this.driver.openFirstBoard(); this.drainEvents();
   }
   nextStationName(): string { return this.driver.nextStationName(); }
@@ -885,6 +904,8 @@ export class WorldScene extends Phaser.Scene {
       const near = Math.abs(v.x - cx) < r + v.totLen + 300 && Math.abs(v.y - cy) < r + v.totLen + 300;
       if (!near) { if (v.gfx && !v.isPlayer) this.removeVis(v); continue; }
       if (!v.gfx) this.addVis(v);
+      // a driver who started or ended a police shift: the same ship, now drawn as the patrol car or the truck (#60)
+      else if (v.isPlayer && (v.gfx as Vis).livery !== v.livery) this.buildUnits(v);
       const vis = v.gfx as Vis;
       const { units, lvl } = this.placeVis(v, vis);
       if (v.alpha < 0.05) continue;

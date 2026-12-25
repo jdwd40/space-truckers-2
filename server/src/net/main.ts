@@ -4,6 +4,7 @@
 // accepts only the origins in ST_ORIGINS. Nothing deploys it.
 //
 //   npm run server:engine && ST_DB_PATH=… ST_INVITE_CODE=… ST_ORIGINS=… node server/src/net/main.ts
+import { CareerError } from "../careers.ts";
 import { loadConfig } from "../config.ts";
 import { openPersistence } from "../index.ts";
 import { loadNetConfig } from "./config.ts";
@@ -26,6 +27,17 @@ export async function startServer(env: NodeJS.ProcessEnv = process.env) {
       const id = persistence.accounts.accountForToken(token);
       return id !== null && seatKey(id) === key;
     },
+    // the HQ desk's profession changes, kept in the careers once each (#60)
+    onCareerChange: (c) => {
+      try {
+        persistence.careers.changeRole(Number(c.key.slice(1)), { role: c.role, vehicle: c.vehicle });
+      } catch (err) {
+        // a change the careers contradict is reported and dropped; anything else (the database) is tried again
+        if (!(err instanceof CareerError)) throw err;
+        console.error(`career change for ${c.key} refused: ${err.message}`);
+      }
+    },
+    onCareerError: (c, err) => console.error(`career change for ${c.key} not kept yet: ${(err as Error).message}`),
   });
   const server = createGameServer({ persistence, host, net, config });
   await new Promise<void>((resolve, reject) => {
