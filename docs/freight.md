@@ -43,6 +43,14 @@ Stock, demand and wallet move for a delivery in the tick the rig docks: `Authori
 - `{ k: 'accept', job: '<id>' }` takes an offer that is on the board the authority last showed this driver; `{ k: 'cancel' }` gives the contract up (`protocol.ts`).
 - Outcomes (`lifecycle.ts`): the accept outcome carries `commodity` and `quantity`; `{ t: 'contract', to: 'cancelled' | 'failed', reason }` is a status change with no ledger entry. The keeper records them in the contracts table (`server/src/net/keeper.ts`).
 
+## What drivers see (#58)
+
+`Snap.market` (`src/market.ts`) is the public market: every colony's stock of each commodity it trades, every open offer as quoted at its own depot, and why a depot has none (`nothing-spare` or `no-room`). It is the same for every driver, names no driver, contract or reservation, and is optional on the wire. A connection gets it on joining and then only after it changed; while anyone is connected the authority checks every 5 world seconds, first applying the board's own withdraw and top-up rule (`Freight.refresh`) to all eight depots. That holds no stock and changes no quote, but offers are issued when someone is online rather than when a board is opened. It does not run in quiet steps. The message is about 9 KB of JSON.
+
+The page only words it (`src/marketview.ts`): the sector map's card for a colony (tap one, or press C to go through them) lists exports, imports, supply (`SHORT`, `low`, `supplied`, `full`), jobs loading there and jobs delivering there; the job board shows the dock's own stock line and says why a board is empty. Pay on the map is what a driver already at the depot is offered; a board elsewhere adds the remote premium above.
+
+A delivery's board result carries `landed` (`station`, `commodity`, `qty`, `before`, `after`, `target`), so the dock can say what the load did to local demand. On a solo drive there is no market: the map names what each colony trades, and the board is as it was.
+
 ## After a restart
 
 Seats are saved with every outcome, the market only with checkpoints, so after a crash the two can disagree by one checkpoint interval. `Authority.restore` reconciles (`reconcileFreight`):
@@ -67,6 +75,7 @@ The books refusing an outcome (a contract id they hold with other terms included
 ## Tests and evidence
 
 - `src/freight.test.ts`: terms, starter loads at all eight colonies, remote pricing, shortage premium and its bound, fixed accepted pay, expiry, the one-action reservation, the last-unit race both ways, load/deliver/cancel/fail accounting, checkpoints, adoption and reconciliation.
+- `src/market.test.ts`: the public market against the books, alike for two drivers and sent only on change, nothing reserved and pay unchanged, the same on every run of a seed, and a load taken and landed as the other driver sees it.
 - `src/multiplayer/freight.test.ts`: boards across drivers and reconnects, the race through the authority, remote pickup and loading, cancellation before and after loading, timeout while away, a delivery settling once, and restore from an older checkpoint than the seats.
 - `server/test/freight.test.ts`: contract rows with commodity and quantity, cancel/fail transitions once, and the post-checkpoint reconciliation against the real database.
 - `npm run mp:freight`: scripted drivers through the authority, with every contract's accounting and the world's unit balance printed.

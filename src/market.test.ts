@@ -7,7 +7,7 @@ import { colonyMarketLines, dockStockLine, emptyBoardText, landedLine, offerLine
 const a = new Authority({ seed: 11, populate: false });
 for (const c of COLONIES) a.freight.refresh(c.station, a.worldMs());
 const market = marketWire(a.economy, a.freight);
-const viewer = { rank: 0, dock: null as string | null, nameOf: (s: string) => a.sim.net.byId[s].name };
+const viewer = { rank: 0, nameOf: (s: string) => a.sim.net.byId[s].name };
 
 describe('the public market', () => {
   it('copies every colony\'s stocks and every open offer, and names no holder', () => {
@@ -26,20 +26,22 @@ describe('the public market', () => {
 
 describe('the market in words', () => {
   const offer = market.offers.find((o) => o.cls === 0)!;
-  it('tells loading at this dock from collecting elsewhere', () => {
-    expect(offerLine(offer, { ...viewer, dock: offer.from })).toContain('load here');
-    expect(offerLine(offer, viewer)).toContain(`collect at ${viewer.nameOf(offer.from)}`);
-    for (const part of ['ETA', '¢', viewer.nameOf(offer.to)]) expect(offerLine(offer, viewer)).toContain(part);
+  it('names the other end, distance, time and pay, and whether it loads here or is collected elsewhere', () => {
+    expect(offerLine(offer, offer.from, viewer)).toContain(`→ ${viewer.nameOf(offer.to)}`);
+    expect(offerLine(offer, offer.to, viewer)).toContain(`from ${viewer.nameOf(offer.from)}`);
+    expect(offerLine(offer, offer.from, viewer)).toMatch(/km · ETA \d+:\d\d · ¢/);
+    const twice: MarketWire = { ...market, offers: [offer, { ...offer, id: 'other' }] };
+    expect(colonyMarketLines(twice, offer.from, viewer).filter((l) => l.includes('2 loads')).length).toBe(1);
   });
   it('names the rank a locked job needs', () => {
-    expect(offerLine({ ...offer, cls: 2 }, viewer)).toContain('needs rank');
-    expect(offerLine(offer, viewer)).not.toContain('needs rank');
+    expect(offerLine({ ...offer, cls: 2 }, offer.from, viewer)).toContain('needs rank');
+    expect(offerLine(offer, offer.from, viewer)).not.toContain('needs rank');
   });
   it('lists goods and jobs for a colony, and says when no shipments are needed', () => {
     const lines = colonyMarketLines(market, offer.from, viewer);
     expect(lines.filter((l) => l.startsWith('Exports')).length).toBe(1);
     expect(lines.filter((l) => l.startsWith('Imports')).length).toBe(2);
-    expect(lines).toContain('Jobs from here');
+    expect(lines).toContain('Jobs loading at this dock');
     const quiet: MarketWire = { ...market, offers: [], none: { [offer.from]: 'no-room' } };
     expect(colonyMarketLines(quiet, offer.from, viewer).join()).toContain('No shipments needed');
     expect(emptyBoardText(quiet, offer.from)).toContain('No shipments needed');

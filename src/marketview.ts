@@ -5,10 +5,10 @@ import type { Landed, MarketOffer, MarketStock, MarketWire } from './market';
 import { CLASSES, distTxt, money, RANKS } from './sim/rules';
 
 const NAME: Record<Commodity, string> = { water: 'Water', ore: 'Ore', gold: 'Gold', food: 'Food' };
-const mins = (s: number) => `${Math.max(1, Math.round(s / 60))} min`;
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
-/** who is looking, and from where: the dock their rig stands at, or null on the road */
-export interface MarketViewer { rank: number; dock: string | null; nameOf: (station: string) => string }
+/** who is looking */
+export interface MarketViewer { rank: number; nameOf: (station: string) => string }
 
 /** how well supplied a colony is, never by colour alone */
 export function supplyWord(s: MarketStock): 'SHORT' | 'low' | 'supplied' | 'full' {
@@ -23,12 +23,12 @@ export function stockLine(s: MarketStock): string {
   return `Imports ${NAME[s.commodity]}: ${supplyWord(s)}, ${s.available}/${s.capacity} in stock · uses ${s.rate}/h${way}`;
 }
 
-/** one open offer: where it loads, where it goes, how far, how long and what it pays at its depot */
-export function offerLine(o: MarketOffer, v: MarketViewer): string {
-  const pickup = v.dock === o.from ? 'load here' : `collect at ${v.nameOf(o.from)}`;
+/** one open offer on a colony's card: the other end of the run, how far, how long and what it pays at its depot */
+export function offerLine(o: MarketOffer, station: string, v: MarketViewer, count = 1): string {
+  const way = o.from === station ? `→ ${v.nameOf(o.to)}` : `from ${v.nameOf(o.from)}`;
   const rank = CLASSES[o.cls].rank;
-  const lock = rank > v.rank ? ` · needs rank ${RANKS[rank].name}` : '';
-  return `${cargoLabel(o.commodity, o.qty)}: ${pickup} → ${v.nameOf(o.to)} · ${distTxt(o.distance)} · ETA ${mins(o.legalTime)} · ${money(o.pay)}${lock}`;
+  return `${cargoLabel(o.commodity, o.qty)} ${way} · ${distTxt(o.distance)} · ETA ${clock(o.legalTime)} · ${money(o.pay)}`
+    + (count > 1 ? ` · ${count} loads` : '') + (rank > v.rank ? ` · needs rank ${RANKS[rank].name}` : '');
 }
 
 const NONE = {
@@ -38,13 +38,16 @@ const NONE = {
 
 /** rows shown each way on a colony's card before "and N more" */
 const ROWS = 2;
-function jobRows(title: string, offers: MarketOffer[], v: MarketViewer): string[] {
-  if (!offers.length) return [];
-  // the ones this driver's rank can take first, then the best paid
+function jobRows(title: string, offers: MarketOffer[], station: string, v: MarketViewer): string[] {
+  // the ones this driver's rank can take first, then the best paid; loads on the same terms share a row
   const locked = (o: MarketOffer) => (CLASSES[o.cls].rank > v.rank ? 1 : 0);
-  const rows = [...offers].sort((a, b) => locked(a) - locked(b) || b.pay - a.pay);
-  const more = rows.length - ROWS;
-  return [title, ...rows.slice(0, ROWS).map((o) => `• ${offerLine(o, v)}`), ...(more > 0 ? [`  and ${more} more`] : [])];
+  const same = new Map<string, MarketOffer[]>();
+  for (const o of [...offers].sort((a, b) => locked(a) - locked(b) || b.pay - a.pay)) {
+    const k = `${o.from}>${o.to}:${o.commodity}:${o.qty}:${o.pay}`;
+    same.set(k, [...(same.get(k) ?? []), o]);
+  }
+  const rows = [...same.values()], more = rows.slice(ROWS).reduce((n, r) => n + r.length, 0);
+  return [title, ...rows.slice(0, ROWS).map((r) => `• ${offerLine(r[0], station, v, r.length)}`), ...(more > 0 ? [`  and ${more} more`] : [])];
 }
 
 /** a colony's card: its goods, what it is short of, and the jobs out of and into it. Null market: a solo drive */
@@ -54,9 +57,9 @@ export function colonyMarketLines(market: MarketWire | null, station: string, v:
   if (!market) return [`Exports ${NAME[col.exports]} · imports ${col.needs.map((n) => NAME[n]).join(' and ')}`, 'Live stock and jobs are shown in a shared world'];
   const lines = market.stocks.filter((s) => s.station === station).sort((a, b) => (a.role === b.role ? 0 : a.role === 'producer' ? -1 : 1)).map(stockLine);
   const none = market.none[station];
-  lines.push(...(none ? [NONE[none]] : jobRows('Jobs from here', market.offers.filter((o) => o.from === station), v)));
+  lines.push(...(none ? [NONE[none]] : jobRows('Jobs loading at this dock', market.offers.filter((o) => o.from === station), station, v)));
   const into = market.offers.filter((o) => o.to === station);
-  lines.push(...(into.length ? jobRows('Jobs to here', into, v) : ['No shipments to here on offer now']));
+  lines.push(...(into.length ? jobRows('Jobs delivering here, collected elsewhere', into, station, v) : ['No shipments to here on offer now']));
   return lines;
 }
 
