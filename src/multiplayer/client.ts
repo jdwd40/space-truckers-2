@@ -382,6 +382,8 @@ export class NetClient {
     p.state = state; p.hazard = !!(me.flags & FLAG.hazard); p.smoke = !!(me.flags & FLAG.smoke);
     // a patrol car's lights and siren are the authority's to switch (#61): shown as it says
     p.beacons = !!(me.flags & FLAG.beacons); p.siren = !!(me.flags & FLAG.siren);
+    // on a reserved strip or against the traffic by the authority's leave: the mirror must not merge it back
+    if (this.driver.duty || p.emergency) p.emergency = !!(me.flags & FLAG.emergency);
     if (state === 'crashed') { p.pend = null; }
     const held = this.routeHeld && this.routeHeld.routeV <= me.routeV ? this.routeHeld : null;
     if (held) {

@@ -170,8 +170,9 @@ describe('the lights and siren', () => {
 });
 
 describe('patrol manoeuvres', () => {
-  it('are refused until the officer is driving with the lights on, and until the gameplay rules are installed', () => {
+  it('are refused until the officer is driving with the lights on, and in a world with no gameplay rules installed', () => {
     const { a, c } = world();
+    a.sim.patrolMoves = null;
     // at the HQ desk
     expect(c.send({ k: 'move', m: 'shoulder' })).toBe('not driving');
     expect(c.send({ k: 'leaveHQ' })).toBeNull();

@@ -41,3 +41,21 @@ export interface PatrolMoveRules {
   /** Makes `move`, which `check` has just allowed: the car starts the manoeuvre through the ordinary traffic model. */
   apply(d: Driver, move: PatrolMove): void;
 }
+
+/**
+ * The patrol car and its manoeuvres, as tuning (#61). The car is the department's: quicker off the mark, faster and
+ * shorter-stopping than any truck, and never loaded. A standard truck is untouched (`calculateHandling`).
+ * - `speed`: cruise at each speed setting, as a multiple of a standard cab's;
+ * - `aMax`, `bComf`, `maxBrake`: acceleration, service braking and the hardest braking (a standard empty truck: 90, 150, 380);
+ * - `junctionClear`: no U-turn or contraflow within this distance of a slip road or a section end;
+ * - `rejoinAhead`: a car on a reserved strip starts back into the running lanes this far before the strip ends or a junction;
+ * - `holdShort`: where it waits for a gap if there is none, short of that point;
+ * - `standstill`: "standing" for turning round: at or below this speed;
+ * - `contraSpeed`: the most a car makes against the traffic;
+ * - `clearBase`, `clearTime`: the room a turn needs from each ship coming towards it: the base plus this many seconds of that ship's speed.
+ */
+export const PATROL_CAR = {
+  cab: 28, w: 14,
+  speed: 1.25, aMax: 135, bComf: 210, maxBrake: 520,
+  junctionClear: 700, rejoinAhead: 450, holdShort: 40, standstill: 12, contraSpeed: 90, clearBase: 300, clearTime: 3,
+} as const;
