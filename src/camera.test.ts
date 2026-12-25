@@ -25,27 +25,23 @@ describe('accident camera targets', () => {
     expect(partial.x).toBeGreaterThan(base.rigCenter.x);
     expect(driving.x).toBe(base.front.x + base.height * 0.2 / base.currentZoom);
   });
-  it.each([[1280, 720], [390, 844], [667, 375]])('centres the whole rig and fits crews, cones and an upstream queue at %sx%s', (width, height) => {
-    for (const heading of [0, Math.PI / 2, 2.4]) {
-      const along = (d: number, side = 0) => ({ x: base.rigCenter.x + Math.cos(heading) * d - Math.sin(heading) * side, y: base.rigCenter.y + Math.sin(heading) * d + Math.cos(heading) * side });
-      const scenePoints = [along(237), along(-1050), along(0, 320), along(0, -320)];
-      const result = camera.calculateCameraTargets({ ...base, width, height, heading, scenePoints });
+  it.each([[1280, 720], [390, 844], [844, 390], [667, 375]])('centres the rig and zooms out only slightly at %sx%s, whatever the rig, road or speed', (width, height) => {
+    const stationary = camera.calculateCameraTargets({ ...base, width, height, overview: 0 }).zoom;
+    // the longest rig is a cab and three trailers; the widest road is ten lanes with an exit alongside
+    for (const heading of [0, Math.PI / 2, 2.4]) for (const rigLength of [40, 134, 260]) for (const speed of [0, 345]) for (const roadSpan of [undefined, { left: -48, right: 48 }, { left: -336, right: 96 }]) {
+      const input = { ...base, width, height, heading, rigLength, speed, roadSpan };
+      const result = camera.calculateCameraTargets(input);
       expect(result.x).toBe(base.rigCenter.x);
       expect(result.y).toBe(base.rigCenter.y);
-      const driving = camera.calculateCameraTargets({ ...base, width, height, heading, overview: 0 });
-      expect(result.zoom).toBeLessThan(driving.zoom);
-      const rotation = -Math.PI / 2 - heading;
-      for (const p of scenePoints) {
-        const dx = p.x - result.x, dy = p.y - result.y;
-        const screenX = width / 2 + (Math.cos(rotation) * dx - Math.sin(rotation) * dy) * result.zoom;
-        const screenY = height / 2 + (Math.sin(rotation) * dx + Math.cos(rotation) * dy) * result.zoom;
-        // Leave the existing screen-space HUD readable and reserve edges for controls.
-        expect(screenX).toBeGreaterThanOrEqual(width * 0.15 - 1e-6);
-        expect(screenX).toBeLessThanOrEqual(width * 0.85 + 1e-6);
-        expect(screenY).toBeGreaterThanOrEqual(height * 0.2 - 1e-6);
-        expect(screenY).toBeLessThanOrEqual(height * 0.8 + 1e-6);
-      }
+      expect(result.zoom).toBeCloseTo(stationary * camera.ACCIDENT_ZOOM, 12);
+      // no point of the transition goes further out than the driving view or the accident view themselves
+      const driving = camera.calculateCameraTargets({ ...input, overview: 0 }).zoom;
+      for (const overview of [0.1, 0.5, 0.9]) expect(camera.calculateCameraTargets({ ...input, overview }).zoom).toBeGreaterThanOrEqual(Math.min(driving, result.zoom) - 1e-9);
+      // the whole rig, and a crew parked up to 170 ahead of it, are clear of the HUD
+      expect((rigLength / 2 + 170) * result.zoom).toBeLessThan(height * 0.38);
     }
+    expect(camera.ACCIDENT_ZOOM).toBeGreaterThanOrEqual(0.8);
+    expect(camera.ACCIDENT_ZOOM).toBeLessThan(1);
   });
 });
 
@@ -86,12 +82,5 @@ describe('driving camera on wide, tapering and narrow roads (#54)', () => {
     expect(worst).toBeLessThan(6); // a few world units a frame, never the 120-unit step
     expect(camera.easeRoadSpan(null, to, 1 / 60)).toEqual(to);
     expect(camera.easeRoadSpan(from, to, 0)).toEqual(from);
-  });
-
-  it('leaves the accident overview exactly as it was', () => {
-    const scenePoints = [{ x: 1200, y: 500 }, { x: 0, y: 500 }, { x: 933, y: 820 }, { x: 933, y: 180 }];
-    const plain = camera.calculateCameraTargets({ ...base, scenePoints });
-    const withRoad = camera.calculateCameraTargets({ ...base, scenePoints, roadSpan: tenLanes(144) });
-    expect(withRoad).toEqual(plain);
   });
 });
