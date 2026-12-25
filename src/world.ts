@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { Network, Seg, Trans, Services, Station, LW, Layby, Road, Goal } from './network';
+import { Network, Seg, Trans, Services, Station, LW, Layby, Road, Goal, type RoutePolicy } from './network';
 import { Traffic, Veh, HITCH } from './traffic';
 import { Cullable, DEPTH, BAKE, strokeRoute, markRouteEnd, drawWorld, drawStation, edgeS, makeTextures, planetTex, trailerTex, STRUCT_VARIANTS, STRUCT_SIZE } from './render';
 import { Baker } from './bake';
@@ -18,7 +18,7 @@ import { advanceCameraOverview, calculateCameraTargets, easeRoadSpan, type RoadS
 import { nextCarriagewayExit } from './guidance';
 import { SectorView } from './sectorview';
 import type { SectorMapScene } from './sectormap';
-import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type RepairQuote, type RouteComparison } from './sim/sim';
+import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type RepairQuote, type RouteComparison, type RoutePlans } from './sim/sim';
 import { STATION_R } from './sim/dock';
 import { mpSession, createClient } from './multiplayer/session';
 import type { NetClient } from './multiplayer/client';
@@ -623,6 +623,15 @@ export class WorldScene extends Phaser.Scene {
   routeComparison(): RouteComparison | null { return this.driver.routeComparison(); }
   pickRoute(i: number) { this.driver.pickRoute(i); this.drainEvents(); }
   clearRouteChoice() { this.driver.clearRouteChoice(); this.drainEvents(); }
+  /** follow a route policy from the sector map (#55), or null for the sat-nav's default routing; in a shared world the authority applies it */
+  followPolicy(p: RoutePolicy | null) {
+    if (this.mp) this.mp.control(p ? { k: 'policy', p } : { k: 'unpolicy' }); else this.driver.setRoutePolicy(p);
+    this.drainEvents();
+  }
+  /** the route policy the sat-nav follows (in a shared world, as the authority last reported it), null for the default */
+  get routePolicy(): RoutePolicy | null { return this.driver.routePolicy; }
+  /** the policy comparison the sat-nav makes for the contract (#55), or null without one */
+  routePlans(): RoutePlans | null { return this.driver.routePlans(); }
   jobStation(): Station | null { return this.driver.jobStation(); }
   answerQuote(authorise: boolean) { if (this.mp) this.mp.control({ k: 'quote', ok: authorise }); else this.driver.answerQuote(authorise); this.drainEvents(); }
   chooseHQExit(d: number) { this.driver.chooseHQExit(d); this.drainEvents(); }

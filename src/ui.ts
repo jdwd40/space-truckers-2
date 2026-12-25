@@ -88,7 +88,11 @@ export class UIScene extends Phaser.Scene {
     }
     const k = e.key.toLowerCase();
     // the sector map takes the keys while it is open: M, Esc or P close it, everything else waits
-    if (this.world.sectorOpen) { if (k === 'm' || k === 'escape' || k === 'p') this.world.closeSectorMap(); return; }
+    if (this.world.sectorOpen) {
+      if (k === 'm' || k === 'escape' || k === 'p') this.world.closeSectorMap();
+      else this.world.sectorMap?.keys.some((f) => f(k));
+      return;
+    }
     if (k === 'escape' || k === 'p') { this.togglePause(); return; }
     if (this.modal) {
       if ((e.key === 'Enter' || e.key === ' ') && G.mode === 'title') this.startGame();

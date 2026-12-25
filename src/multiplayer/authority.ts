@@ -402,6 +402,8 @@ export class Authority {
       case 'quote': if (d.pstate !== 'repair') why = 'no quote to answer'; else d.answerQuote(a.ok); break;
       case 'waypoint': if (st.mode !== 'drive' || !d.setWaypoint(a.x, a.y)) why = 'no road there'; break;
       case 'unwaypoint': if (!d.waypoint) why = 'no waypoint set'; else d.clearWaypoint(); break;
+      case 'policy': if (st.mode !== 'drive' || !st.job) why = 'no contract to route'; else if (!d.setRoutePolicy(a.p)) why = 'unknown route policy'; break;
+      case 'unpolicy': if (d.routePolicy === null) why = 'no route policy chosen'; else d.setRoutePolicy(null); break;
     }
     if (why) { seat.replies.push({ t: 'refused', seq: x.seq, code: 'illegal', why }); seat.refusals++; }
     seat.acked = Math.max(seat.acked, x.seq);
@@ -636,7 +638,7 @@ export class Authority {
       },
       nav: d.nav, hazardMsg: d.hazardMsg, limit: d.limit, remain: d.remain, redAhead: d.redAhead, autoHold: d.autoHold,
       routeDiverted: d.routeDiverted, waypoint: d.waypoint ? [d.waypoint.x, d.waypoint.y] : null, quote: d.quote, armed: !!d.armed,
-      bayDone: d.bayDone, slotS: d.laybySlot ? d.laybySlot.s : null,
+      policy: d.routePolicy, bayDone: d.bayDone, slotS: d.laybySlot ? d.laybySlot.s : null,
     };
     if (routeSig !== seat.routeSig) {
       seat.routeSig = routeSig; seat.routeV++;
