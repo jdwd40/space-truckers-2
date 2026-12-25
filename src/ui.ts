@@ -755,7 +755,7 @@ export class UIScene extends Phaser.Scene {
       c.add(txt(lx, y + 12 * u, job.cargo, 19, dim ? '#a9b4d0' : '#ffffff'));
       const route = job.remote ? `Collect at ${nameOf(job.from)} → deliver to ${dst.name}` : `${online ? 'Loads here → ' : 'To '}${dst.name}`;
       const detail = `${cls.name} · ${distTxt(job.dist)} · bonus if under ${Math.ceil(job.target / 60)} min`;
-      const short = Math.max(0, RANKS[cls.rank].at - G.earned), why = `Needs rank\n${RANKS[cls.rank].name}\nearn ${money(short)} more`;
+      const short = Math.max(0, RANKS[cls.rank].at - G.earned), why = `Needs rank\n${RANKS[cls.rank].name}\n${money(short)} to go`;
       const run = () => this.takeJob(job);
       if (narrow) {
         c.add(txt(right - 12 * u, y + 12 * u, money(job.pay), 20, dim ? '#a9b4d0' : '#ffe27a', true, [1, 0]));

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Authority, BOARD_REFRESH_TICKS } from './multiplayer/authority';
 import { COLONIES } from './colonies';
+import { FREIGHT } from './freight';
 import { marketWire, type Landed, type MarketWire } from './market';
 import { colonyMarketLines, dockStockLine, emptyBoardText, landedLine, offerLine, supplyWord } from './marketview';
 
@@ -127,5 +128,24 @@ describe('the market in a shared world', () => {
     const after = w.snapshot(a2).market!.stocks.find((s) => s.station === job.to && s.commodity === 'water')!;
     expect(after.incoming).toBe(0);
     expect(after.available).toBeGreaterThan(taken.stocks.find((s) => s.station === job.to && s.commodity === 'water')!.available);
+  }, 30_000);
+
+  it('shows the second driver the same load requoted for less once the colony is better supplied and the old quote runs out', () => {
+    const w = new Authority({ seed: 11, populate: false, hauliers: 0 });
+    w.quietStep(14 * 3600_000); // the colonies have used most of what they had
+    w.connect('a1', { name: 'ada', station: 'jove' });
+    const second = w.connect('a2', { name: 'bob', station: 'terra' }).snap.market!, a1 = w.seat('a1')!, a2 = w.seat('a2')!;
+    a1.ready = a2.ready = true;
+    const job = a1.offered!.find((j) => !j.locked && !j.remote && j.to === 'aurum')!;
+    const same = (m: MarketWire) => m.offers.filter((o) => o.from === job.from && o.to === job.to && o.qty === job.qty).map((o) => o.pay);
+    w.accept(a1, { t: 'in', seq: 1, tick: w.tick, a: { k: 'accept', job: job.id } });
+    run(w, 2);
+    w.freight.deliver(job.id, w.worldMs());
+    w.quietStep(FREIGHT.offerTtlMs);
+    run(w, BOARD_REFRESH_TICKS + 1);
+    const later = w.snapshot(a2).market!;
+    expect(same(second).length).toBeGreaterThan(0);
+    expect(same(later).length).toBeGreaterThan(0);
+    expect(Math.max(...same(later))).toBeLessThan(Math.min(...same(second)));
   }, 30_000);
 });
