@@ -22,6 +22,7 @@ import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type R
 import { STATION_R } from './sim/dock';
 import { mpSession, createClient } from './multiplayer/session';
 import type { NetClient } from './multiplayer/client';
+import type { PatrolMove } from './sim/patrol';
 
 // the rules behind these moved to the simulation; the names stay for the code that imports them from here
 export { STATION_R } from './sim/dock';
@@ -653,6 +654,18 @@ export class WorldScene extends Phaser.Scene {
     else if (r.duty === 'end') this.mp.control({ k: 'duty', on: false });
     else this.mp.control({ k: 'leaveHQ' });
     this.drainEvents();
+  }
+  /**
+   * On a police shift, in a department car, on the road (#61): the officer-only controls apply. Online only, as shifts are.
+   * The lights and siren read here are the authority's confirmed state (the client copies them from its own record).
+   */
+  get onPatrol(): boolean { return !!this.mp && !!this.driver.duty && this.driver.veh.livery === 'patrol' && G.mode === 'drive'; }
+  get beacons(): boolean { return this.driver.veh.beacons; }
+  get siren(): boolean { return this.driver.veh.siren; }
+  /** ask the authority to switch the lights or siren, or for a patrol manoeuvre: it answers with the new state or a refusal */
+  patrolControl(a: { k: 'lights'; on: boolean } | { k: 'siren'; on: boolean } | { k: 'move'; m: PatrolMove }) {
+    if (!this.onPatrol || !this.mp) return;
+    this.mp.control(a); this.drainEvents();
   }
   chooseBay(sv: Services, bay: boolean) { this.driver.chooseBay(sv, bay); this.drainEvents(); }
   openFirstBoard() {

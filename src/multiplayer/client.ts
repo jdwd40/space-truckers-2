@@ -268,6 +268,8 @@ export class NetClient {
             // a job that was not to be had, or no leaving for HQ (#60): back to the board (the page closed it when the player chose)
             if (was?.a.k === 'toHQ') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
             if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
+            // a patrol control the authority refused (#61): say why; the lights and siren keep showing its state
+            if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
             // a shift the desk would not start or end: say why, and show the desk again (#60)
             if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
               this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
