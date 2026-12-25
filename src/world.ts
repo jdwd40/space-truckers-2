@@ -23,7 +23,7 @@ import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type R
 import { STATION_R } from './sim/dock';
 import { mpSession, createClient } from './multiplayer/session';
 import type { NetClient } from './multiplayer/client';
-import { PATROL_LAMP, roofLamp, sirenLevel, type PatrolMove } from './sim/patrol';
+import { PATROL_LAMP, patrolLampLit, roofLamp, sirenLevel, type PatrolMove } from './sim/patrol';
 
 // the rules behind these moved to the simulation; the names stay for the code that imports them from here
 export { STATION_R } from './sim/dock';
@@ -960,8 +960,8 @@ export class WorldScene extends Phaser.Scene {
       const lamp = roofLamp(v);
       if (lamp?.kind === 'police' && v.type !== 'police') {
         // an officer's car: a red and a blue lamp side by side on the roof, flashing in turn, each throwing its colour
-        // onto the road; brighter and wider with the siren, and plain to see at driving zoom
-        const b = Math.floor(this.clk * (lamp.strong ? 7 : 5) + v.id) % 2, off = hw * 0.6;
+        // onto the road; brighter and wider with the siren (never faster: `PATROL_LAMP_SWITCH_HZ`), and plain to see at driving zoom
+        const b = patrolLampLit(this.clk, v.id), off = hw * 0.6;
         const glow = lamp.strong ? PATROL_LAMP.sirenGlow : PATROL_LAMP.glow;
         for (const side of [-1, 1]) {
           const on = (side > 0 ? 1 : 0) === b, col = side < 0 ? 0xff1a2e : 0x2a66ff;

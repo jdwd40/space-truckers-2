@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { calculateHandling } from '../handling';
 import { Network, type Seg } from '../network';
 import { isAcross, YIELD, type Veh } from '../traffic';
-import { PATROL_CAR, SIREN_EARSHOT, roofLamp, sirenLevel, type PatrolMove } from './patrol';
+import { MAX_FLASH_HZ, PATROL_CAR, PATROL_LAMP_SWITCH_HZ, SIREN_EARSHOT, patrolLampLit, roofLamp, sirenLevel, type PatrolMove } from './patrol';
 import { onStrip, stripLimit } from './patrol-rules';
 import { CLASSES, SPEEDS } from './rules';
 import { STEP } from './sim';
@@ -486,6 +486,17 @@ describe('patrol manoeuvres on the road', () => {
     expect(roofLamp({ type: 'tow', livery: 'truck', beacons: false, siren: false })).toEqual({ kind: 'amber', strong: false });
     expect(roofLamp({ type: 'ambulance', livery: 'truck', beacons: false, siren: true })).toEqual({ kind: 'amber', strong: false });
     expect(roofLamp({ type: 'player', livery: 'truck', beacons: false, siren: false })).toBeNull();
+  });
+
+  it('flashes each lamp colour no more than three times a second, with or without the siren', () => {
+    expect(PATROL_LAMP_SWITCH_HZ / 2).toBeLessThanOrEqual(MAX_FLASH_HZ);
+    // counted on the drawing's own clock at 240 frames a second over ten seconds, for several cars
+    for (const id of [0, 1, 7, 12]) {
+      const flashes = [0, 0];
+      let was = patrolLampLit(0, id);
+      for (let i = 1; i <= 2400; i++) { const lit = patrolLampLit(i / 240, id); if (lit !== was) { flashes[lit]++; was = lit; } }
+      for (const n of flashes) { expect(n / 10).toBeLessThanOrEqual(MAX_FLASH_HZ); expect(n / 10).toBeGreaterThan(1); }
+    }
   });
 
   it('is heard with the siren on: in full in its own car, fading with distance for others, and not at all once it is off', () => {

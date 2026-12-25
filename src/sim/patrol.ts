@@ -88,3 +88,13 @@ export function sirenLevel(own: { x: number; y: number }, ships: Iterable<{ x: n
 
 /** how an officer's car's roof lamps are drawn, in world units: each lamp's radius, and how far its colour spills with the lights and with the siren */
 export const PATROL_LAMP = { r: 4.2, glow: 48, sirenGlow: 76 } as const;
+/**
+ * How many times a second an officer's lamps switch between red and blue, with or without the siren. Each colour
+ * lights on every other switch, so it flashes half as often: 2.5 times a second, inside the limit of three flashes a
+ * second for photosensitive players (WCAG 2.3.1). The siren shows in the wider, brighter glow, never in a faster flash.
+ */
+export const PATROL_LAMP_SWITCH_HZ = 5;
+/** the most any one colour may flash in a second (WCAG 2.3.1) */
+export const MAX_FLASH_HZ = 3;
+/** which of an officer's two lamps is lit at time `clk` seconds: 0 the red, 1 the blue (`id` staggers cars) */
+export const patrolLampLit = (clk: number, id: number): 0 | 1 => (Math.floor(clk * PATROL_LAMP_SWITCH_HZ + id) % 2) as 0 | 1;

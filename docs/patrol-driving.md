@@ -98,7 +98,9 @@ is on and the one before it, over the join.
 blue lamp only while the authority has its emergency lights on, brighter with the siren; patrol AI ships and the amber
 lamp of tow trucks and responders are as before. An officer's car has two lamps side by side on the roof, red and
 blue, flashing in turn, each throwing its colour onto the road on its own side (`PATROL_LAMP`: lamp radius 4.2, glow
-48, 76 with the siren, which also flashes faster), so the lights are plain to see at driving zoom. `sirenLevel` gives how loud patrol sirens are for a driver: full in
+48, 76 with the siren), so the lights are plain to see at driving zoom. The lamps switch `PATROL_LAMP_SWITCH_HZ` (5)
+times a second in both modes, so each colour flashes 2.5 times a second, under the three a second limit for
+photosensitive players (WCAG 2.3.1, `MAX_FLASH_HZ`); the siren shows as the wider, brighter glow, not a faster flash. `sirenLevel` gives how loud patrol sirens are for a driver: full in
 the officer's own car, falling to nothing at `SIREN_EARSHOT` (1600) for other officers' cars. `Sfx.patrolSiren` holds
 the two-tone siren at that level each frame; it is silent when paused, muted, out of drive mode or once the siren is off.
 
