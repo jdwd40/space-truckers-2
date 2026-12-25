@@ -10,7 +10,8 @@
  * Privacy: a seat's snapshot carries that driver's own career, contract, fuel, money and route; every other driver
  * appears only as a rig on the road with a public name (`RigRec`).
  */
-import { Sim, STEP, newDriverState, type Driver, type SimEvent } from '../sim/sim';
+import { Sim, STEP, newDriverState, type Driver, type DriverState, type SimEvent } from '../sim/sim';
+import { CHECKPOINT_VERSION, type Checkpoint, type Outcome, type SeatState, type WorldState, type WorldSystem } from './lifecycle';
 import type { Job } from '../sim/rules';
 import type { Seg } from '../network';
 import type { Veh } from '../traffic';
@@ -29,6 +30,8 @@ export interface AuthorityOptions {
   snapshotHz?: number;
   /** fill the roads with traffic before anyone joins (default true) */
   populate?: boolean;
+  /** world seconds a disconnected driver keeps their admission slot (ADR 0002 `gracePeriodSeconds`) */
+  graceSeconds?: number;
 }
 
 /** who a seat is: an account's public name and where its rig first appears */
@@ -66,6 +69,14 @@ export class Seat {
   tokens: number = LIMITS.inputBurst;
   /** refusals in the current minute of world time */
   refusals = 0; refusalWindow = 0;
+  /** the world tick this seat's grace period ends at, while disconnected; null when it has none left (#49) */
+  graceUntil: number | null = null;
+  /** the stored contract the driver's job is */
+  contractId: string | null = null;
+  /** money as last committed: a change since is an outcome to commit */
+  moneySeen = 0;
+  /** counts saved changes (see `SeatState.rev`) */
+  rev = 0;
   constructor(public readonly key: string, public readonly name: string, public readonly driver: Driver) {}
   get vid(): number { return this.driver.veh.id; }
 }
@@ -81,6 +92,14 @@ export class Authority {
   private seats = new Map<string, Seat>();
   private segIndex = new Map<Seg, number>();
   private lastSnapTick = -1;
+  /** one-time outcomes for the host to commit (#49) */
+  private outcomes: Outcome[] = [];
+  /** world milliseconds of quiet time not yet a whole tick */
+  private quietCarryMs = 0;
+  /** traffic stood still through quiet steps and is drawn afresh on waking */
+  private trafficStale = false;
+  private systems: WorldSystem[] = [];
+  readonly graceTicks: number;
 
   readonly seed: number;
 
@@ -89,6 +108,7 @@ export class Authority {
     this.sim = new Sim({ seed: this.seed, roadworks: opts.roadworks ?? true });
     this.sim.net.segs.forEach((s, i) => this.segIndex.set(s, i));
     this.snapshotHz = opts.snapshotHz ?? 20;
+    this.graceTicks = Math.round((opts.graceSeconds ?? 120) / STEP);
     if (opts.populate !== false) this.sim.populate();
   }
 
@@ -111,13 +131,15 @@ export class Authority {
       const at = this.sim.net.byId[profile.station ?? 'harbor'] ?? this.sim.net.byId.harbor;
       const driver = this.sim.addDriver(key, st, at);
       seat = new Seat(key, profile.name, driver);
+      seat.moneySeen = st.money;
       this.clearOfRigs(driver.veh, at.dep);
       this.seats.set(key, seat);
       st.mode = 'board';
       driver.openFirstBoard();
       this.collect(seat);
     }
-    seat.connected = true; seat.ready = false;
+    if (seat.driver.held) this.release(seat);
+    seat.connected = true; seat.ready = false; seat.graceUntil = null; seat.rev++;
     seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = '';
     seat.tokens = LIMITS.inputBurst; seat.refusals = 0;
     // a board still open is shown again to the new connection
@@ -128,15 +150,121 @@ export class Authority {
   }
 
   /**
-   * The connection for `key` has closed. The rig keeps its place and identity and brakes to a stop where it is; what
-   * happens to it after a grace period belongs to #49.
+   * The connection for `key` has closed (#49, ADR 0002). The seat keeps its admission slot for the grace period
+   * (`leaving` gives it up), and the rig comes off the road where it is, keeping its cargo, fuel and contract: at once,
+   * or as soon as a crash or breakdown it is part of has been cleared. Nothing is paid, charged or cancelled.
    */
-  disconnect(key: string) {
+  disconnect(key: string, leaving = false) {
     const seat = this.seats.get(key);
     if (!seat || !seat.connected) return;
-    seat.connected = false; seat.queue = []; seat.replies = [];
+    seat.connected = false; seat.queue = []; seat.replies = []; seat.ev = [];
+    seat.graceUntil = leaving ? null : this.tick + this.graceTicks;
+    seat.rev++;
     const st = seat.driver.st;
     if (st.mode === 'drive') { st.braking = true; st.speedSet = 0; }
+    this.holdIfFree(seat);
+  }
+
+  /** whether `key` holds an admission slot: connected, or disconnected within its grace period */
+  holdsSlot(key: string): boolean {
+    const seat = this.seats.get(key);
+    return !!seat && (seat.connected || (seat.graceUntil !== null && this.tick < seat.graceUntil));
+  }
+  /** admission slots in use */
+  slotCount(): number { let n = 0; for (const k of this.seats.keys()) if (this.holdsSlot(k)) n++; return n; }
+
+  /**
+   * Whether the world can go quiet (ADR 0002): nobody connected, every grace period over, and every rig held (a crash or
+   * breakdown with a driver in it is still being cleared at full rate).
+   */
+  isQuiet(): boolean {
+    for (const seat of this.seats.values()) {
+      if (seat.connected || !seat.driver.held || this.holdsSlot(seat.key)) return false;
+    }
+    return true;
+  }
+
+  /** a later system to advance in quiet steps and keep in checkpoints */
+  addSystem(sys: WorldSystem) { this.systems.push(sys); }
+
+  /**
+   * Advance the quiet world by `ms` world milliseconds in one go (#49): the clock, contract clocks of held rigs,
+   * signal phases, lay-by passengers and the later systems. No driving frame is replayed. Traffic and incidents without
+   * a driver stand still here and are drawn afresh on waking (their positions may differ; nothing owed depends on
+   * them). One long step and many short ones give the same clock, contracts and outcomes.
+   */
+  quietStep(ms: number) {
+    if (!(ms > 0)) return;
+    const stepMs = Math.round(STEP * 1000);
+    const total = this.quietCarryMs + Math.round(ms);
+    const ticks = Math.floor(total / stepMs);
+    this.quietCarryMs = total - ticks * stepMs;
+    if (!ticks) return;
+    const dt = ticks * STEP;
+    this.tick += ticks;
+    this.sim.clk += dt;
+    for (const d of this.sim.drivers) if (d.st.job && d.held) d.st.job.elapsed += dt;
+    for (const sig of this.sim.net.signals) sig.t += dt;
+    for (const lb of this.sim.net.laybys) if (lb.refillT > 0) { lb.refillT -= dt; if (lb.refillT <= 0) lb.waiting = 1 + this.sim.rng.int(3); }
+    for (const sys of this.systems) sys.quietStep?.(ticks * stepMs);
+    for (const seat of this.seats.values()) if (seat.graceUntil !== null && this.tick >= seat.graceUntil) { seat.graceUntil = null; seat.rev++; }
+    this.trafficStale = true;
+  }
+
+  /** the first join after a quiet period: the traffic, which stood still, is drawn afresh around the rigs */
+  wake() {
+    if (!this.trafficStale) return;
+    this.trafficStale = false;
+    const tr = this.sim.traffic, inc = this.sim.inc;
+    // incidents without a driver go, with their lane closures (as when they clear); roadworks stay
+    const kept = inc.list.filter((i) => i.withPlayer);
+    for (const i of inc.list) {
+      if (i.withPlayer) continue;
+      for (const b of i.blocks) { const k = b.seg.blocks.indexOf(b); if (k >= 0) b.seg.blocks.splice(k, 1); }
+      i.blocks.length = 0;
+      i.done = true;
+    }
+    inc.list = kept;
+    // the traffic goes, and with it whatever it held: places on the road and dock departure turns
+    const keep = new Set(tr.vs.filter((v) => v.isPlayer));
+    for (const i of kept) for (const v of [...i.cas, i.police, i.tow]) if (v) keep.add(v);
+    for (const v of tr.vs) if (!keep.has(v)) v.dead = true;
+    tr.vs = tr.vs.filter((v) => keep.has(v));
+    for (const [sv, v] of tr.leaving) if (v && !keep.has(v)) tr.leaving.set(sv, null);
+    tr.burst = tr.burst.map(() => 0);
+    for (const seg of this.sim.net.segs) seg.veh = seg.veh.filter((v) => keep.has(v));
+    this.sim.populate();
+  }
+
+  /** outcomes since the last call, for the host to commit in order */
+  drainOutcomes(): Outcome[] { return this.outcomes.splice(0); }
+
+  /** world time in milliseconds */
+  worldMs(): number { return Math.round(this.tick * STEP * 1000); }
+
+  /** take a disconnected seat's rig off the road unless a crash or breakdown still involves it */
+  private holdIfFree(seat: Seat) {
+    const d = seat.driver;
+    if (d.held || seat.connected || d.veh.state === 'crashed' || this.sim.inc.playerIncident(d.veh)) return;
+    this.sim.holdDriver(d);
+    seat.rev++;
+  }
+
+  /** put a held rig back on the road for its returning driver, standing, clear of any ship at its place */
+  private release(seat: Seat) {
+    const d = seat.driver, p = d.veh;
+    this.sim.releaseDriver(d);
+    if (d.pstate === 'docked' && d.station) { this.clearOfRigs(p, d.station.dep); return; }
+    const clear = (seg: Seg, s: number, lane: number) => !seg.veh.some((o) => o !== p && !o.dead && o.lane === lane && s > o.s - o.totLen - 40 && s - p.totLen < o.s + 40);
+    if (clear(p.seg, p.s, p.lane)) return;
+    for (let ahead = 0; ahead <= 6; ahead++) for (let lane = p.seg.lanes - 1; lane >= 0; lane--) {
+      const s = Math.min(p.seg.len - 5, p.s + ahead * 60);
+      if (!clear(p.seg, s, lane)) continue;
+      p.s = s; p.lane = lane; p.lat = p.seg.laneLat(lane); p.pend = null;
+      p.prevSeg = p.seg; p.prevS = s; p.enterS = s; p.resetTrail();
+      seat.epoch++;
+      return;
+    }
   }
 
   /**
@@ -194,13 +322,35 @@ export class Authority {
       seat.queue = seat.queue.filter((x) => x.tick > this.tick);
       for (const x of due) this.apply(seat, x);
     }
+    const before = new Map<Seat, { deliveries: number; fines: number }>();
+    for (const seat of this.seats.values()) before.set(seat, { deliveries: seat.driver.st.deliveries, fines: seat.driver.st.fines });
     this.sim.step(STEP);
     this.tick++;
     this.sim.events.length = 0;
     for (const seat of this.seats.values()) {
       this.collect(seat);
-      this.track(seat, prev.get(seat)!);
+      if (!seat.driver.held) this.track(seat, prev.get(seat)!);
+      this.settle(seat, before.get(seat)!);
+      if (!seat.connected) this.holdIfFree(seat);
+      if (seat.graceUntil !== null && this.tick >= seat.graceUntil) { seat.graceUntil = null; seat.rev++; }
     }
+    // each outcome goes with its seat as it stands at the end of this tick
+    for (let i = this.outcomes.length - 1; i >= 0 && !this.outcomes[i].seat; i--) this.outcomes[i].seat = this.seatState(this.outcomes[i].key)!;
+  }
+
+  /** money the driver's rules paid or charged this tick, as an outcome to commit once */
+  private settle(seat: Seat, before: { deliveries: number; fines: number }) {
+    const st = seat.driver.st;
+    const delivered = st.deliveries > before.deliveries;
+    const amount = Math.round(st.money - seat.moneySeen);
+    if (!amount && !(delivered && seat.contractId)) return;
+    seat.moneySeen += amount;
+    const contractId = delivered ? seat.contractId : null;
+    if (delivered) seat.contractId = null;
+    const reason = delivered ? 'delivery' : st.fines > before.fines ? 'fine' : amount > 0 ? 'fare' : 'services';
+    const eventId = contractId ? `contract:${contractId}:delivered` : `drive:${seat.key}:${this.tick}`;
+    this.outcomes.push({ t: 'money', key: seat.key, eventId, tick: this.tick, amount, reason, contractId });
+    seat.rev++;
   }
 
   /** whether this tick sends snapshots */
@@ -237,7 +387,16 @@ export class Authority {
       case 'accept': {
         const job = st.mode === 'board' && d.station ? seat.offered?.find((j) => j.id === a.job && !j.locked) : undefined;
         if (!job) why = 'that job is not on offer here';
-        else { seat.offered = null; d.acceptJob(job); }
+        else {
+          seat.offered = null; d.acceptJob(job);
+          // the job becomes a stored contract, committed with the driver's seat before anything else happens to it
+          const id = `c_${globalThis.crypto.randomUUID()}`;
+          seat.contractId = id; seat.rev++;
+          this.outcomes.push({
+            t: 'accept', key: seat.key, eventId: `contract:${id}:accepted`, tick: this.tick,
+            contract: { id, from: job.from, to: job.to, cargo: job.cargo, pay: job.pay, targetSeconds: job.target },
+          });
+        }
         break;
       }
       case 'quote': if (d.pstate !== 'repair') why = 'no quote to answer'; else d.answerQuote(a.ok); break;
@@ -310,6 +469,91 @@ export class Authority {
     }
   }
 
+  // ------------------------------------------------------------------ keeping the world (#49)
+
+  /** a seat's lasting state, to save with an outcome, a disconnect or a checkpoint */
+  seatState(key: string): SeatState | null {
+    const seat = this.seats.get(key);
+    if (!seat) return null;
+    const d = seat.driver, p = d.veh;
+    return {
+      key, name: seat.name, rev: seat.rev, connected: seat.connected, graceUntil: seat.graceUntil, contractId: seat.contractId,
+      pstate: d.pstate, station: d.station?.id ?? null,
+      place: { seg: this.segOf(p), s: p.s, lane: p.lane, lat: p.lat },
+      st: JSON.parse(JSON.stringify(d.st)) as DriverState,
+      waypoint: d.waypoint ? [d.waypoint.x, d.waypoint.y] : null,
+      odo: seat.odo, epoch: seat.epoch,
+    };
+  }
+
+  /** the world apart from its seats */
+  worldState(): WorldState {
+    const systems: Record<string, unknown> = {};
+    for (const sys of this.systems) if (sys.checkpoint) systems[sys.name] = sys.checkpoint();
+    return {
+      v: CHECKPOINT_VERSION, seed: this.seed, tick: this.tick, clk: this.sim.clk, quietCarryMs: this.quietCarryMs,
+      signals: this.sim.net.signals.map((g) => g.t), pax: this.sim.net.laybys.map((lb) => lb.waiting), systems,
+    };
+  }
+
+  /** everything kept: the world and every seat */
+  checkpoint(): Checkpoint {
+    return { ...this.worldState(), seats: [...this.seats.keys()].map((k) => this.seatState(k)!) };
+  }
+
+  /**
+   * Put a kept world back (after a restart), before anyone connects. World time resumes where it was kept, but never
+   * before `minTick` (the tick of the last committed outcome), so no event id is used twice. Every seat comes back
+   * disconnected with its rig held:
+   * - a driver connected when it was kept has a fresh grace period (the restart interrupted them);
+   * - one already disconnected keeps only the grace period they had left (world time stopped meanwhile);
+   * - one whose grace period had ended holds no admission slot.
+   * A rig in a facility, an encounter or a crash comes back standing on the road at the same place; what was owed for it
+   * was committed when it happened. Traffic is drawn afresh.
+   */
+  restore(cp: Checkpoint, minTick = 0) {
+    if (cp.v !== CHECKPOINT_VERSION) throw new Error(`checkpoint version ${cp.v} is not ${CHECKPOINT_VERSION}`);
+    if (cp.seed !== undefined && cp.seed !== this.seed) throw new Error(`checkpoint is of world ${cp.seed}, not ${this.seed}`);
+    if (this.seats.size) throw new Error('restore needs an empty world');
+    const net = this.sim.net;
+    this.tick = Math.max(cp.tick, minTick);
+    this.sim.clk = cp.clk + (this.tick - cp.tick) * STEP;
+    this.quietCarryMs = cp.quietCarryMs;
+    cp.signals.forEach((t, i) => { if (net.signals[i]) net.signals[i].t = t; });
+    cp.pax.forEach((n, i) => { if (net.laybys[i]) net.laybys[i].waiting = n; });
+    for (const ss of cp.seats) {
+      const station = ss.station ? net.byId[ss.station] ?? null : null;
+      const kept = JSON.parse(JSON.stringify(ss.st)) as DriverState;
+      const st: DriverState = { ...newDriverState(), ...kept, up: { ...newDriverState().up, ...kept.up } };
+      const d = this.sim.addDriver(ss.key, st, station ?? net.byId.harbor);
+      const seat = new Seat(ss.key, ss.name, d);
+      seat.rev = ss.rev + 1; seat.contractId = st.job ? ss.contractId : null; seat.moneySeen = st.money;
+      seat.odo = ss.odo; seat.epoch = ss.epoch + 1;
+      seat.graceUntil = ss.connected ? this.tick + this.graceTicks : ss.graceUntil !== null && ss.graceUntil > this.tick ? ss.graceUntil : null;
+      if (ss.pstate === 'docked' && station) {
+        d.pstate = 'docked'; d.station = station;
+        this.clearOfRigs(d.veh, station.dep);
+      } else {
+        const seg = net.segs[ss.place.seg];
+        if (seg) {
+          const p = d.veh;
+          p.seg = seg; p.s = Math.max(0, Math.min(seg.len, ss.place.s)); p.lane = Math.max(0, Math.min(seg.lanes - 1, ss.place.lane));
+          p.lat = seg.laneLat(p.lane); p.pend = null; p.prevSeg = seg; p.prevS = p.s; p.enterS = p.s; p.resetTrail();
+        }
+        d.pstate = 'drive'; d.station = null;
+        st.mode = 'drive'; st.braking = true; st.speedSet = 0;
+      }
+      d.refreshRig();
+      if (ss.waypoint && st.mode === 'drive') d.setWaypoint(ss.waypoint[0], ss.waypoint[1]);
+      if (st.job && st.mode === 'drive') d.computeRoute(false);
+      d.drain();
+      this.sim.holdDriver(d);
+      this.seats.set(ss.key, seat);
+    }
+    for (const sys of this.systems) if (sys.restore && cp.systems[sys.name] !== undefined) sys.restore(cp.systems[sys.name]);
+    this.trafficStale = true;
+  }
+
   // ------------------------------------------------------------------ what is sent
 
   private segOf(v: Veh): number { return this.segIndex.get(v.seg)!; }
@@ -336,7 +580,7 @@ export class Authority {
     const players = new Set<Veh>();
     for (const other of this.seats.values()) {
       players.add(other.driver.veh);
-      if (other === seat) continue;
+      if (other === seat || other.driver.held) continue; // a held rig is off the road (#49)
       const v = other.driver.veh;
       rigs.push({
         id: v.id, name: other.name, seg: this.segOf(v), s: q(v.s), lat: q(v.lat), v: q(v.v), lane: v.lane,

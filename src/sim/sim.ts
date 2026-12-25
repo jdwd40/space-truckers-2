@@ -105,6 +105,11 @@ export type DriveState = 'drive' | 'docking' | 'docked' | 'pulled' | 'park' | 'p
 /** a driver in the world: their rig, state, controls, route and what the presentation needs to know about them */
 export class Driver implements PlayerCtl {
   pstate: DriveState = 'drive';
+  /**
+   * Off the road while its driver is away (#49): the rig keeps its place, cargo, fuel and contract but is not in the
+   * traffic, does not drive and meets no incidents. Its contract's clock still runs in world time. See `Sim.holdDriver`.
+   */
+  held = false;
   station: Station | null = null;
   fuelTarget: Services | null = null;
   /** the Fuel & Repair facility whose repair bay the driver chose at the fork */
@@ -1015,9 +1020,33 @@ export class Sim {
   /** fill the roads with traffic around the drivers (once, after they are added) */
   populate() { this.traffic.populate(); }
 
+  /** take a driver's rig off the road where it stands, keeping everything about it (#49) */
+  holdDriver(d: Driver) {
+    if (d.held) return;
+    const v = d.veh, tr = this.traffic;
+    d.held = true;
+    v.v = 0; v.pend = null;
+    tr.vs = tr.vs.filter((x) => x !== v);
+    tr.players = tr.players.filter((x) => x !== v);
+    v.seg.veh = v.seg.veh.filter((x) => x !== v);
+  }
+
+  /** put a held rig back on the road at its place, standing still */
+  releaseDriver(d: Driver) {
+    if (!d.held) return;
+    const v = d.veh, tr = this.traffic;
+    d.held = false;
+    v.v = 0;
+    v.resetTrail();
+    tr.vs.push(v);
+    tr.players.push(v);
+    v.seg.veh.push(v);
+  }
+
   /** advance the world by dt seconds */
   step(dt: number) {
     for (const d of this.drivers) {
+      if (d.held) continue;
       for (const q of d.pending) q.t -= dt;
       const due = d.pending.filter((q) => q.t <= 0);
       if (due.length) { d.pending = d.pending.filter((q) => q.t > 0); for (const q of due) q.fn(); }
@@ -1026,10 +1055,11 @@ export class Sim {
     for (const d of this.drivers) if (d.followView) { d.view.x = d.veh.x; d.view.y = d.veh.y; }
     const prev = this.drivers.map((d) => ({ s: d.veh.s, seg: d.veh.seg }));
     this.traffic.update(dt);
-    for (const d of this.drivers) if (d.st.job && d.st.mode === 'drive' && d.veh.state !== 'crashed') d.st.job.elapsed += dt;
+    // a held rig's contract runs on in world time, as one on the road does (ADR 0002)
+    for (const d of this.drivers) if (d.st.job && (d.held || (d.st.mode === 'drive' && d.veh.state !== 'crashed'))) d.st.job.elapsed += dt;
     for (const lb of this.net.laybys) if (lb.refillT > 0) { lb.refillT -= dt; if (lb.refillT <= 0) { lb.waiting = 1 + this.rng.int(3); this.events.push({ kind: 'paxChanged', layby: lb }); } }
-    this.inc.update(dt, this.drivers.some((d) => d.st.mode === 'drive' && d.pstate !== 'docked'));
-    this.drivers.forEach((d, i) => d.logic(dt, prev[i].s, prev[i].seg));
+    this.inc.update(dt, this.drivers.some((d) => !d.held && d.st.mode === 'drive' && d.pstate !== 'docked'));
+    this.drivers.forEach((d, i) => { if (!d.held) d.logic(dt, prev[i].s, prev[i].seg); });
   }
 
   private computeCosts() {

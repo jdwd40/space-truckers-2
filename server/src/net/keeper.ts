@@ -1,0 +1,202 @@
+// Keeps the persistent world in the database (#49, ADR 0002).
+//
+// - Outcomes (a contract taken, money paid or charged) commit as they happen,
+//   each in one transaction with its seat, exactly once: the settlement's
+//   event ID is the game event, so a repeat is a no-op.
+// - A disconnect saves its seat at once, so the grace period it starts
+//   survives a crash.
+// - A checkpoint saves the world and every seat in one transaction, with the
+//   step that led to it. Positions may rewind by one checkpoint interval after a
+//   crash; money and contracts never do, because restore takes them from the
+//   ledger and the contracts table, not from the checkpoint.
+// - World time stops while the server is down. A downtime catch-up, if
+//   configured, is applied once per downtime and recorded with its checkpoint.
+import type { Persistence } from "../index.ts";
+import { SettlementError, type LedgerEntryInput, type Transition } from "../settlement.ts";
+import type { WorldStep } from "../world.ts";
+import type { Engine, EngineCheckpoint, EngineOutcome, EngineSeatState, EngineWorldState } from "./engine.ts";
+import type { WorldKeeping } from "./host.ts";
+
+/** A world tick is 20 ms; outcome ticks become world milliseconds. */
+const TICK_MS = 20;
+
+export interface KeeperOptions {
+  /** Real time, for the checkpoint's wall clock and downtime. */
+  readonly now?: () => number;
+  /** Test-only: runs inside a checkpoint's transaction, before it commits. */
+  readonly beforeCheckpointCommit?: (step: WorldStep) => void;
+  /** Reports an outcome the database refused; the world keeps running. */
+  readonly onRefused?: (outcome: EngineOutcome, err: Error) => void;
+}
+
+export interface KeeperStats {
+  committed: number;
+  repeated: number;
+  refused: number;
+  checkpoints: number;
+  lastCheckpointMs: number;
+  maxCheckpointMs: number;
+}
+
+/** The account a seat key ("a<id>") belongs to. */
+export function accountOf(key: string): number {
+  const m = /^a(\d+)$/.exec(key);
+  if (!m) throw new Error(`not an account seat: ${key}`);
+  return Number(m[1]);
+}
+
+export class WorldKeeper implements WorldKeeping {
+  readonly #p: Persistence;
+  readonly #opts: KeeperOptions;
+  readonly stats: KeeperStats = { committed: 0, repeated: 0, refused: 0, checkpoints: 0, lastCheckpointMs: 0, maxCheckpointMs: 0 };
+
+  constructor(persistence: Persistence, opts: KeeperOptions = {}) {
+    this.#p = persistence;
+    this.#opts = opts;
+  }
+
+  /**
+   * The kept world to resume, or null for a new one. Each seat is its newest
+   * saved copy, with money from the ledger and its contract as the contracts
+   * table has it (a delivery committed after the copy was saved clears it).
+   * minTick keeps world time from running back behind any committed outcome.
+   */
+  restorePoint(): { checkpoint: EngineCheckpoint; minTick: number } | null {
+    const row = this.#p.world.worldRow();
+    const world = row.snapshot as EngineWorldState | null;
+    const players = this.#p.world.players();
+    if (!world && !players.length) return null;
+    const seats: EngineSeatState[] = [];
+    for (const pl of players) {
+      const ss = pl.state as EngineSeatState;
+      const careers = this.#p.careers.get(pl.accountId);
+      if (!careers) continue;
+      let job = ss.st.job;
+      let contractId = ss.contractId;
+      if (contractId) {
+        const c = this.#p.world.contract(contractId);
+        if (!c || c.status !== "accepted" || c.accountId !== pl.accountId) {
+          job = null;
+          contractId = null;
+        }
+      }
+      seats.push({ ...ss, contractId, st: { ...ss.st, money: careers.trucker.funds, job } });
+    }
+    const base: EngineWorldState = world ?? { v: 1, tick: 0, clk: 0, quietCarryMs: 0, signals: [], pax: [], systems: {} };
+    // seats saved before any checkpoint (a crash in the first interval) come back in a world of the configured seed
+    const minTick = Math.ceil(Math.max(row.worldMs, this.#p.world.lastSettledWorldMs()) / TICK_MS);
+    return { checkpoint: { ...base, seats }, minTick };
+  }
+
+  /**
+   * Commits outcomes (one tick's, from the host) in one transaction, with the
+   * seats they carry: the seat as it stood when they happened, never a later
+   * one. An outcome the books refuse is rolled back on its own and reported;
+   * any other failure rolls back the lot and throws, for the host to retry.
+   */
+  commit(engine: Engine, outcomes: readonly EngineOutcome[]): void {
+    const counts = { committed: 0, repeated: 0, refused: 0 };
+    const refusals: [EngineOutcome, SettlementError][] = [];
+    this.#p.store.transaction(() => {
+      const seats = new Map<string, { state: EngineSeatState | null; worldMs: number }>();
+      for (const o of outcomes) {
+        try {
+          const status = this.#p.store.savepoint(() => this.#apply(o));
+          counts[status === "already-applied" ? "repeated" : "committed"]++;
+        } catch (err) {
+          if (!(err instanceof SettlementError)) throw err;
+          counts.refused++;
+          refusals.push([o, err]);
+        }
+        seats.set(o.key, { state: o.seat ?? engine.seatState(o.key), worldMs: o.tick * TICK_MS });
+      }
+      for (const [key, s] of seats) if (s.state) this.#p.world.savePlayer(accountOf(key), s.state.rev, s.state, s.worldMs);
+    });
+    this.stats.committed += counts.committed;
+    this.stats.repeated += counts.repeated;
+    this.stats.refused += counts.refused;
+    for (const [o, err] of refusals) this.#opts.onRefused?.(o, err);
+  }
+
+  saveSeat(engine: Engine, key: string): void {
+    this.#p.store.transaction(() => this.#saveSeatIn(engine, key));
+  }
+
+  checkpoint(engine: Engine, step: WorldStep, catchupAfterMs?: number): void {
+    const t0 = performance.now();
+    this.#p.store.transaction(() => {
+      for (const key of engine.seatKeys()) this.#saveSeatIn(engine, key);
+      this.#p.world.saveWorld({
+        snapshot: engine.worldState(),
+        worldMs: engine.worldMs(),
+        wallAt: (this.#opts.now ?? Date.now)(),
+        step,
+        catchupAfterMs,
+      });
+      this.#opts.beforeCheckpointCommit?.(step);
+    });
+    const ms = performance.now() - t0;
+    this.stats.checkpoints++;
+    this.stats.lastCheckpointMs = ms;
+    this.stats.maxCheckpointMs = Math.max(this.stats.maxCheckpointMs, ms);
+  }
+
+  /**
+   * Applies the downtime policy after a restart (ADR 0002
+   * `downtimeCatchUpSeconds`): up to that much world time for the time the
+   * server was down, once per downtime. Returns the world milliseconds applied.
+   */
+  catchUp(engine: Engine, maxSeconds: number): number {
+    const row = this.#p.world.worldRow();
+    if (maxSeconds <= 0 || row.wallAt === null || row.checkpointWorldMs === null) return 0;
+    if (row.catchupAfterMs === row.checkpointWorldMs) return 0;
+    const down = Math.max(0, (this.#opts.now ?? Date.now)() - row.wallAt);
+    const ms = Math.min(maxSeconds * 1000, down);
+    const from = engine.worldMs();
+    if (ms > 0) engine.quietStep(ms);
+    this.checkpoint(engine, { kind: "catch-up", fromMs: from, toMs: engine.worldMs() }, row.checkpointWorldMs);
+    return engine.worldMs() - from;
+  }
+
+  #saveSeatIn(engine: Engine, key: string): void {
+    const ss = engine.seatState(key);
+    if (!ss) return;
+    this.#p.world.savePlayer(accountOf(key), ss.rev, ss, engine.worldMs());
+  }
+
+  #apply(o: EngineOutcome): "applied" | "already-applied" {
+    const accountId = accountOf(o.key);
+    const worldTimeMs = o.tick * TICK_MS;
+    if (o.t === "accept") {
+      const c = o.contract;
+      this.#p.world.offerContract({
+        id: c.id,
+        depotStation: c.from,
+        destinationStation: c.to,
+        cargo: c.cargo,
+        quantity: 1,
+        quotedPay: Math.max(0, Math.round(c.pay)),
+        offeredWorldMs: worldTimeMs,
+        deadlineWorldMs: worldTimeMs + Math.round(c.targetSeconds * 1000),
+      });
+      return this.#p.settlement.settleInTransaction({
+        eventId: o.eventId,
+        worldTimeMs,
+        transitions: [{ entity: "contract", id: c.id, from: "offered", to: "accepted", assignTo: accountId }],
+      }).status;
+    }
+    const transitions: Transition[] = o.contractId ? [{ entity: "contract", id: o.contractId, from: "accepted", to: "delivered" }] : [];
+    const entries: LedgerEntryInput[] = o.amount
+      ? [{
+          accountId,
+          career: "trucker",
+          balance: "funds",
+          amount: o.amount,
+          reason: o.reason,
+          ...(o.contractId ? { ref: { kind: "contract" as const, id: o.contractId } } : {}),
+        }]
+      : [];
+    if (!transitions.length && !entries.length) return "already-applied";
+    return this.#p.settlement.settleInTransaction({ eventId: o.eventId, worldTimeMs, transitions, entries }).status;
+  }
+}

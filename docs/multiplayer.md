@@ -2,7 +2,7 @@
 
 The first multiplayer slice ([#48](https://github.com/jdwd40/space-truckers-2/issues/48)), following [#32](https://github.com/jdwd40/space-truckers-2/issues/32), [#34](https://github.com/jdwd40/space-truckers-2/issues/34), [#36](https://github.com/jdwd40/space-truckers-2/issues/36), [#43](https://github.com/jdwd40/space-truckers-2/issues/43) and [ADR 0002](adr/0002-persistent-world.md). Signed-in drivers share one world run by the server. Solo is unchanged: without `?mp` in the address, the game never contacts a server.
 
-Out of scope here: what happens to a rig after its driver leaves (#49 lifecycle: the rig brakes to a stop in its lane and keeps its place), persisting the shared world and its money (#49), and the contract economy.
+The world outlives its connections and restarts ([#49](https://github.com/jdwd40/space-truckers-2/issues/49)): see [The persistent world](#the-persistent-world-49). Out of scope: the contract economy (stock, freight), police encounters and pursuit; the lifecycle keeps hooks for them.
 
 ## Run it locally
 
@@ -71,3 +71,78 @@ Controls run in the order they were sent, so `ack` (cumulative) never passes a c
 | 200 ms | bo | 0.08 | 1.4 | 0 | 0 | 1 | 1 | 2 | 1 | 1 | 97 | 37 |
 
 Bandwidth is about 100 kB/s per driver as JSON, under 40 kB/s with the WebSocket's per-message deflate. Delta snapshots are a follow-up. The tests in `src/multiplayer/multiplayer.test.ts` and `server/test/net.test.ts` cover identities, late joins, a frozen page, privacy, refusals, a refused lane change and the server's connection rules.
+
+## The persistent world (#49)
+
+Following [ADR 0002](adr/0002-persistent-world.md). The server keeps the world in its database (`server/src/net/keeper.ts`) and runs it in one of two modes (`server/src/net/host.ts`).
+
+### Disconnecting
+
+A driver who disconnects keeps an admission slot for the grace period (`ST_GRACE_PERIOD_SECONDS`, world time); signing out gives it up. Their rig comes off the road where it is, keeping its place, cargo, fuel and contract (`Driver.held`). If it is part of a crash or breakdown, it is taken off once that has been cleared, and the world keeps running at full rate until then. A held rig is not shown to other drivers and meets no incidents. Its contract's clock runs on in world time.
+
+Disconnecting never pays, charges, cancels or moves anything, and the driver's role does not change. On rejoining within or after the grace period, the same rig is put back standing at its place, clear of any ship there, with the same contract. A driver who reconnects within their grace period, or a newer connection replacing a live one, is never refused for capacity.
+
+### Active and quiet
+
+| Mode | When | What runs |
+| --- | --- | --- |
+| Active | Anyone connected, any grace period running, or a rig still in a crash | 50 Hz ticks and snapshots. Outcomes are committed as they happen; checkpoints every `ST_CHECKPOINT_INTERVAL_SECONDS` of world time |
+| Quiet | Nobody connected, every grace period over, every rig held | No ticks; the host's timer runs once a second. One quiet step per `ST_QUIET_INTERVAL_SECONDS`, each followed by a checkpoint |
+
+A quiet step (`Authority.quietStep`) advances the clock, held rigs' contract clocks, signal phases, lay-by passengers and the later systems (`WorldSystem`: colonies, freight, dispatch) in one go, replaying no driving frames. Traffic, and incidents without a driver, stand still and are drawn afresh when the world wakes; their positions may differ. Waking tears down what was dropped as normal cleanup would: lane closures of dropped incidents and dock departure turns of dropped ships are released, and roadworks stay. World time is kept in whole ticks, with any remainder carried to the next step, so one long gap and many short intervals give the same clock, contracts and outcomes (tested).
+
+The first join wakes the world once. It applies only the time since the last step, redraws the traffic, then runs at full rate. Joins arriving together share that one wake.
+
+### What is kept, and when
+
+- **Outcomes** are committed as they happen, exactly once. An outcome is a contract taken (`contract:<id>:accepted`), its delivery and pay (`contract:<id>:delivered`), or any other change of money (`drive:<seat>:<tick>`: fines, fares, fuel, repairs). Each tick's outcomes commit in one transaction with the driver's seat as it stood at the end of that tick, never a later one.
+- **The commit boundary:** the host commits a tick's outcomes before it sends that tick's snapshots. An outcome the database cannot take is retried in order every tick. Until it goes through:
+  - its driver gets no snapshots (`heldSnapshots`);
+  - their seat is not saved on joining or disconnecting (the save follows once the outcome is committed);
+  - if they reconnect, the join itself waits: the engine does not take them back and no welcome is sent until the outcome is committed (`heldJoins`);
+  - no checkpoint is written.
+
+  If the process dies meanwhile, the database still holds the contract as accepted together with the seat that carries it, so the job can be finished and paid once.
+- **Seats** are saved when a driver joins or disconnects, so the grace period survives a crash, and with every checkpoint. Each copy carries a revision, and the newest wins.
+- **The checkpoint** holds the world's clock, the step that led to it (`active`, `quiet`, `catch-up`), signal phases, the world seed and system state. It commits with every seat in one transaction; a failed checkpoint leaves the previous one standing.
+
+Money and contracts are never taken from a checkpoint. On restore, money comes from the ledger and each contract's state from the contracts table, so a delivery committed after the last checkpoint is not undone or paid again. Positions may rewind by up to one checkpoint interval. World time never runs back behind a committed outcome.
+
+### Restart
+
+World time stops while the server is down. On start, the server resumes the kept world with its own seed, and every seat comes back held:
+
+- a driver the restart interrupted has a fresh grace period;
+- a driver already away has only what was left of theirs;
+- a driver whose grace period had ended holds no slot.
+
+A rig that was in a facility, an encounter or a crash comes back standing on the road at the same place; anything owed for it was committed when it happened. `ST_DOWNTIME_CATCH_UP_SECONDS` (default 0) applies up to that much world time for the downtime, once per downtime, recorded with its checkpoint.
+
+### Evidence
+
+Automated:
+
+- `src/multiplayer/lifecycle.test.ts` (engine):
+  - disconnect and hold;
+  - grace expiry and leaving on purpose;
+  - a breakdown cleared before holding;
+  - one long quiet step against many short and ragged ones;
+  - waking and driving on;
+  - checkpoint and restore with the three grace cases and `minTick`;
+  - outcomes for a contract and its pay.
+- `server/test/lifecycle.test.ts` (real sockets and database, manual clocks):
+  - full rate → last disconnect → grace → three quiet steps → two drivers joining together wake the world once → full rate;
+  - an interrupted checkpoint followed by a killed process, then a clean stop, restoring a consistent world with nothing paid twice;
+  - the downtime catch-up applied once;
+  - capacity with grace periods, a replacing connection and a restart;
+  - disconnects that clear, pay, change or move nothing;
+  - the keeper committing each outcome once and reconciling on restore.
+
+Measured with `npm run -s server:engine && node --expose-gc server/bench/lifecycle.ts --active 20 --quiet 20 --drivers 2,8` (Node 26.7). The real host and engine and a temporary database were used, with sockets stood in for. The machine was shared, at load average 11–14 on 4 cores:
+
+| Drivers on the road | Active CPU (one core) | Active RSS | Time to quiet | Quiet CPU | Quiet RSS | Quiet step | Checkpoint | Wake (join to welcome) | of which traffic redraw |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 | 15.6% | 140 MB | 0.1 s | 0.0% | 139 MB | 0.07 ms | 1.2 ms | 0.76 s | 0.68 s |
+| 8 | 24.7% | 186 MB | 54.6 s (a rig in a breakdown was cleared first) | 0.0% | 189 MB | 0.02 ms | 0.4 ms | 0.90 s | 0.72 s |
+
+Quiet CPU is under the ADR's 1% target, and the wake is under its 5 s target. Most of the wake is redrawing the traffic.
