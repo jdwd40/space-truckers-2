@@ -99,6 +99,10 @@ export class NetClient {
   /** seconds a ship left out of the snapshots is kept: a fixed number of snapshots at the authority's announced rate */
   readonly linger: number;
   private authorityMode: DriverState['mode'] = 'board';
+  /** the mode in the snapshot whose events are being read */
+  private snapMode: DriverState['mode'] = 'board';
+  /** the player has taken a job or left for Police HQ and the authority has not answered yet */
+  private choosing(): boolean { return this.pending.some((x) => x.a.k === 'accept' || x.a.k === 'toHQ'); }
   /** the latest job board the authority showed this driver */
   lastBoard: Extract<SimEvent, { kind: 'board' }> | null = null;
   /** the Police HQ desk last offered, to show again when the authority turns an answer down (#60) */
@@ -267,7 +271,9 @@ export class NetClient {
             this.pending = this.pending.filter((x) => x.seq !== msg.seq);
             // a job that was not to be had, or no leaving for HQ (#60): back to the board (the page closed it when the player chose)
             if (was?.a.k === 'toHQ') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
-            if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
+            // only while the authority still has the rig at a board: a choice refused because an earlier one went through
+            // (a late board clicked while already driving) must never bring the board back over the road (#57)
+            if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard && this.authorityMode === 'board' && !this.choosing()) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
             // a shift the desk would not start or end: say why, and show the desk again (#60)
             if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
               this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
@@ -296,6 +302,7 @@ export class NetClient {
 
   private absorb(snap: Snap, bytes: number, newest = true, at = this.now()) {
     this.stats.snaps++; this.stats.bytes += bytes; this.stats.maxSnapBytes = Math.max(this.stats.maxSnapBytes, bytes);
+    this.snapMode = snap.me.st.mode;
     for (const e of snap.ev) { const s = this.event(e); if (s) this.driver.events.push(s); }
     // what a ship looks like is sent once, when it first comes into view: keep it even from a snapshot skipped over
     for (const m of snap.meta) this.meta.set(m[0], m);
@@ -330,6 +337,10 @@ export class NetClient {
         const st = net.byId[e.station];
         if (!st) return null;
         this.lastBoard = { kind: 'board', station: st, jobs: e.jobs as Job[], result: e.result as never };
+        // a board that crossed with the player's own choice (an accept or leaving for HQ still on its way), or that
+        // comes with a rig the authority already has off the board, is kept but not shown: shown, it would cover the
+        // road, and every click on it would be refused (#57)
+        if (this.choosing() || this.snapMode !== 'board') return null;
         return this.lastBoard;
       }
       case 'docked': { const st = net.byId[e.station]; return st ? { kind: 'docked', station: st } : null; }

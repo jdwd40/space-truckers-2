@@ -11,6 +11,7 @@ import { FREIGHT } from '../freight';
 import { Authority, BOARD_REFRESH_TICKS } from './authority';
 import { LocalNet } from './link';
 import { netBot } from './netbot';
+import { boardStillWanted } from '../boardgate';
 import type { NetClient } from './client';
 import type { Outcome, SeatState } from './lifecycle';
 import type { EvWire } from './protocol';
@@ -79,6 +80,102 @@ describe('the job board', () => {
     expect(a.receive('a1', frame(a, 1, { k: 'accept', job: next.id })).ok).toBe(true);
     a.step();
     expect(a.seat('a1')!.driver.st.job?.id).toBe(next.id);
+  });
+
+  // the refresh can cross with the player's own choice: the board it carries must never open over the road
+  for (const choice of ['accept', 'toHQ'] as const) {
+    it(`never shows a refreshed board that crossed with the player's ${choice}, at any timing`, () => {
+      let crossed = 0;
+      for (let lead = 1; lead <= 12; lead++) {
+        const a = new Authority({ seed: 11, populate: false }), net = new LocalNet(a);
+        const c = net.connect('a1', 'ada', { rttMs: 100, station: 'terra' }), b = net.connect('a2', 'bob', { rttMs: 20, station: 'terra' });
+        net.run(1, 1 / 60, () => { c.driver.drain(); b.driver.drain(); });
+        const open = (c.lastBoard!.jobs as Job[]).filter((j) => !j.locked);
+        // bob takes a row, so the next refresh changes ada's board; ada chooses just before that refresh is sent
+        b.control({ k: 'accept', job: open[0].id });
+        let sent = false, shown = 0;
+        net.run(9, 1 / 60, () => {
+          b.driver.drain();
+          const toGo = BOARD_REFRESH_TICKS - (a.tick % BOARD_REFRESH_TICKS);
+          if (!sent && a.tick > 60 && toGo <= lead) {
+            c.driver.drain();
+            c.driver.st.mode = 'drive'; // as the page does when the player chooses
+            c.control(choice === 'accept' ? { k: 'accept', job: open[1].id } : { k: 'toHQ' });
+            sent = true;
+            return;
+          }
+          for (const e of c.driver.drain()) if (sent && e.kind === 'board') shown++;
+        });
+        const d = a.seat('a1')!.driver;
+        expect(sent).toBe(true);
+        expect(d.st.mode, `lead ${lead}`).toBe('drive');
+        if (choice === 'accept') expect(d.st.job?.id).toBe(open[1].id);
+        expect(shown, `lead ${lead}`).toBe(0);
+        expect(c.driver.st.mode).toBe('drive');
+        if ((c.lastBoard!.jobs as Job[]).every((j) => j.id !== open[0].id)) crossed++;
+      }
+      // the crossing really happened in some of these runs: the late board reached the client and was kept unseen
+      expect(crossed).toBeGreaterThan(0);
+    }, 120_000);
+  }
+
+  it('still shows the board again after a choice the authority really refuses, and not once the rig is driving', () => {
+    const a = new Authority({ seed: 11, populate: false }), net = new LocalNet(a);
+    const c = net.connect('a1', 'ada', { rttMs: 100, station: 'terra' }), b = net.connect('a2', 'bob', { rttMs: 20, station: 'terra' });
+    net.run(1, 1 / 60, () => { c.driver.drain(); b.driver.drain(); });
+    const open = (c.lastBoard!.jobs as Job[]).filter((j) => !j.locked);
+    // both go for the same load; bob's link is quicker
+    b.control({ k: 'accept', job: open[0].id });
+    c.driver.st.mode = 'drive';
+    c.control({ k: 'accept', job: open[0].id });
+    let shown: Job[][] = [];
+    net.run(2, 1 / 60, () => { b.driver.drain(); for (const e of c.driver.drain()) if (e.kind === 'board') shown.push(e.jobs); });
+    expect(c.stats.refused).toBe(1);
+    expect(a.seat('a1')!.driver.st.mode).toBe('board');
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown[shown.length - 1].some((j) => j.id === open[0].id)).toBe(false);
+    expect(c.driver.st.mode).toBe('board');
+    // she takes another and drives; a stale accept sent after that is refused without the board coming back
+    const next = shown[shown.length - 1].find((j) => !j.locked)!;
+    c.driver.st.mode = 'drive';
+    c.control({ k: 'accept', job: next.id });
+    net.run(1, 1 / 60, () => { b.driver.drain(); c.driver.drain(); });
+    expect(a.seat('a1')!.driver.st.job?.id).toBe(next.id);
+    shown = [];
+    c.control({ k: 'accept', job: open[1]?.id ?? next.id });
+    net.run(1, 1 / 60, () => { b.driver.drain(); for (const e of c.driver.drain()) if (e.kind === 'board') shown.push(e.jobs); });
+    expect(c.stats.refused).toBe(2);
+    expect(shown).toEqual([]);
+    expect(c.driver.st.mode).toBe('drive');
+  });
+
+  it('does not open a board that waited its turn while the player chose from the one before it', () => {
+    // the page shows a board 200 ms after it arrives; a click on the board already open during that wait sets the
+    // page driving, and the waiting board must then stay shut. Solo boards always open.
+    expect(boardStillWanted(true, 'board')).toBe(true);
+    expect(boardStillWanted(true, 'drive')).toBe(false);
+    expect(boardStillWanted(true, 'title')).toBe(false);
+    expect(boardStillWanted(false, 'drive')).toBe(true);
+  });
+
+  it('keeps the delivery summary on a board that is refreshed', () => {
+    const a = new Authority({ seed: 11, populate: false });
+    a.connect('a1', { name: 'ada', station: 'terra' });
+    a.connect('a2', { name: 'bob', station: 'terra' });
+    const seat = a.seat('a1')!, d = seat.driver;
+    seat.ready = true;
+    a.outbox('a1', true);
+    // ada's board as it opens after a delivery, summary and all
+    const result = { cargo: '6 food', pay: 240, bonus: 0, rankUp: null };
+    d.emit({ kind: 'board', station: d.station!, jobs: seat.offered!, result });
+    a.step();
+    const taken = seat.offered!.find((j) => !j.locked)!;
+    expect(a.receive('a2', frame(a, 1, { k: 'accept', job: taken.id })).ok).toBe(true);
+    run(a, (BOARD_REFRESH_TICKS + 2) * STEP);
+    const sent = a.outbox('a1', true).flatMap((m) => (m.t === 'snap' ? boards(m.ev) : []));
+    expect(sent.length).toBe(2);
+    expect(sent[1].jobs.some((j) => (j as Job).id === taken.id)).toBe(false);
+    expect(sent[1].result).toEqual(result);
   });
 
   it('lets exactly one of two drivers racing for the same load have it; the other is refused and sees a fresh board', () => {

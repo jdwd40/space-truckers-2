@@ -171,7 +171,9 @@ export class WorldKeeper implements WorldKeeping {
     const ms = Math.min(maxSeconds * 1000, down);
     const from = engine.worldMs();
     if (ms > 0) engine.quietStep(ms);
-    // a contract clock that ran out during the catch-up is committed before the world that has closed it is kept
+    // a contract clock that ran out during the catch-up is committed before the world that has closed it is kept.
+    // The commit and the checkpoint are two transactions: a crash between them repeats the catch-up on the next start
+    // (the outcomes are already applied, so nothing settles twice; world time gains up to one more catch-up).
     const outcomes = engine.drainOutcomes();
     if (outcomes.length) this.commit(engine, outcomes);
     this.checkpoint(engine, { kind: "catch-up", fromMs: from, toMs: engine.worldMs() }, row.checkpointWorldMs);

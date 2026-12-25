@@ -69,6 +69,8 @@ export class Seat {
   known = new Map<number, number>();
   /** the job board on offer, for checking an accepted job */
   offered: Job[] | null = null;
+  /** the delivery summary the open board came with, kept through its refreshes (#57) */
+  boardResult: unknown = null;
   /** the officer career's standing, as the server last told it (#60) */
   officer: OfficerStanding = { rank: 0, reputation: 0 };
   /** distance driven, and the count of times the authority moved the rig outright */
@@ -402,7 +404,8 @@ export class Authority {
       const rows = this.sim.jobs(d, d.station);
       const sig = (jobs: Job[]) => jobs.map((j) => `${j.id}:${j.pay}:${j.locked ? 1 : 0}`).join('|');
       if (sig(rows) === sig(seat.offered)) continue;
-      d.emit({ kind: 'board', station: d.station, jobs: rows, result: null });
+      // the delivery summary the board opened with stays on it
+      d.emit({ kind: 'board', station: d.station, jobs: rows, result: seat.boardResult as never });
       this.collect(seat);
     }
   }
@@ -556,7 +559,7 @@ export class Authority {
 
   private wire(seat: Seat, e: SimEvent): EvWire | null {
     switch (e.kind) {
-      case 'board': seat.offered = e.jobs; return { kind: 'board', station: e.station.id, jobs: e.jobs, result: e.result };
+      case 'board': seat.offered = e.jobs; seat.boardResult = e.result; return { kind: 'board', station: e.station.id, jobs: e.jobs, result: e.result };
       case 'docked': return { kind: 'docked', station: e.station.id };
       case 'trans': return { kind: 'trans', trans: e.trans.id };
       case 'depart': return { kind: 'depart', seg: this.segIndex.get(e.seg)! };

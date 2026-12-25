@@ -17,7 +17,7 @@ An offer names the depot (the station where the load goes aboard), the destinati
 | Base pay | `(80 + km × 15) × class multiplier`, to the nearest 5, as before; a remote pickup pays `× 1.2` |
 | Shortage | `pay = base × (1 + 0.5 × urgency)`, `urgency = wanted / target` at the destination (0 at or above its target, 1 when it is going short). Comparable loads to a shorter colony pay more, never beyond 1.5 × base |
 | Starter | every depot keeps two small loads to the nearest colony that wants the export, open to a rookie; a first-timer sees them first, each newcomer starting on a different one, so two arriving together need not race for one load. They are kept on top of a full board, and a board never shows only locked rows while the market has a load the viewer's rank can take: the oldest such load from here, or else from the nearest other depot, leads it |
-| Open boards | a board left open is checked against the market every 5 world seconds (`BOARD_REFRESH_TICKS`) and sent again when its rows changed, an emptied board included |
+| Open boards | a board left open is checked against the market every 5 world seconds (`BOARD_REFRESH_TICKS`) and sent again when its rows changed, an emptied board included, keeping the delivery summary it opened with. The client never shows a board that crosses with the player's own accept or departure for Police HQ, and re-shows the board after a refusal only while the authority still has the rig at one |
 | Ids | `c_` and a UUID, issued by the authority; two loads on the same route are two offers with two ids |
 | Expiry | an offer stands 20 world minutes, then is withdrawn and requoted at the stocks of the day; one the depot or destination can no longer fill is withdrawn at the next board |
 
