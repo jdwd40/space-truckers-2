@@ -5,64 +5,18 @@
  * `src/multiplayer/patrol-road.test.ts`.
  */
 import { writeFileSync } from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { calculateHandling } from '../handling';
 import { Network, type Seg } from '../network';
-import { isAcross, TRAFFIC_CFG, YIELD, type Veh, type VType } from '../traffic';
+import { isAcross, YIELD, type Veh } from '../traffic';
 import { PATROL_CAR, type PatrolMove } from './patrol';
 import { onStrip, stripLimit } from './patrol-rules';
 import { CLASSES, SPEEDS } from './rules';
-import { Sim, STEP, newDriverState, type Driver } from './sim';
+import { STEP } from './sim';
+import { emptyRoads, npc, put, run, scene, type Scene } from './patrol-testkit';
 
-/** an empty road: no ambient traffic is spawned while these tests run, so every ship is one the test placed */
-const ambient = TRAFFIC_CFG.maxVehicles;
-export const emptyRoads = () => { beforeAll(() => { TRAFFIC_CFG.maxVehicles = 0; }); afterAll(() => { TRAFFIC_CFG.maxVehicles = ambient; }); };
 emptyRoads();
 
-export interface Scene { sim: Sim; d: Driver; p: Veh; bumps: number }
-
-/** a world with one officer on duty in the patrol car (or a trucker), no ambient traffic: every other ship is placed by the test */
-export function scene(opts: { net?: Network; officer?: boolean; seed?: number } = {}): Scene {
-  const sim = new Sim({ seed: opts.seed ?? 7, roadworks: false, net: opts.net });
-  const st = newDriverState();
-  st.fuel = 1; st.deliveries = 1; st.mode = 'drive';
-  const d = sim.addDriver('a', st, sim.net.stations[0]);
-  if (opts.officer !== false) d.startDuty('patrol');
-  d.drain();
-  sim.inc.spawnT = 1e9; // no chance breakdowns or accidents: the road holds only what the test puts on it
-  const sc: Scene = { sim, d, p: d.veh, bumps: 0 };
-  const collide = sim.traffic.onCollide, headOn = sim.traffic.onHeadOn;
-  sim.traffic.onCollide = (a, b, rv) => { sc.bumps++; collide(a, b, rv); };
-  sim.traffic.onHeadOn = (a, b, rv) => { sc.bumps++; headOn(a, b, rv); };
-  return sc;
-}
-/** put the driver's ship on the road at a place, driving */
-export function put(d: Driver, seg: Seg, s: number, lane: number, v = 0, speedSet = 5) {
-  const p = d.veh;
-  p.seg = seg; p.s = s; p.lane = lane; p.lat = seg.laneLat(lane); p.v = v; p.pend = null; p.state = 'drive'; p.emergency = false;
-  p.prevSeg = seg; p.prevS = s; p.enterS = s; p.resetTrail();
-  d.pstate = 'drive'; d.station = null; d.st.mode = 'drive'; d.st.braking = false; d.st.speedSet = speedSet;
-  p.route = []; p.goal = null;
-}
-/** an AI ship placed by hand, with no route to follow (it keeps to the carriageway) */
-export function npc(sim: Sim, seg: Seg, s: number, lane: number, type: VType = 'van', v = 250): Veh {
-  const o = sim.traffic.add(type, seg, s, lane, v);
-  o.vDes = v; o.age = 8; o.alpha = 1; o.lcCool = 1e9; // no overtaking of its own: only what the test provokes
-  return o;
-}
-/** advance, watching that the driver's ship is never moved further than it can drive in a step */
-export function run(sc: Scene, seconds: number, each?: (t: number) => boolean | void): { maxJump: number } {
-  const p = sc.p;
-  let maxJump = 0;
-  for (let i = 0, n = Math.round(seconds / STEP); i < n; i++) {
-    const x = p.x, y = p.y;
-    sc.sim.step(STEP);
-    sc.sim.events.length = 0;
-    maxJump = Math.max(maxJump, Math.hypot(p.x - x, p.y - y));
-    if (each?.(i * STEP)) break;
-  }
-  return { maxJump };
-}
 /** the most a ship can move in one step: its speed, plus sliding sideways at the lane-change rate */
 const STEP_REACH = (v: number) => (v + 80) * STEP + 0.5;
 const rules = (sc: Scene) => sc.sim.patrolMoves!;
@@ -202,6 +156,61 @@ describe('AI traffic and a patrol car\'s emergency lights', () => {
     expect(van.v).toBeGreaterThan(200);
     expect(sc.bumps).toBe(0);
   }, 60_000);
+
+  it('opens a way through a ten-lane queue where there is room, holds where there is none, and the queue carries on after', () => {
+    /** a slow queue across all ten lanes of a super-spaceway, packed except for gaps in the two lanes beside the car's */
+    const queue = (lights: boolean) => {
+      const sc = scene({ net: fixture() }), seg = sc.sim.net.roads[0].f[1], n = seg.lanes, lane = 4;
+      put(sc.d, seg, 2000, lane, 150, 3);
+      sc.p.beacons = lights; sc.p.siren = lights;
+      const ships: Veh[] = [];
+      for (let l = 0; l < n; l++) for (let i = 0; i < 8; i++) {
+        if ((l === lane - 1 || l === lane + 1) && i % 3 !== 0) continue; // room to move into
+        ships.push(npc(sc.sim, seg, 2300 + i * 75 + (l % 2) * 20, l, i % 4 === 0 ? 'rig' : 'van', 50));
+      }
+      const inLane = ships.filter((o) => o.lane === lane), moved = new Set<Veh>(), held = new Set<Veh>(), signalled = new Set<Veh>();
+      let strip = false;
+      run(sc, 55, () => {
+        for (const o of ships) {
+          if (o.yielding === 'hold') held.add(o);
+          if (o.yielding === 'move' && o.sig !== 0) signalled.add(o);
+          if (o.lane < 0 || o.lane >= n || (o.pend !== null && (o.pend < 0 || o.pend >= n))) strip = true;
+        }
+        for (const o of inLane) if (o.lane !== lane) moved.add(o);
+      });
+      const passed = ships.filter((o) => o.s < sc.p.s).length;
+      return { sc, seg, ships, inLane, moved, held, signalled, strip, passed, carS: sc.p.s, lead: Math.max(...ships.map((o) => o.s)) };
+    };
+    const w = queue(true), dark = queue(false);
+    // ships in its lane signalled and moved into the gaps; ones with nowhere to go held their lane
+    expect(w.moved.size).toBeGreaterThanOrEqual(5);
+    for (const o of w.moved) expect(w.signalled.has(o)).toBe(true);
+    expect(w.held.size).toBeGreaterThan(0);
+    expect(w.strip).toBe(false);
+    expect(w.sc.bumps).toBe(0);
+    // the car got through the queue; without lights it sat at the back of it
+    expect(w.ships.filter((o) => o.lane === 4 && o.s > w.carS)).toHaveLength(0);
+    expect(w.sc.p.v).toBeGreaterThan(200);
+    expect(w.passed).toBeGreaterThan(w.ships.length * 0.75);
+    expect(dark.sc.p.v).toBeLessThan(60);
+    expect(dark.moved.size).toBe(0);
+    expect(dark.signalled.size).toBe(0);
+    expect(dark.passed).toBe(0);
+    expect(dark.sc.bumps).toBe(0);
+    // the queue carries on as a queue: nobody still yielding, signalling for it, stopped or off the running lanes
+    for (const o of w.ships) {
+      expect(o.yielding).toBeNull();
+      expect(o.state).toBe('drive');
+      expect(o.v).toBeGreaterThan(30);
+      expect(o.lane).toBeGreaterThanOrEqual(0);
+      expect(o.lane).toBeLessThan(w.seg.lanes);
+    }
+    record('yield-queue', {
+      lanes: w.seg.lanes, ships: w.ships.length, inCarLane: w.inLane.length,
+      lights: { movedOver: w.moved.size, heldBoxedIn: w.held.size, passed: w.passed, carSpeed: w.sc.p.v, carTravelled: w.carS - 2000, collisions: w.sc.bumps },
+      noLights: { movedOver: dark.moved.size, passed: dark.passed, carSpeed: dark.sc.p.v, carTravelled: dark.carS - 2000, collisions: dark.sc.bumps },
+    });
+  }, 120_000);
 
   it('stops clearing the way as soon as the lights go off', () => {
     const sc = scene(), seg = belt(sc);

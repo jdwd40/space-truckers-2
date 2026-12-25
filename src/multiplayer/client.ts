@@ -16,6 +16,7 @@
  *
  * Nothing in this module touches Phaser or the browser: the same client runs in Node tests over an in-memory link.
  */
+import { keepsStrip } from '../sim/patrol-rules';
 import { Sim, STEP, type Driver, type DriverState, type SimEvent, type RepairQuote } from '../sim/sim';
 import type { Job } from '../sim/rules';
 import type { Seg, Station } from '../network';
@@ -239,6 +240,7 @@ export class NetClient {
     const d = this.driver, p = d.veh, seg = p.seg;
     if (seg.kind !== 'motorway' || p.pend !== null || (p.lane < seg.lanes && p.lane >= 0) || Math.abs(p.lat - p.targetLat()) >= 2) return;
     if (d.pstate !== 'drive' && d.pstate !== 'docking') return;
+    if (keepsStrip(p)) return; // a patrol car holding a reserved strip (#61)
     const side = p.lane < 0 ? -1 : 1, z = seg.auxAt(p.s, side);
     if (z && (z.type === 'exit' || z.type === 'layby')) return;
     this.sim.traffic.ask(p, side > 0 ? seg.lanes - 1 : 0, true);
@@ -422,6 +424,9 @@ export class NetClient {
       return;
     }
     if (seg !== h.seg) {
+      // a patrol car the authority has turned round where it stood (#61) is on the carriageway opposite, at the same
+      // place on the ground: taken at once, and not a correction
+      if (this.sim.traffic.opposite(h.seg).includes(seg)) { this.hardSnap(me, ta, null); return; }
       this.segMis += dT;
       if (this.segMis > 0.4) this.hardSnap(me, ta, 'road');
       return;

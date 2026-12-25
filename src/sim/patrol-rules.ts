@@ -48,6 +48,13 @@ export function stripLimit(seg: Seg, lane: number, s: number): number {
 /** on a reserved strip of its own carriageway (not across) */
 export const onStrip = (v: Veh) => { const k = v.seg.stripAt(v.lane); return k === 'emergency' || k === 'shoulder'; };
 
+/**
+ * A patrol car that stays where it is rather than heading back into the running lanes: against the traffic, or on a
+ * reserved strip with its lights on while the strip carries on. The authority's driver and a client's mirror both ask.
+ */
+export const keepsStrip = (p: Veh) =>
+  p.emergency && (isAcross(p) || (p.beacons && onStrip(p) && stripLimit(p.seg, p.lane, p.s) > PATROL_CAR.rejoinAhead));
+
 export class PatrolRules implements PatrolMoveRules {
   constructor(readonly sim: Sim) {}
 

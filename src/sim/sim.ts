@@ -13,7 +13,7 @@ import { calculateHandling, calculateServiceBrake } from '../handling';
 import { Rng, type RandomSource } from './rng';
 import type { HQDesk } from './fleet';
 import { PATROL_CAR, type PatrolMoveRules } from './patrol';
-import { PatrolRules, onStrip, stripLimit } from './patrol-rules';
+import { PatrolRules, keepsStrip, onStrip, stripLimit } from './patrol-rules';
 import { edgeS, STATION_R } from './dock';
 import { SPEEDS, CLASSES, RANKS, FUEL_PRICE, PAX_MAX, PAX_PAY, CARGO, rankOf, money, tankMultOf, cabSpeedOf, cabAccelOf, type Job, type Upgrades } from './rules';
 
@@ -942,8 +942,7 @@ export class Driver implements PlayerCtl {
       const z = seg.auxAt(p.s, side);
       // a patrol car on the shoulder (#61) drives past a lay-by, and keeps the strip while its lights are on and the
       // strip carries on; otherwise it heads back into the running lanes like any ship out of an aux lane
-      const keeps = p.emergency && (isAcross(p) || (p.beacons && onStrip(p) && stripLimit(seg, p.lane, p.s) > PATROL.rejoinAhead));
-      if (keeps) { /* stays where it is */ }
+      if (keepsStrip(p)) { /* stays where it is */ }
       else if (z && z.type === 'layby' && this.pstate === 'drive' && !this.leavingLayby && !p.emergency) {
         this.pstate = 'park';
         this.laybySlot = z.slots!.find((sl) => !sl.occ && sl.s > p.s + 40) ?? null;
