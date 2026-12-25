@@ -1,4 +1,4 @@
-import type { Goal, Network, RoutePolicy, RouteOption, Trans } from './network';
+import type { Goal, Network, RouteStart, RoutePolicy, RouteOption, Trans } from './network';
 import { ROUTE_POLICIES } from './network';
 
 /** Seconds a rig spends pulling away from a gate; it matches START_STOP_TIME in the sim (#55 keeps ETAs comparable). */
@@ -61,7 +61,7 @@ export function plansNote(plans: readonly Pick<RoutePlan, 'policies'>[]): string
  * The rows of the route card, from public road conditions only: one per distinct route, with ETA, distance, docking
  * time and the margin against the deadline. Nothing here reads cargo, contract value or police cases.
  */
-export function routePlans(net: Network, starts: Goal[], goals: Goal[], elapsed: number, deadline: number, policies: readonly RoutePolicy[] = ROUTE_POLICIES): RoutePlans {
+export function routePlans(net: Network, starts: RouteStart[], goals: Goal[], elapsed: number, deadline: number, policies: readonly RoutePolicy[] = ROUTE_POLICIES): RoutePlans {
   const found = net.comparePolicies(starts, goals, policies);
   const plans = found.map((o) => {
     const eta = elapsed + o.time + PLAN_START_STOP;

@@ -387,7 +387,7 @@ export class Driver implements PlayerCtl {
       p.route = [out, ...(on?.trans ?? [])]; p.goal = on?.goal ?? null; this.routeDiverted = false; this.emit({ kind: 'routeChanged' }); return;
     }
     if (!goals.length && !wp) { p.route = []; p.goal = null; this.routeDiverted = false; this.emit({ kind: 'routeChanged' }); return; }
-    const side = p.lane >= p.seg.lanes ? 1 : p.lane < 0 ? -1 : 0;
+    const side = this.auxSide();
     // an unreachable waypoint (say, behind a closure) is kept, and the route goes straight to the goal until it is reachable
     const rv = wp && (policy ? net.routeViaBy(policy, p.seg, p.s, wp.via, goals, side) : net.routeVia(p.seg, p.s, wp.via, goals, side, true));
     // the pin sits on the carriageway the route passes it on
@@ -405,6 +405,8 @@ export class Driver implements PlayerCtl {
     if (announce) this.toast('Route updated', '#9fe9ff', 1400);
     this.emit({ kind: 'routeChanged' });
   }
+  /** the side of the exit lane the rig is in (1 right, -1 left), or 0 on the main carriageway: an exit just ahead is only taken from it */
+  private auxSide(): number { const p = this.veh; return p.lane >= p.seg.lanes ? 1 : p.lane < 0 ? -1 : 0; }
   /** the route to `goals` the way the driver asked: by the chosen policy, or the default fastest route around live congestion */
   private plan(seg: Seg, s: number, goals: Goal[], side: number): Route | null {
     return this.routePolicy ? this.net.routeBy(this.routePolicy, seg, s, goals, side) : this.net.route(seg, s, goals, side, true);
@@ -430,7 +432,7 @@ export class Driver implements PlayerCtl {
     const job = this.st.job, st = this.jobStation();
     if (!job || !st || this.st.mode !== 'drive') return null;
     const p = this.veh, gate = this.atGate();
-    const starts = gate ? gate.dep.map((seg) => ({ seg, s: 150 })) : [{ seg: p.seg, s: p.s }];
+    const starts = gate ? gate.dep.map((seg) => ({ seg, s: 150 })) : [{ seg: p.seg, s: p.s, side: this.auxSide() }];
     const options = this.net.comparePolicies(starts, this.net.stationGoals(st)).map((o) => ({ ...o, eta: job.elapsed + o.time + START_STOP_TIME }));
     return { deadline: job.target, elapsed: job.elapsed, policy: this.routePolicy, options };
   }

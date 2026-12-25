@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import type { SectorMapScene } from './sectormap';
 import type { RouteComparison } from './world';
 import { FONT, strokeRoute } from './render';
-import { dist, ROUTE_POLICIES, type Goal, type Station } from './network';
+import { dist, ROUTE_POLICIES, type RouteStart, type Station } from './network';
 import { cardPlans, followPolicyOf, marginText, POLICY_LABEL, routePlans, waypointPlan, type RoutePlan, type RoutePlans } from './routeplans';
 
 /** the route the sat-nav follows is cyan, as on the rest of the map; the other rows each have their own colour */
@@ -58,12 +58,13 @@ export class RoutePanel {
   private planTarget(): Station | null { return this.map.inspector?.picked?.colony ?? this.map.world.jobStation(); }
 
   /** where the plans start: the gates the contract comparison may leave by (it starts them 150 m out), else the rig */
-  private starts(): Goal[] {
+  private starts(): RouteStart[] {
     const w = this.map.world, p = w.player;
     const gate = this.legacy?.options.map((o) => o.start) ?? [];
     const station = gate.length && gate.every((g) => g.s === 150) ? w.net.stations.find((st) => gate.every((g) => st.dep.includes(g.seg))) : undefined;
     if (station) return station.dep.map((seg) => ({ seg, s: 150 }));
-    return p?.seg ? [{ seg: p.seg, s: p.s }] : [];
+    // from the road: an exit lane the rig is already in counts, as it does for the sat-nav
+    return p?.seg ? [{ seg: p.seg, s: p.s, side: p.lane >= p.seg.lanes ? 1 : p.lane < 0 ? -1 : 0 }] : [];
   }
 
   /** the row whose policy the sat-nav follows (with or without a waypoint), or -1 for its default routing */

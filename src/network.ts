@@ -95,6 +95,8 @@ export interface Sign { seg: Seg; s: number; kind: 'gantry' | 'side'; panels: Si
 export interface LimitSign { seg: Seg; s: number; limit: number }
 export interface Crossing { x: number; y: number; h: number; sig: Signal; corners: Pt[]; lights: { seg: Seg; s: number; group: number }[] }
 export interface Goal { seg: Seg; s: number }
+/** where a route comparison starts: a place on the road, and the side of the exit lane the rig is already in (0 for none) */
+export interface RouteStart extends Goal { side?: number }
 /** `cost` is the route's travel time in seconds (at the posted limit, plus any delays); `distance` its physical length. */
 export interface Route { trans: Trans[]; goal: Goal; cost: number; distance: number; diverted?: boolean }
 /** a route through a waypoint: `via` is the place on the road it passes, and `goal` is where it ends (`via` itself with no goal) */
@@ -1381,14 +1383,14 @@ export class Network {
    * Route comparison by policy (#55): the best route for each policy from any of `starts`, with routes that drive the
    * same way merged into one entry listing every policy it serves (the first listed is the policy it was found for).
    * Each entry has its legal travel time, distance and pass-through time whatever it optimised. Empty when the goals
-   * cannot be reached.
+   * cannot be reached. A start in an exit lane plans as the sat-nav does from there (`auxSide`).
    */
-  comparePolicies(starts: Goal[], goals: Goal[], policies: readonly RoutePolicy[] = ROUTE_POLICIES): { policies: RoutePolicy[]; option: RouteOption; time: number; distance: number; passThroughTime: number }[] {
+  comparePolicies(starts: RouteStart[], goals: Goal[], policies: readonly RoutePolicy[] = ROUTE_POLICIES): { policies: RoutePolicy[]; option: RouteOption; time: number; distance: number; passThroughTime: number }[] {
     const out: { policies: RoutePolicy[]; option: RouteOption; time: number; distance: number; passThroughTime: number; key: string }[] = [];
     for (const policy of policies) {
       let best: { start: Goal; route: Route } | null = null;
       for (const st of starts) {
-        const r = this.routeBy(policy, st.seg, st.s, goals);
+        const r = this.routeBy(policy, st.seg, st.s, goals, st.side ?? 0);
         if (r && (!best || r.cost < best.route.cost)) best = { start: st, route: r };
       }
       if (!best) continue;

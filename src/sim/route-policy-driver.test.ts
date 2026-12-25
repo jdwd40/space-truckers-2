@@ -196,4 +196,24 @@ describe('route policies in the cab', () => {
     expect(d.routePolicy).toBeNull();
     expect(d.routeChoice).toBeNull();
   }, 30000);
+
+  it('compares routes from the exit lane the rig is in, as the sat-nav plans them (#86 review)', () => {
+    const { d, net, p } = contract('kestrel', 'vesta');
+    // M1 East, 30 units before the Vesta ramp: from the exit lane the ramp is still takeable, from the main lanes it is not
+    const seg = net.segs.find((g) => g.name === 'M1 East' && g.outs.some((t) => t.type === 'exit' && t.to.name === 'M1 ramp Vesta Colony'))!;
+    const ramp = seg.outs.find((t) => t.to.name === 'M1 ramp Vesta Colony')!;
+    const goals = d.goals(), s = ramp.fromS - 30;
+    const fromExitLane = net.routeBy('fastest', seg, s, goals, ramp.side)!, fromMainLanes = net.routeBy('fastest', seg, s, goals, 0)!;
+    expect(fromExitLane.trans[0]).toBe(ramp);
+    expect(sig(fromMainLanes)).not.toBe(sig(fromExitLane));
+    const timeOf = (r: Route) => net.routeTime(r, seg, s).time;
+    for (const [lane, want] of [[seg.lanes, fromExitLane], [seg.lanes - 1, fromMainLanes]] as const) {
+      place(d, seg, s, lane);
+      expect(d.setRoutePolicy('fastest')).toBe(true);
+      expect(sig(p.route)).toBe(sig(want));
+      const fastest = d.routePlans()!.options.find((o) => o.policies.includes('fastest'))!;
+      expect(fastest.time).toBeCloseTo(timeOf(want), 6);
+      d.setRoutePolicy(null);
+    }
+  });
 });
