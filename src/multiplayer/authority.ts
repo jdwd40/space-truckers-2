@@ -810,7 +810,8 @@ export class Authority {
           p.seg = seg; p.s = Math.max(0, Math.min(seg.len, ss.place.s)); p.lane = Math.max(0, Math.min(seg.lanes - 1, ss.place.lane));
           // a patrol car kept on a reserved strip (#61) comes back on it; with its lights off it then rejoins by itself
           const strip = Math.round(ss.place.lane), kind = seg.stripAt(strip);
-          if (d.duty && (kind === 'shoulder' || kind === 'emergency')) { p.lane = strip; p.emergency = true; }
+          // (a slip lane or lay-by at that position is not a strip: there the car comes back in the running lane, as any rig)
+          if (d.duty && (kind === 'shoulder' || kind === 'emergency') && !seg.auxAt(p.s, strip < 0 ? -1 : 1)) { p.lane = strip; p.emergency = true; }
           p.lat = seg.laneLat(p.lane); p.pend = null; p.prevSeg = seg; p.prevS = p.s; p.enterS = p.s; p.resetTrail();
         }
         d.pstate = 'drive'; d.station = null;

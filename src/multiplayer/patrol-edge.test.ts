@@ -106,6 +106,29 @@ describe('disconnect while against the traffic', () => {
   });
 });
 
+describe('server restart with an officer in a slip lane', () => {
+  it('comes back in the running lane beside it and drives on', () => {
+    const w = world(80, 'Ore Road'), seg = w.a.sim.net.roads.find((r) => r.name === 'Ore Road')!.f[1], n = seg.lanes;
+    const exit = seg.aux.find((z) => z.type === 'exit')!;
+    put(w.ada.driver, seg, exit.s0 + 200, n, 100, 2);
+    run(w, 0.2);
+    const cp = JSON.parse(JSON.stringify(w.a.checkpoint()));
+    const b = new Authority({ seed: 11, roadworks: false });
+    b.restore(cp);
+    b.connect('a1', { name: 'ada' });
+    const d = b.seat('a1')!.driver, p = d.veh;
+    b.step();
+    expect(p.emergency).toBe(false);
+    expect(p.lane).toBe(n - 1);
+    const s0 = p.s;
+    d.toggleBrake(); d.setSpeed(3);
+    for (let i = 0; i < 150; i++) b.step();
+    expect(d.st.braking).toBe(false);
+    expect(p.v).toBeGreaterThan(100);
+    expect(p.seg === seg ? p.s - s0 : 999).toBeGreaterThan(150);
+  });
+});
+
 describe('start of a section against the traffic', () => {
   // Polar Express starts at a station: the far end of the carriageway the car is indexed on is Harbor Prime's approach
   it('holds 60 short against the traffic: no docking, no move by the authority, and can rejoin', () => {
