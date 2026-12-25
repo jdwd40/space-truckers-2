@@ -56,9 +56,9 @@ The books refusing an outcome (a contract id they hold with other terms included
 
 `server/test/freight.test.ts` loses the process between a committed delivery and the next checkpoint and restores twice: stock, demand and ledger agree, and the repeat applies nothing.
 
-## For AI hauliers (#59)
+## AI hauliers (#59)
 
-`Freight.accept(offerId, holder, at, nowMs)`, `load`, `deliver`, `cancel` and `fail` take any holder id; `contractOf(holder)` and `active()` read the open book. An AI journey needs its own clock and a retention hook across quiet wakes (the wake redraws ordinary traffic).
+`Hauliers` (`src/hauliers.ts`) uses the same `accept`, `load`, `deliver` and `fail`, with its own holder ids, so its loads are in the same books as a driver's. `Freight.commission(from, to, qty, nowMs)` issues an offer for a named destination, priced and stock-checked like any other, when the board has none that suits. After a restart a contract is live if a seat carries it or `Hauliers.holds` it. See [hauliers.md](hauliers.md).
 
 ## Tuning values
 
