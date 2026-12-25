@@ -684,7 +684,7 @@ export class UIScene extends Phaser.Scene {
   openBoard() {
     const pb = this.pendingBoard; if (!pb) return;
     // the player chose from the board already open while this one waited its turn: they are driving, not at a board (#57)
-    if (!boardStillWanted(!!this.world.mp, G.mode)) return;
+    if (!boardStillWanted(this.world.mp?.boardGate() ?? null)) return;
     const { st, jobs, summary } = pb;
     const W = this.scale.width, H = this.scale.height, u = this.u;
     const c = this.dim();

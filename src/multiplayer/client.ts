@@ -22,6 +22,7 @@ import type { Seg, Station } from '../network';
 import type { Veh, VType } from '../traffic';
 import type { Incident, Block } from '../incidents';
 import { lingerSeconds } from './interest';
+import type { BoardGate } from '../boardgate';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
   type Action, type ClientMsg, type EvWire, type IncRec, type MetaTuple, type SelfRec, type ServerMsg, type Snap, type Welcome,
@@ -103,6 +104,8 @@ export class NetClient {
   private snapMode: DriverState['mode'] = 'board';
   /** the player has taken a job or left for Police HQ and the authority has not answered yet */
   private choosing(): boolean { return this.pending.some((x) => x.a.k === 'accept' || x.a.k === 'toHQ'); }
+  /** what decides whether a job board that waited its turn still opens */
+  boardGate(): BoardGate { return { mode: this.driver.st.mode, authorityMode: this.authorityMode, choosing: this.choosing() }; }
   /** the latest job board the authority showed this driver */
   lastBoard: Extract<SimEvent, { kind: 'board' }> | null = null;
   /** the Police HQ desk last offered, to show again when the authority turns an answer down (#60) */

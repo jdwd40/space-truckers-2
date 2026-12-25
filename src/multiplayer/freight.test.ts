@@ -152,11 +152,38 @@ describe('the job board', () => {
   it('does not open a board that waited its turn while the player chose from the one before it', () => {
     // the page shows a board 200 ms after it arrives; a click on the board already open during that wait sets the
     // page driving, and the waiting board must then stay shut. Solo boards always open.
-    expect(boardStillWanted(true, 'board')).toBe(true);
-    expect(boardStillWanted(true, 'drive')).toBe(false);
-    expect(boardStillWanted(true, 'title')).toBe(false);
-    expect(boardStillWanted(false, 'drive')).toBe(true);
+    const gate = { mode: 'board', authorityMode: 'board', choosing: false };
+    expect(boardStillWanted(gate)).toBe(true);
+    expect(boardStillWanted({ ...gate, mode: 'drive', choosing: true })).toBe(false);
+    expect(boardStillWanted({ ...gate, authorityMode: 'drive' })).toBe(false);
+    expect(boardStillWanted({ ...gate, mode: 'title' })).toBe(false);
+    expect(boardStillWanted(null)).toBe(true);
   });
+
+  it('opens the dock\'s board on a slow link although a key pressed just before docking is unanswered (#58)', () => {
+    // the review's case: at a 300 ms round trip, a key on or just before the docking frame hid the board for good
+    let waiting = 0;
+    for (const [rttMs, before] of [[300, 0], [600, 6]]) {
+      const a = new Authority({ seed: 11, populate: false }), net = new LocalNet(a);
+      const c = net.connect('a1', 'ada', { rttMs, station: 'terra' });
+      net.run(1, 1 / 60, () => { c.driver.drain(); });
+      const d = a.seat('a1')!.driver, home = d.station!;
+      c.driver.st.mode = 'drive'; c.control({ k: 'toHQ' });
+      net.run(2, 1 / 60, () => { c.driver.drain(); });
+      let f = 0, boardAt = -1, opened: boolean | null = null;
+      net.run(3, 1 / 60, () => {
+        if (f === 30 - before) c.control({ k: 'brake' });
+        if (f === 30) { d.station = home; d.pstate = 'docked'; d.openFirstBoard(); }
+        for (const e of c.driver.drain()) if (e.kind === 'board' && boardAt < 0) boardAt = f;
+        // ui.ts shows it 200 ms after it arrives
+        if (boardAt >= 0 && opened === null && f - boardAt >= 12) { opened = boardStillWanted(c.boardGate()); if (c.driver.st.mode !== 'board') waiting++; }
+        f++;
+      });
+      expect(opened, `round trip ${rttMs} ms, key ${before} frames before docking`).toBe(true);
+    }
+    // the page's own mode was still behind in some of these: the old check would have hidden those boards
+    expect(waiting).toBeGreaterThan(0);
+  }, 30_000);
 
   it('keeps the delivery summary on a board that is refreshed', () => {
     const a = new Authority({ seed: 11, populate: false });
