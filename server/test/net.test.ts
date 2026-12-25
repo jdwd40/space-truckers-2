@@ -51,6 +51,7 @@ async function start(over: { capacity?: number; timeoutMs?: number; manual?: boo
   const net: NetConfig = {
     host: "127.0.0.1", port: 0, origins: [ORIGIN], enginePath: ENGINE, staticDir: over.staticDir ?? null, worldSeed: 5,
     admissionCapacity: over.capacity ?? 8, tickHz: 50, snapshotHz: 20, connectionTimeoutSeconds: 5, trialDelayMs: 0,
+    gracePeriodSeconds: 120, quietIntervalSeconds: 60, checkpointIntervalSeconds: 10, wakeTargetSeconds: 5, downtimeCatchUpSeconds: 0,
   };
   const server = createGameServer({ persistence, host, net, config });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

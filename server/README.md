@@ -23,11 +23,13 @@ The world the authority runs is the game's own simulation, bundled by `npm run s
 | `src/auth/accounts.ts`, `passwords.ts`, `http.ts` | Register, sign in, resume, sign out; Argon2id; login cookie and Origin checks. |
 | `src/careers.ts` | Read side of the trucker and officer careers. |
 | `src/settlement.ts` | One-time settlement and the ledger audit. |
-| `src/world.ts` | World time, checkpoint, contracts and incidents with stable IDs. |
+| `src/world.ts` | World time, checkpoint, kept seats, contracts and incidents with stable IDs. |
 | `src/commands.ts` | Account-bound commands with stored receipts. |
 | `src/index.ts` | `openPersistence(config)` and `restoreAndOpen(backup, config)`. |
 | `src/net/gateway.ts` | Sign-in endpoints, the `/ws` upgrade (Origin + login cookie), static files for local trials. |
-| `src/net/host.ts` | The real-time loop, one connection per account, capacity, heartbeat timeout, slow-reader shedding. |
+| `src/net/host.ts` | The real-time loop, one connection per account, capacity with grace periods, heartbeat timeout, slow-reader shedding; active and quiet modes (#49). |
+| `src/net/keeper.ts` | The persistent world in the database: outcomes committed once, seats, checkpoints, restore, the downtime catch-up (#49). |
+| `bench/lifecycle.ts` | CPU, memory, quiet-step, checkpoint and wake measurements (`node --expose-gc server/bench/lifecycle.ts`). |
 | `src/net/engine.ts`, `config.ts`, `main.ts` | Loading the bundled engine, network settings, the entry point. |
 
 ## What is stored
@@ -101,8 +103,13 @@ Current versions: 1 accounts and login sessions; 2 world, careers, obligations a
 | `ST_HOST`, `ST_PORT` | `127.0.0.1`, 8787 | Loopback unless told otherwise |
 | `ST_ENGINE` | `dist-sim/engine.mjs` | The bundled authority (`npm run server:engine`) |
 | `ST_STATIC_DIR` | none | Serve the built game (`dist/`) too; for local trials |
-| `ST_WORLD_SEED` | random | Fix it for repeatable trials |
-| `ST_ADMISSION_CAPACITY` | 8 | Drivers connected at once (ADR 0002) |
+| `ST_WORLD_SEED` | random | Fix it for repeatable trials. Only for a new world: a kept world keeps its own seed |
+| `ST_ADMISSION_CAPACITY` | 8 | Drivers connected or in a grace period at once (ADR 0002) |
 | `ST_SNAPSHOT_HZ`, `ST_TICK_HZ` | 20, 50 | The tick is fixed at the simulation's 50 Hz |
 | `ST_CONNECTION_TIMEOUT_SECONDS` | 5 | A connection heard from for no longer than this is closed |
 | `ST_TRIAL_DELAY_MS` | 0 | Local trials only (loopback): extra one-way delay each way |
+| `ST_GRACE_PERIOD_SECONDS` | 120 | World seconds a disconnected driver keeps their admission slot (#49) |
+| `ST_QUIET_INTERVAL_SECONDS` | 60 | Real seconds between quiet steps while nobody is in the world |
+| `ST_CHECKPOINT_INTERVAL_SECONDS` | 10 | World seconds between checkpoints while active: the most a crash rewinds positions |
+| `ST_WAKE_TARGET_SECONDS` | 5 | Target for the first join after a quiet period (recorded; see `server/bench/lifecycle.ts`) |
+| `ST_DOWNTIME_CATCH_UP_SECONDS` | 0 | World time applied once after a restart for the downtime; 0 stops world time while down |

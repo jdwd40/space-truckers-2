@@ -166,4 +166,30 @@ export const MIGRATIONS: readonly Migration[] = [
       ) STRICT;
     `,
   },
+  {
+    version: 4,
+    name: "persistent world seats and steps",
+    sql: `
+      -- Each account's seat in the persistent world as last kept (#49): where
+      -- its rig is, what it carries and owes, and its grace period. Saved with
+      -- every outcome and disconnect as it happens, and with every checkpoint.
+      -- rev only grows; the newest copy wins.
+      CREATE TABLE world_players (
+        account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+        rev INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        world_ms INTEGER NOT NULL
+      ) STRICT;
+
+      -- The last step applied to the world with its checkpoint: 'active'
+      -- (full-rate ticks), 'quiet' (one step for an empty period), 'catch-up'
+      -- (downtime policy after a restart) or 'restore'. catchup_after_ms is the
+      -- checkpoint a downtime catch-up was applied after, so it applies once.
+      ALTER TABLE world ADD COLUMN checkpoint_wall_at INTEGER;
+      ALTER TABLE world ADD COLUMN last_step TEXT;
+      ALTER TABLE world ADD COLUMN last_step_from_ms INTEGER;
+      ALTER TABLE world ADD COLUMN last_step_to_ms INTEGER;
+      ALTER TABLE world ADD COLUMN catchup_after_ms INTEGER;
+    `,
+  },
 ];

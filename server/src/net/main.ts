@@ -10,14 +10,29 @@ import { loadNetConfig } from "./config.ts";
 import { loadEngine } from "./engine.ts";
 import { seatKey, createGameServer } from "./gateway.ts";
 import { AuthorityHost } from "./host.ts";
+import { WorldKeeper } from "./keeper.ts";
 
 export async function startServer(env: NodeJS.ProcessEnv = process.env) {
   const config = loadConfig(env);
   const net = loadNetConfig(env);
   const createEngine = await loadEngine(net.enginePath);
   const persistence = await openPersistence(config);
-  const engine = createEngine({ seed: net.worldSeed, snapshotHz: net.snapshotHz });
+  // the persistent world (#49): resume what was kept, with its own seed, then apply the downtime policy once
+  const keeper = new WorldKeeper(persistence, { onRefused: (o, err) => console.error(`outcome ${o.eventId} refused: ${err.message}`) });
+  const restore = keeper.restorePoint();
+  const seed = typeof restore?.checkpoint.seed === "number" ? restore.checkpoint.seed : net.worldSeed;
+  const engine = createEngine({
+    seed,
+    snapshotHz: net.snapshotHz,
+    graceSeconds: net.gracePeriodSeconds,
+    ...(restore ? { restore } : {}),
+  });
+  if (restore) keeper.catchUp(engine, net.downtimeCatchUpSeconds);
   const host = new AuthorityHost(engine, {
+    keeper,
+    checkpointIntervalMs: net.checkpointIntervalSeconds * 1000,
+    quietIntervalMs: net.quietIntervalSeconds * 1000,
+    onKeepError: (what, err) => console.error(`${what} failed: ${(err as Error).message}`),
     tickHz: net.tickHz,
     capacity: net.admissionCapacity,
     timeoutMs: net.connectionTimeoutSeconds * 1000,
@@ -41,7 +56,7 @@ export async function startServer(env: NodeJS.ProcessEnv = process.env) {
     server.closeAllConnections();
     persistence.close();
   };
-  return { server, host, persistence, port, close, net };
+  return { server, host, persistence, keeper, port, close, net };
 }
 
 if (import.meta.main) {
