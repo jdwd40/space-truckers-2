@@ -5,12 +5,13 @@
  * waypoints); what the presentation should show comes out as `SimEvent`s on each driver, and the rest is read from the
  * driver's fields. The solo game wraps one `Sim` with one driver in `WorldScene`; a headless host adds as many as it likes.
  */
-import { Network, Seg, Trans, Services, Station, Stop, LW, Route, Layby, Goal, PASS_THROUGH_DWELL, ROUTE_POLICIES, type RouteOption, type RoutePolicy } from '../network';
+import { Network, Seg, Trans, Services, Station, Stop, LW, Route, Layby, Goal, PASS_THROUGH_DWELL, ROUTE_POLICIES, type RouteOption, type RoutePolicy, type PoliceHQ } from '../network';
 import { Traffic, Veh, type PlayerCtl, type View } from '../traffic';
 import { Incidents, type Incident } from '../incidents';
 import { Roadworks } from '../roadworks';
 import { calculateHandling, calculateServiceBrake } from '../handling';
 import { Rng, type RandomSource } from './rng';
+import type { HQDesk } from './fleet';
 import { edgeS, STATION_R } from './dock';
 import { SPEEDS, CLASSES, RANKS, FUEL_PRICE, PAX_MAX, PAX_PAY, CARGO, rankOf, money, tankMultOf, cabSpeedOf, cabAccelOf, type Job, type Upgrades } from './rules';
 
@@ -83,6 +84,8 @@ export type SimEvent =
   | { kind: 'board'; station: Station; jobs: Job[]; result: { cargo: string; pay: number; bonus: number; rankUp: string | null } | null }
   | { kind: 'police'; reason: string; fine: number }
   | { kind: 'repairQuote'; quote: RepairQuote }
+  /** parked at the Police HQ desk (#60): start or end a shift, or drive on. The authority adds the career's choices */
+  | { kind: 'hqDesk'; hq: PoliceHQ; desk?: HQDesk }
   /** the career changed in a way worth saving */
   | { kind: 'save' }
   /** telemetry */
@@ -100,7 +103,12 @@ export type SimEvent =
   /** a lay-by's waiting passengers changed */
   | { kind: 'paxChanged'; layby: Layby };
 
-export type DriveState = 'drive' | 'docking' | 'docked' | 'pulled' | 'park' | 'parked' | 'fuel' | 'repair';
+export type DriveState = 'drive' | 'docking' | 'docked' | 'pulled' | 'park' | 'parked' | 'fuel' | 'repair' | 'hq';
+
+/** police vehicles drive like the department's patrol cars (traffic.ts SPEC.police) */
+const PATROL = { cab: 28, w: 14, aMax: 135 };
+/** a driver's own truck cab (traffic.ts SPEC.player) */
+const TRUCK = { cab: 26, w: 17 };
 
 /** a driver in the world: their rig, state, controls, route and what the presentation needs to know about them */
 export class Driver implements PlayerCtl {
@@ -116,6 +124,15 @@ export class Driver implements PlayerCtl {
   repairTarget: Services | null = null;
   /** the way out of Police HQ the driver picked at the loop */
   hqOut: Trans | null = null;
+  /** whether this driver stops at the Police HQ desk (online careers, #60; solo play drives through) */
+  hqDesk = false;
+  /** the rig has had the desk on this visit and is leaving */
+  hqDone = false;
+  /**
+   * on a police shift (#60): the department vehicle issued, and the truck's tank level, kept while the truck is parked
+   * at HQ. The patrol car is the driver's one vehicle until the shift ends at HQ.
+   */
+  duty: { vehicle: string; truckFuel: number } | null = null;
   quote: RepairQuote | null = null;
   /** the rig has had its quote in this bay and is leaving */
   bayDone = false;
@@ -213,9 +230,9 @@ export class Driver implements PlayerCtl {
   desired(v: Veh): number {
     const st = this.st;
     if (v.state === 'crashed') return 0;
-    if (this.pstate === 'docked' || this.pstate === 'fuel' || this.pstate === 'pulled' || this.pstate === 'parked' || this.pstate === 'repair') return 0;
+    if (this.pstate === 'docked' || this.pstate === 'fuel' || this.pstate === 'pulled' || this.pstate === 'parked' || this.pstate === 'repair' || this.pstate === 'hq') return 0;
     if (st.braking) return 0;
-    const cab = cabSpeedOf(st.up.cab);
+    const cab = this.duty ? 1 : cabSpeedOf(st.up.cab);
     let vd = SPEEDS[st.speedSet] * cab;
     const seg = v.seg;
     if (seg.kind !== 'motorway') vd = Math.min(vd, SPEEDS[seg.limit] * cab);
@@ -228,6 +245,7 @@ export class Driver implements PlayerCtl {
     if (this.pstate === 'docking') { const d = this.sim.dockS.get(v.seg); if (d !== undefined) return d - v.s; }
     if (this.pstate === 'park') { const z = v.seg.auxAt(v.s, 1); if (this.laybySlot) return this.laybySlot.s - v.s; if (z) return z.s1 - 20 - v.s; }
     if (v.seg.bay && !this.bayDone) return v.seg.bay.stopS - v.s;
+    if (this.atHQLoop(v.seg) && !this.hqDone) return v.seg.hq!.stopS - v.s;
     return Infinity;
   }
   obeySignal(_v: Veh, _st: Stop, state: 'G' | 'A' | 'R'): boolean { return (this.st.braking || this.autoHold) && state !== 'G'; }
@@ -252,6 +270,7 @@ export class Driver implements PlayerCtl {
     }
     if (t.from.bay) { this.bayDone = false; this.repairTarget = null; }
     if (t.from === this.hqOut?.from) this.hqOut = null;
+    if (this.atHQLoop(t.from)) this.hqDone = false;
     if (v.route[0] !== t) this.computeRoute(false);
   }
   onBlocked(kind: 'busy' | 'nolane' = 'nolane', dir = 0) {
@@ -275,6 +294,52 @@ export class Driver implements PlayerCtl {
     this.toast(`Leaving towards ${pick.label}`, '#9fe9ff', 1800);
     this.sfx('click');
     this.computeRoute(false);
+  }
+  // ----------------------------------------------------------- Police HQ (#60)
+  /** the HQ turning loop, where the desk is, for a driver who stops there */
+  private atHQLoop(seg: Seg): boolean { return this.hqDesk && !!seg.hq && seg === seg.hq.loop; }
+  /** pulled up at the HQ desk: the presentation offers the shift (the authority adds what the career allows) */
+  private openHQ(hq: PoliceHQ) {
+    this.pstate = 'hq'; this.st.braking = false;
+    this.emit({ kind: 'hqDesk', hq });
+  }
+  /** at the HQ desk now, with the rig standing */
+  atHQDesk(): PoliceHQ | null {
+    const p = this.veh;
+    return this.pstate === 'hq' && this.atHQLoop(p.seg) && Math.abs(p.v) < 3 && p.state !== 'crashed' ? p.seg.hq : null;
+  }
+  /** leave the desk and drive on, by the way out picked at the loop */
+  leaveHQ(quiet = false) {
+    if (this.pstate !== 'hq') return;
+    this.pstate = 'drive'; this.hqDone = true;
+    if (this.st.speedSet === 0) this.st.speedSet = 2;
+    if (!quiet) { this.toast(`Leaving ${this.veh.seg.hq?.name ?? 'HQ'}`, '#9fe9ff', 1800); this.sfx('click'); }
+    this.computeRoute(false);
+  }
+  /**
+   * Starts a shift in department vehicle `vehicle`: the truck stays parked at HQ with its tank, and the patrol car
+   * leaves. Whether the career may is the authority's to check (`atHQDesk`, no contract, cargo or passengers, the
+   * vehicle unlocked; ADR 0002).
+   */
+  startDuty(vehicle: string) {
+    const st = this.st;
+    this.duty = { vehicle, truckFuel: st.fuel };
+    st.fuel = 1;
+    this.sim.issueVehicle(this, 'patrol');
+    this.toast('On duty — your truck stays parked at HQ until the shift ends', '#9fe9ff', 3500);
+    this.sfx('siren');
+    this.leaveHQ(true);
+  }
+  /** ends the shift at HQ: the patrol car goes back, and the truck is restored as it was parked */
+  endDuty() {
+    const d = this.duty;
+    if (!d) return;
+    this.duty = null;
+    this.st.fuel = d.truckFuel;
+    this.sim.issueVehicle(this, 'truck');
+    this.toast('Off duty — your truck is back, as you left it', '#7ff0c0', 3500);
+    this.sfx('chime');
+    this.leaveHQ(true);
   }
   /** at a Fuel & Repair fork: head for the repair bay, or back to the pumps */
   chooseBay(sv: Services, bay: boolean) {
@@ -303,6 +368,8 @@ export class Driver implements PlayerCtl {
   // ----------------------------------------------------------- crashes and bumps
   onCrashed(inc: Incident, atFault: boolean, other: Veh | null, fee: number) {
     const st = this.st, p = this.veh;
+    // an officer's bumps come out of duty pay (#72), never the trucker's money
+    if (this.duty) fee = 0;
     st.money = Math.max(0, st.money - fee); st.fines += fee; this.emit({ kind: 'save' });
     st.braking = true; st.speedSet = 0; this.autoHold = false; this.armed = null;
     if (st.job) st.job.delayed = true;
@@ -359,13 +426,14 @@ export class Driver implements PlayerCtl {
   /** the rig's trailers follow the load, and its handling the cab upgrade and payload */
   refreshRig() {
     const job = this.st.job;
-    this.veh.setTrailers(job && job.stage === 'deliver' ? CLASSES[job.cls].trailers : []);
+    this.veh.setTrailers(job && job.stage === 'deliver' && !this.duty ? CLASSES[job.cls].trailers : []);
     this.applyUpgrades();
     this.emit({ kind: 'rigChanged' });
   }
   /** Recompute from the unmodified cab, never from an already load-scaled limit. */
   applyUpgrades() {
     if (this.baseAMax <= 0) return;
+    if (this.duty) { Object.assign(this.veh, calculateHandling(PATROL.aMax, 1, 0)); return; }
     const job = this.st.job;
     const payload = job?.stage === 'deliver' ? CLASSES[job.cls].payloadTonnes : 0;
     Object.assign(this.veh, calculateHandling(this.baseAMax, cabAccelOf(this.st.up.cab), payload));
@@ -624,8 +692,17 @@ export class Driver implements PlayerCtl {
     this.toast(msg, color, 4500);
     this.emit({ kind: 'save' });
   }
-  depart(st: Station, targetId: string, auto = false) {
-    const net = this.net, goals = net.stationGoals(net.byId[targetId]);
+  /** leaves the dock with no contract, by the gate towards Police HQ, to change career at its desk (#60) */
+  departForHQ(hq: PoliceHQ) {
+    this.dropRouteChoice();
+    this.st.mode = 'drive';
+    this.depart(this.station!, [{ seg: hq.loop, s: hq.stopS }]);
+    this.toast(`Heading for ${hq.name}, ${hq.where.toLowerCase()}: follow the signs and turn in`, '#9fe9ff', 4500);
+    this.hint('start', 'Pick a speed (1–5) at the bottom of the screen, or press a number key, to pull away.');
+  }
+  /** leaves station `st` by the gate best for `target`: a station's id, or places on the road (the HQ desk) */
+  depart(st: Station, target: string | Goal[], auto = false) {
+    const net = this.net, goals = typeof target === 'string' ? net.stationGoals(net.byId[target]) : target;
     // with a waypoint set, leave by the gate that is fastest through it (if any gate reaches it); otherwise keep to a picked route
     const via = this.waypoint?.via, choice = via ? undefined : this.routeChoice?.avoid, policy = this.routePolicy;
     // the policy costs each departure its own way (legal time by default); a waypoint keeps it for both legs
@@ -658,6 +735,7 @@ export class Driver implements PlayerCtl {
   /** called when the rig has come to rest in a lay-by; returns true if anyone got on */
   private boardPassengers(lb: Layby): boolean {
     const st = this.st, seats = PAX_MAX - st.pax;
+    if (this.duty) return false; // a patrol car carries no fares
     if (lb.waiting <= 0) { if (st.pax > 0) this.toast(`Nobody waiting here. ${st.pax} aboard for ${this.nextStationName()}.`, '#9fe9ff', 3500); return false; }
     if (seats <= 0) { this.toast(`Cab is full — ${PAX_MAX} passengers aboard. Drop them at ${this.nextStationName()} first.`, '#ffd27a', 4000); return false; }
     const n = Math.min(seats, lb.waiting);
@@ -699,6 +777,13 @@ export class Driver implements PlayerCtl {
     s.braking = true; s.speedSet = 0;
     this.sfx('dock');
     this.dropPassengers(st);
+    if (this.duty) {
+      // a patrol turns round at the dock, by the gate back towards Police HQ: no job board on duty
+      const hq = net.policeHQs[0];
+      this.toast(`On patrol — turning round at ${st.name}`, '#9fe9ff', 3000);
+      this.after(PASS_THROUGH_DWELL, () => this.depart(st, hq ? [{ seg: hq.loop, s: hq.stopS }] : net.stations.find((x) => x !== st)!.id, true));
+      return;
+    }
     const job = s.job;
     if (job && job.stage === 'deliver' && job.to === st.id) {
       const bonus = job.elapsed <= job.target ? Math.round(job.pay * 0.2) : 0;
@@ -774,13 +859,13 @@ export class Driver implements PlayerCtl {
     this.refreshNavigation(dt);
     // fuel use
     const ds = p.seg === prevSeg ? Math.max(0, p.s - prevS) : p.v * dt;
-    if (s.fuel > 0) {
+    if (s.fuel > 0 && !this.duty) {
       s.fuel = Math.max(0, s.fuel - (ds / 95000) * (1 + 0.12 * p.trailers.length) / tankMultOf(s.up.tank));
       if (s.fuel <= 0) this.onFuelOut();
     }
     // a tank that ran dry off the motorway (slip road, services, lay-by) strands the rig as soon as it is back in a running lane
     if (s.fuel <= 0 && this.pstate === 'drive' && p.state !== 'crashed' && !inc.playerIncident(p)) this.strand();
-    if (s.fuel < 0.3 && !this.fuelTarget && !seg.svc && seg.kind !== 'services' && !(seg.kind === 'ramp' && seg.endT?.to.svc) && this.clk - this.lastLowWarn > 6) {
+    if (s.fuel < 0.3 && !this.duty && !this.fuelTarget && !seg.svc && seg.kind !== 'services' && !(seg.kind === 'ramp' && seg.endT?.to.svc) && this.clk - this.lastLowWarn > 6) {
       this.lastLowWarn = this.clk;
       let best: Services | null = null, bc = Infinity;
       const side = p.lane >= seg.lanes ? 1 : p.lane < 0 ? -1 : 0;
@@ -801,7 +886,7 @@ export class Driver implements PlayerCtl {
       }
     }
     // services: refuel at the pump
-    if (seg.svc && p.pump >= 0 && !p.pumpDone && p.v < 3 && p.s > seg.svc.pumpS - 20 && this.pstate === 'drive') {
+    if (seg.svc && p.pump >= 0 && !p.pumpDone && p.v < 3 && p.s > seg.svc.pumpS - 20 && this.pstate === 'drive' && !this.duty) {
       this.pstate = 'fuel'; this.fuelSpend = 0;
       this.toast('Refuelling…', '#9fe9ff', 2000);
     }
@@ -823,7 +908,9 @@ export class Driver implements PlayerCtl {
       }
     }
     // repair bay: pull up for a quote
-    if (seg.bay && !this.bayDone && this.pstate === 'drive' && p.v < 3 && p.s > seg.bay.stopS - 20) this.openQuote(seg.bay.facility);
+    if (seg.bay && !this.bayDone && this.pstate === 'drive' && p.v < 3 && p.s > seg.bay.stopS - 20 && !this.duty) this.openQuote(seg.bay.facility);
+    // Police HQ: pull up at the desk
+    if (this.atHQLoop(seg) && !this.hqDone && this.pstate === 'drive' && p.v < 3 && p.s > seg.hq!.stopS - 20 && p.state !== 'crashed') this.openHQ(seg.hq!);
     // docking
     const dS = this.sim.dockS.get(seg);
     if (dS !== undefined && this.pstate === 'drive' && p.s > dS - 1300) {
@@ -881,7 +968,7 @@ export class Driver implements PlayerCtl {
       this.overWarnT = 25;
       this.toast(`Speed limit here is ${this.limit} — police patrol these roads`, '#ffd27a', 3200);
     }
-    if (this.policeCool <= 0 && this.pstate === 'drive' && over) {
+    if (this.policeCool <= 0 && this.pstate === 'drive' && over && !this.duty) {
       const nearCam = net.cameras.some((c) => c.seg === seg && Math.abs(c.s - p.s) < 260);
       const nearCop = traffic.vs.some((o) => o.type === 'police' && Math.hypot(o.x - p.x, o.y - p.y) < 650);
       if ((nearCam && this.overT > 0.3) || (nearCop && this.overT > 1.2)) this.pullOver('speed');
@@ -890,7 +977,7 @@ export class Driver implements PlayerCtl {
     this.redAhead = false;
     for (const st of seg.stops) {
       const state = st.sig.state(st.group);
-      if (seg === prevSeg && prevS < st.s && p.s >= st.s && state === 'R' && this.pstate === 'drive' && this.policeCool <= 0) this.pullOver('red');
+      if (seg === prevSeg && prevS < st.s && p.s >= st.s && state === 'R' && this.pstate === 'drive' && this.policeCool <= 0 && !this.duty) this.pullOver('red');
       const d = st.s - p.s;
       if (d > 0 && d < 850 && state !== 'G' && !s.braking) this.redAhead = true;
       if (this.autoHold && state === 'G' && d > -5 && d < 1000) {
@@ -1040,6 +1127,31 @@ export class Sim {
     d.refreshRig();
     d.drain(); // nothing has happened yet
     return d;
+  }
+  /**
+   * Swaps a driver's vehicle in place (#60): the department's patrol car for a shift, or their truck back. It stays the
+   * same ship on the road (one vehicle per driver, the same id), with the patrol car's size and handling.
+   */
+  issueVehicle(d: Driver, kind: 'patrol' | 'truck') {
+    this.dress(d.veh, kind);
+    d.refreshRig();
+  }
+  /** a driver's ship drawn and sized as their truck or as a patrol car (also another driver's, seen from a client) */
+  dress(v: Veh, kind: 'patrol' | 'truck') {
+    v.livery = kind;
+    const dims = kind === 'patrol' ? PATROL : TRUCK;
+    v.cab = dims.cab; v.w = dims.w;
+    v.setTrailers(v.trailers);
+  }
+  /** puts a driver's rig at the Police HQ desk, standing (an officer rejoining on duty after a restart) */
+  parkAtHQ(d: Driver, hq: PoliceHQ) {
+    const v = d.veh;
+    v.seg = hq.loop; v.s = hq.stopS; v.lane = 0; v.lat = hq.loop.laneLat(0); v.v = 0; v.pend = null; v.state = 'drive';
+    v.resetTrail(); v.prevSeg = hq.loop; v.prevS = hq.stopS; v.enterS = hq.stopS;
+    d.station = null; d.hqDone = false;
+    d.st.mode = 'drive'; d.st.braking = false; d.st.speedSet = 0;
+    d.pstate = 'hq';
+    d.emit({ kind: 'hqDesk', hq });
   }
   /** fill the roads with traffic around the drivers (once, after they are added) */
   populate() { this.traffic.populate(); }

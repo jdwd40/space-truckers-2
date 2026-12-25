@@ -83,7 +83,7 @@ for (const o of outcomes) {
     continue;
   }
   rows.push([o.tick, o.key, o.eventId.replace(/c_([0-9a-f]{8})[0-9a-f-]*/, 'c_$1'),
-    o.t === 'accept' ? `${o.contract.commodity} ×${o.contract.quantity} ${o.contract.from}→${o.contract.to} pay ${o.contract.pay}` : o.t === 'money' ? `${o.reason} ${o.amount > 0 ? '+' : ''}${o.amount}` : `${o.to} (${o.reason})`]);
+    o.t === 'accept' ? `${o.contract.commodity} ×${o.contract.quantity} ${o.contract.from}→${o.contract.to} pay ${o.contract.pay}` : o.t === 'money' ? `${o.reason} ${o.amount > 0 ? '+' : ''}${o.amount}` : o.t === 'contract' ? `${o.to} (${o.reason})` : `${o.role}`]);
 }
 console.log(table(['tick', 'seat', 'event', 'detail'], rows));
 const after = a.economy.totals();

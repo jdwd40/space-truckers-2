@@ -98,6 +98,8 @@ export class Veh {
   alpha = 0; dead = false; age = 0; local = false; variant = 0;
   isPlayer: boolean; lights = false; gfx: any = null; decideT = 0;
   hazard = false; siren = false; smoke = false; crashAng = 0; goShoulder = false; stopAt: number | null = null;
+  /** what a driver's ship looks like: their truck, or the patrol car issued for a police shift (#60) */
+  livery: 'truck' | 'patrol' = 'truck';
   ignoreBlock = false; emergency = false; reckless = false; squeeze = false; lastLC = -99; stopT = 0; giveUp = 0; resp: unknown = null; partner: Veh | null = null;
   /** Explicitly dispatched incident crew stay outside the ordinary population budget, even after release. */
   incidentResponder = false;

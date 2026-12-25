@@ -101,6 +101,8 @@ export class NetClient {
   private authorityMode: DriverState['mode'] = 'board';
   /** the latest job board the authority showed this driver */
   lastBoard: Extract<SimEvent, { kind: 'board' }> | null = null;
+  /** the Police HQ desk last offered, to show again when the authority turns an answer down (#60) */
+  lastDesk: Extract<SimEvent, { kind: 'hqDesk' }> | null = null;
 
   constructor(welcome: Welcome, private transport: Transport, st: DriverState, opts: ClientOptions = {}) {
     this.now = opts.now ?? (() => performance.now());
@@ -120,6 +122,8 @@ export class NetClient {
     const me = welcome.snap.me;
     this.driver = this.sim.addDriver('me', st, (me.station && net.byId[me.station]) || net.stations[0]);
     this.driver.veh.id = me.id;
+    // the own rig stops at the Police HQ desk as the authority's does (#60)
+    this.driver.hqDesk = true;
     this.serverTick = welcome.tick;
     this.ct = this.simT = welcome.tick * STEP + this.rtt + this.margin;
     this.sim.clk = this.ct;
@@ -261,8 +265,14 @@ export class NetClient {
           if (msg.seq !== null) {
             const was = this.pending.find((x) => x.seq === msg.seq);
             this.pending = this.pending.filter((x) => x.seq !== msg.seq);
-            // a job that was not to be had: back to the board (the page closed it when the player chose)
-            if (was?.a.k === 'accept' && this.lastBoard) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
+            // a job that was not to be had, or no leaving for HQ (#60): back to the board (the page closed it when the player chose)
+            if (was?.a.k === 'toHQ') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
+            if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
+            // a shift the desk would not start or end: say why, and show the desk again (#60)
+            if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
+              this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
+              if (this.lastDesk && this.driver.pstate === 'hq') this.driver.events.push(this.lastDesk);
+            }
           }
           break;
         case 'bye': this.closed = msg.why; break;
@@ -326,6 +336,12 @@ export class NetClient {
       case 'trans': { const t = net.trans[e.trans]; return t ? { kind: 'trans', trans: t } : null; }
       case 'depart': { const seg = this.segs[e.seg]; return seg ? { kind: 'depart', seg } : null; }
       case 'repairQuote': return { kind: 'repairQuote', quote: e.quote as RepairQuote };
+      case 'hqDesk': {
+        const hq = net.policeHQs.find((h) => h.name === e.desk.hq) ?? net.policeHQs[0];
+        if (!hq) return null;
+        this.lastDesk = { kind: 'hqDesk', hq, desk: e.desk };
+        return this.lastDesk;
+      }
       case 'sfx': return { kind: 'sfx', name: e.name as Extract<SimEvent, { kind: 'sfx' }>['name'] };
       default: return e as SimEvent;
     }
@@ -349,7 +365,12 @@ export class NetClient {
     d.station = me.station ? net.byId[me.station] ?? null : null;
     d.nav = me.nav as Driver['nav']; d.hazardMsg = me.hazardMsg; d.limit = me.limit; d.remain = me.remain;
     d.redAhead = me.redAhead; d.autoHold = me.autoHold; d.routeDiverted = me.routeDiverted; d.quote = me.quote as RepairQuote | null;
-    d.bayDone = me.bayDone;
+    d.bayDone = me.bayDone; d.hqDone = me.hqDone;
+    // a shift started or ended at HQ: the same ship, now the patrol car or the truck again (#60)
+    if ((me.duty ?? null) !== (d.duty?.vehicle ?? null)) {
+      d.duty = me.duty ? { vehicle: me.duty, truckFuel: 0 } : null;
+      this.sim.issueVehicle(d, me.duty ? 'patrol' : 'truck');
+    }
     d.laybySlot = me.slotS === null ? null : { s: me.slotS, occ: null };
     d.waypoint = me.waypoint ? { x: me.waypoint[0], y: me.waypoint[1], via: [] } : null;
     d.routePolicy = me.policy;
@@ -467,6 +488,8 @@ export class NetClient {
       this.meta.set(r.id, [r.id, VTYPES.indexOf('player'), 0, r.trailers]);
       const g = this.upsert(r.id, { ta, seg: r.seg, s: r.s, lat: r.lat, v: r.v, lane: r.lane, pend: r.pend, sig: r.sig, flags: r.flags, state: r.state, alpha: 1, crashAng: 0 });
       if (g && (g.v.trailers.length !== r.trailers.length || g.v.trailers.some((x, i) => x !== r.trailers[i]))) g.v.setTrailers(r.trailers);
+      // another driver on a police shift: their one ship is the patrol car
+      if (g && (g.v.livery === 'patrol') !== !!r.patrol) this.sim.dress(g.v, r.patrol ? 'patrol' : 'truck');
     }
     // a ship left out of a snapshot is kept, dead-reckoned, for a few snapshots' worth of time at the authority's
     // snapshot rate: the authority thins the ones further out (#53); one gone for longer than that has left the rig's
@@ -571,6 +594,8 @@ export class NetClient {
     this.driver.st.mode = this.authorityMode;
     return this.authorityMode === 'board' ? this.lastBoard : null;
   }
+  /** the Police HQ desk to show once the player has left the title screen, if the rig stands at it (#60) */
+  heldDesk(): Extract<SimEvent, { kind: 'hqDesk' }> | null { return this.driver.pstate === 'hq' ? this.lastDesk : null; }
 
   /** the station a driver's rig is docked at, as the authority last said */
   station(): Station | null { return this.driver.station; }

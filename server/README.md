@@ -37,7 +37,7 @@ The world the authority runs is the game's own simulation, bundled by `npm run s
 - **Accounts** with a unique case-insensitive name, an Argon2id hash and a `role` (trucker or officer; new accounts are truckers).
 - **Login sessions**: only the SHA-256 of each random 256-bit token, with expiry and sign-out time. Signing out ends that login only; it never touches careers or obligations.
 - **Trucker career**: funds, legitimate and underworld reputation, docked station, parked rig, and owned vehicles (`trucker_vehicles`). A new account starts docked at Harbor Prime (`harbor`) with 250 funds, as in solo, and no contract.
-- **Officer career**: separate spendable funds, professional reputation, rank and the department vehicle issued for the current shift. There is no owned police car.
+- **Officer career**: separate spendable funds, professional reputation, rank and the department vehicle issued for the current shift. There is no owned police car. A shift starts and ends only at the Police HQ desk (#60, `docs/multiplayer.md`): `CareerStore.changeRole` sets the role, the issued vehicle and the parked rig together, and refuses a change the stored career contradicts. The world keeper commits each change as a `role` outcome with the seat that carries the duty (`changeRoleInTransaction`).
 - **Contracts** with stable IDs, the recorded departure depot, destination, cargo, quantity, quoted pay, legality, and world-time offer and deadline. **Incidents** with stable IDs, kind, status, subject and contract. Status words belong to the game rules and are not constrained by the schema.
 - **World**: world time (only moves forward) and the latest checkpoint of positions and traffic.
 - **Settlements and ledger entries**, and **command receipts**.
@@ -92,7 +92,7 @@ Current versions: 1 accounts and login sessions; 2 world, careers, obligations a
 ## Left for later issues
 
 - Network transport, the login HTTP endpoints, admission capacity and presence and grace periods (#48, #49). `auth/http.ts` has the cookie and Origin helpers they need; per-IP rate limiting belongs there too.
-- Role change at HQ and issued vehicles (#60), freight rules beyond `contract.accept` (#57), colony stock (#56).
+- Freight rules beyond `contract.accept` (#57), colony stock (#56). Officer rank and reputation are read for the HQ desk but nothing earns them yet.
 - Scheduled backups and the state directory (#42).
 
 ### Multiplayer authority (#48)

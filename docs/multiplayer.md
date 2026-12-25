@@ -41,7 +41,7 @@ Client to server, at most 1 KB a frame and 30 a second (burst 45):
 { "t": "ping", "c": 1234.5 }
 ```
 
-Actions: `speed` (n 1–5), `brake`, `lane` (d ±1), `accept` (a job id on offer to this driver here: a freight contract id, #57), `cancel` (give the contract up, #57), `quote` (ok), `waypoint` (x, y), `unwaypoint`, `policy` (p, #55), `unpolicy`.
+Actions: `speed` (n 1–5), `brake`, `lane` (d ±1), `accept` (a job id on offer to this driver here: a freight contract id, #57), `cancel` (give the contract up, #57), `quote` (ok), `waypoint` (x, y), `unwaypoint`, `toHQ` (from a job board with no contract), and at the Police HQ desk `duty` (`on: true` with `fleet`, a department vehicle id, or `on: false`) and `leaveHQ` (see below). The vehicle field is `fleet` because `vehicle` is one of the names a message may never carry.
 
 Server to client:
 
@@ -50,6 +50,26 @@ Server to client:
 - `refused` (`seq`, `code`: `bad-request`, `forbidden-field`, `duplicate`, `stale`, `early`, `illegal`, `rate`), `pong`, and `bye` before a close (`replaced`, `timeout`, `full`, `protocol`, `signed-out`, `shutdown`; WebSocket close codes 4001–4005, 1001).
 
 Controls run in the order they were sent, so `ack` (cumulative) never passes a control still waiting. A snapshot carries the route only when it changes; the client keeps the newest route even from a snapshot it skipped. A reader too slow for its snapshots (over 1 MB unsent) gets none until it catches up, and nothing they would have carried (events, routes, ship looks) is lost. A newer connection for the same account replaces the older one on the same rig; signing out ends a connection only if it was opened with that login. A world at capacity (8) turns new drivers away. A connection silent for 5 s, sending binary or oversized frames, or refused more than 120 times a minute is closed.
+
+## Police HQ: changing career (#60)
+
+A driver changes career only in person, at the Police HQ off Kestrel Link. A trucker with no contract leaves a job board for it with **Police HQ ▸** (where the solo Rig Garage button is), by the gate towards HQ. Turn in from either carriageway (left northbound, right southbound) and the rig stops at the duty desk on the loop; the desk (`hqDesk` event) lists the department's vehicles and the way out. Desktop: 1–4 takes a vehicle, Enter takes the first open one or ends the shift, A/D (or the arrows) picks the way out, Esc drives on. Touch: the same as buttons on the desk panel (Take, End shift, ◀ Polar Express, Kestrel Station ▶, Drive on). A locked vehicle says why on its row and in a toast when picked (`needs rank Sergeant (you are Patrol Officer)`, `needs professional reputation 100 (you have 40)`).
+
+| Vehicle | Rank | Professional reputation |
+| --- | --- | --- |
+| Patrol car | any | 0 |
+| Interceptor | Senior Patrol Officer | 50 |
+| Inspection unit | Sergeant | 100 |
+| Heavy response | Inspector | 150 |
+
+The authority decides, from its own state, not the client's:
+
+- **Starting a shift** needs the rig stopped at this HQ's desk (not crashed), no shift already, no incident in hand, no accepted contract or cargo aboard and no passengers (ADR 0002; the desk says which), and a vehicle that exists and that the officer career's rank and professional reputation unlock. The truck stays parked at HQ with its tank while the patrol car is out. The first officer vehicle, the Patrol car, needs nothing and costs nothing.
+- **Ending a shift** needs the patrol car stopped at the same desk, no incident in hand and no open case; the truck comes back as it was parked.
+- **On duty** the car drives without the truck's rules: no fuel use, pumps, repair bay, job board or passengers; police never stop it for speed or a red light; a crash costs the trucker nothing. At a station dock it turns round and heads back towards HQ.
+- Repeating a request, asking away from the desk, or asking for a locked or unknown vehicle is refused (`illegal`, with the reason) and changes nothing. The careers store also refuses a change its record contradicts (another vehicle mid-shift, an officer with none); that is logged and the record kept.
+
+Other drivers see one ship for the driver, in patrol livery while on duty (`rigs[].patrol`). The driver's own record says `duty` (the vehicle, or null). Each change is a `role` outcome (see below), committed in one transaction with the seat that carries the duty (`CareerStore.changeRoleInTransaction`): `accounts.role`, `officer_careers.issued_vehicle` and `trucker_careers.parked_rig` change together with the kept seat, and a repeat is a no-op. Until it is committed the driver gets no snapshot and, reconnecting, no welcome, so no shift is shown started or ended that the database might not keep; if the process dies first, the shift stays as the careers had it. The seat keeps the shift (`duty`: the vehicle, and the truck's tank as it was parked), so a restart brings the driver back on duty where they were (at the desk if they were standing at it) and ending the shift gives back the same tank. On restore the careers decide: a kept seat that disagrees with `accounts.role` follows the careers. Joining a world that kept no seat for the account (a fresh world) puts an officer whose shift the careers record back on duty at the desk with a full tank, since only the seat keeps the tank. There is no other way to change career, so reconnecting or reopening the desk never offers a free one.
 
 ## Prediction and correction (#36)
 
@@ -95,7 +115,7 @@ The first join wakes the world once. It applies only the time since the last ste
 
 ### What is kept, and when
 
-- **Outcomes** are committed as they happen, exactly once. An outcome is a contract taken (`contract:<id>:accepted`, with its commodity and units, #57), its delivery and pay (`contract:<id>:delivered`), a contract ended without delivery (`contract:<id>:cancelled` or `:failed`: a status change only), or any other change of money (`drive:<seat>:<tick>`: fines, fares, fuel, repairs). Each tick's outcomes commit in one transaction with the driver's seat as it stood at the end of that tick, never a later one.
+- **Outcomes** are committed as they happen, exactly once. An outcome is a contract taken (`contract:<id>:accepted`, with its commodity and units, #57), its delivery and pay (`contract:<id>:delivered`), a contract ended without delivery (`contract:<id>:cancelled` or `:failed`: a status change only), any other change of money (`drive:<seat>:<tick>`: fines, fares, fuel, repairs), or a police shift started or ended at the HQ desk (`role:<seat>:<tick>:<rev>`, #60). Each tick's outcomes commit in one transaction with the driver's seat as it stood at the end of that tick, never a later one.
 - **The commit boundary:** the host commits a tick's outcomes before it sends that tick's snapshots. An outcome the database cannot take is retried in order every tick. Until it goes through:
   - its driver gets no snapshots (`heldSnapshots`);
   - their seat is not saved on joining or disconnecting (the save follows once the outcome is committed);
