@@ -63,7 +63,7 @@ describe('the market in words', () => {
 
 describe('the market in a shared world', () => {
   const drive = () => {
-    const w = new Authority({ seed: 11, populate: false });
+    const w = new Authority({ seed: 11, populate: false, hauliers: 0 });
     const first = w.connect('a1', { name: 'ada', station: 'jove' }).snap.market, second = w.connect('a2', { name: 'bob', station: 'terra' }).snap.market;
     return { w, first, second };
   };

@@ -6,7 +6,7 @@
  * Pure and deterministic: no clock of its own (callers pass world milliseconds), no randomness beyond a seeded mixer
  * over the offer counter, no sockets or seats. It is a `WorldSystem` named `freight`, checkpointed with the world and
  * restored before anyone connects. The authority drives it (board, accept, load, deliver, cancel, fail, timeouts);
- * AI hauliers (#59) will use the same calls with their own holder ids.
+ * AI hauliers (#59, src/hauliers.ts) use the same calls with their own holder ids.
  *
  * Books: an offer holds nothing. Acceptance reserves `qty` of the commodity at the depot (`Economy.reserve`) and
  * claims room for it at the destination (`Economy.claim`), both or neither. Loading dispatches the units into transit
@@ -78,7 +78,7 @@ export type FailReason = 'timeout' | 'lost' | 'confiscated' | 'orphaned' | 'rest
 /** an accepted offer: who holds it, what it reserved, and what became of it */
 export interface Contract {
   id: string;
-  /** who took it: a seat key, or later an AI haulier's id */
+  /** who took it: a seat key, or an AI haulier's id */
   holder: string;
   status: ContractStatus;
   from: string; to: string; commodity: Commodity; qty: number; cls: number;
@@ -222,6 +222,20 @@ export class Freight implements WorldSystem {
     this.issued++;
     this.offers.set(o.id, o);
     return o;
+  }
+
+  /**
+   * Issue a load for a named destination and size (#59): what an AI haulier asks for when no open offer suits the
+   * colony that needs it. Priced and held to the same stock as any other offer, and open to anyone until it is taken.
+   * Null if the depot does not sell the goods the destination uses, or either has no room for that many.
+   */
+  commission(from: string, to: string, qty: number, nowMs: number): Offer | null {
+    const col = this.colony(from), dst = this.colony(to);
+    if (!col || !dst || !dst.needs.includes(col.exports) || !this.roads.legal[`${from}>${to}`]) return null;
+    if (!Number.isInteger(qty) || qty < FREIGHT.minLot || qty > lotMax(CLASSES.length - 1)) return null;
+    const stock = this.economy.stock(to, col.exports);
+    if (this.economy.stock(from, col.exports).spare < qty || stock.free < qty) return null;
+    return this.issue(from, to, col.exports, qty, classFor(qty), stock, nowMs);
   }
 
   /** an offer as a driver standing at `at` sees it: a remote pickup adds the empty leg to its deadline and pay */
