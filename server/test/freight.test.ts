@@ -21,6 +21,7 @@ const accountIdOf = (store: { get<T>(sql: string, ...args: unknown[]): T | undef
   store.get<{ id: number }>("SELECT id FROM accounts WHERE name = ?", name)!.id;
 const stocks = (e: Engine) => ((e.worldState() as unknown as { systems: Record<string, unknown> }).systems.colonies as Stocks).slots;
 const slot = (e: Engine, station: string, commodity: string) => stocks(e).find((s) => s.station === station && s.commodity === commodity)!;
+const offers = (e: Engine) => ((e.worldState() as unknown as { systems: Record<string, unknown> }).systems.freight as { offers: { id: string }[] }).offers;
 const books = (e: Engine) => (e.worldState() as unknown as { systems: Record<string, unknown> }).systems.freight as FreightBooks;
 const step = (e: Engine, n: number) => { for (let i = 0; i < n; i++) e.step(); };
 
@@ -125,5 +126,100 @@ describe("freight contracts in the books", () => {
     expect(p.careers.get(ada)!.trucker.funds).toBe(funds + job.pay);
     expect(p.store.get<{ n: number }>("SELECT COUNT(*) AS n FROM settlements WHERE event_id LIKE ?", `contract:${job.id}:%`)!.n).toBe(2);
     expect(auditLedger(p.store)).toEqual([]);
+  }, 60_000);
+  it("withdraws an offer taken and cancelled after the checkpoint when the process is lost, so nobody hauls a contract the books have closed", async () => {
+    const p = await openTest(testConfig(tempDir()));
+    await newAccount(p, "ada"); await newAccount(p, "bob");
+    const ada = `a${accountIdOf(p.store, "ada")}`, bob = `a${accountIdOf(p.store, "bob")}`;
+    const refused: string[] = [];
+    const keeper = new WorldKeeper(p, { onRefused: (_o, err) => refused.push(err.message) });
+    const e = await engine({ seed: SEED });
+    const welcome = e.connect(ada, { name: "ada", station: "terra", money: 250 }) as { snap: { ev: { kind: string; jobs?: Job[] }[] } };
+    const x = welcome.snap.ev.find((ev) => ev.kind === "board")!.jobs!.find((j) => !j.locked)!;
+    keeper.commit(e, e.drainOutcomes());
+    keeper.checkpoint(e, { kind: "active", fromMs: 0, toMs: e.worldMs() }); // the offer is open in the kept market
+    expect(offers(e).some((o) => o.id === x.id)).toBe(true);
+    const kept = { src: slot(e, "terra", "food"), dst: slot(e, x.to, "food") };
+    for (const [seq, a] of [[1, { k: "accept", job: x.id }], [2, { k: "cancel" }]] as const) {
+      expect(e.receive(ada, JSON.stringify({ t: "in", seq, tick: e.tick, a })).ok).toBe(true);
+      e.step();
+      keeper.commit(e, e.drainOutcomes());
+    }
+    expect(p.world.contract(x.id)).toMatchObject({ status: "failed" });
+
+    // the process is lost before another checkpoint
+    const restore = keeper.restorePoint()!;
+    expect(restore.settled).toContainEqual({ id: x.id, status: "failed" });
+    const r = await engine({ seed: SEED, restore });
+    expect(offers(r).some((o) => o.id === x.id)).toBe(false);
+    const board = (r.connect(bob, { name: "bob", station: "terra", money: 250 }) as { snap: { ev: { kind: string; jobs?: Job[] }[] } }).snap.ev.find((ev) => ev.kind === "board")!.jobs!;
+    expect(board.some((j) => j.id === x.id)).toBe(false);
+    // asking for it by id anyway is refused by the engine: no contract, nothing for the books to refuse
+    expect(r.receive(bob, JSON.stringify({ t: "in", seq: 1, tick: r.tick, a: { k: "accept", job: x.id } })).ok).toBe(true);
+    r.step();
+    expect(r.seatState(bob)).toMatchObject({ contractId: null });
+    keeper.commit(r, r.drainOutcomes());
+    expect(refused).toEqual([]);
+    // the load went aboard and was lost after the checkpoint; the kept stock is as the checkpoint had it: nothing made up
+    expect(slot(r, "terra", "food").reserved).toBe(0);
+    expect(slot(r, x.to, "food").incoming).toBe(0);
+    expect(slot(r, "terra", "food").available).toBe(kept.src.available);
+    // a load bob can take is on his board, and taking it commits
+    const next = board.find((j) => !j.locked)!;
+    expect(r.receive(bob, JSON.stringify({ t: "in", seq: 2, tick: r.tick, a: { k: "accept", job: next.id } })).ok).toBe(true);
+    r.step();
+    keeper.commit(r, r.drainOutcomes());
+    expect(p.world.contract(next.id)).toMatchObject({ status: "accepted" });
+    expect(refused).toEqual([]);
+    expect(auditLedger(p.store)).toEqual([]);
+  }, 60_000);
+
+  it("reports an accept the books refuse (an id they hold with other terms) without stopping the outcomes behind it", async () => {
+    const p = await openTest(testConfig(tempDir()));
+    await newAccount(p, "ada"); await newAccount(p, "bob");
+    const ada = `a${accountIdOf(p.store, "ada")}`, bob = `a${accountIdOf(p.store, "bob")}`;
+    const refused: string[] = [];
+    const keeper = new WorldKeeper(p, { onRefused: (o, err) => refused.push(`${o.eventId}: ${err.message}`) });
+    const e = await engine({ seed: SEED });
+    const job = hire(e, ada, "terra");
+    const [accept] = e.drainOutcomes();
+    keeper.commit(e, [accept!]);
+    const real = hire(e, bob, "terra");
+    const [bobAccept] = e.drainOutcomes();
+    // the same contract id again with another pay (a retake quoted as a remote pickup), then bob's real accept
+    const retake = { ...accept!, key: bob, tick: accept!.tick + 50, contract: { ...(accept as { contract: { pay: number } }).contract, pay: job.pay + 60 } } as EngineOutcome;
+    expect(() => keeper.commit(e, [retake, bobAccept!])).not.toThrow();
+    expect(refused).toEqual([expect.stringContaining("already exists with different terms")]);
+    expect(keeper.stats).toMatchObject({ committed: 2, refused: 1 });
+    expect(p.world.contract(job.id)).toMatchObject({ status: "accepted", accountId: accountIdOf(p.store, "ada"), quotedPay: job.pay });
+    expect(p.world.contract(real.id)).toMatchObject({ status: "accepted", accountId: accountIdOf(p.store, "bob") });
+  }, 60_000);
+
+  it("commits a contract that timed out during the startup catch-up before the world that closed it is kept", async () => {
+    const p = await openTest(testConfig(tempDir()));
+    await newAccount(p, "ada");
+    const ada = `a${accountIdOf(p.store, "ada")}`;
+    let wall = 1_000_000;
+    const keeper = new WorldKeeper(p, { now: () => wall });
+    const e = await engine({ seed: SEED });
+    const job = hire(e, ada, "terra");
+    keeper.commit(e, e.drainOutcomes());
+    e.disconnect(ada);
+    step(e, 5);
+    keeper.checkpoint(e, { kind: "active", fromMs: 0, toMs: e.worldMs() });
+    // down for an hour, with an hour of catch-up allowed: the contract's clock runs out in it
+    wall += 3_600_000;
+    const r = await engine({ seed: SEED, restore: keeper.restorePoint()! });
+    const applied = keeper.catchUp(r, 3600);
+    expect(applied).toBeGreaterThan(job.target * 2 * 1000);
+    expect(r.seatState(ada)).toMatchObject({ contractId: null });
+    expect(p.world.contract(job.id)).toMatchObject({ status: "failed" });
+    expect(r.drainOutcomes()).toEqual([]);
+    // and the kept world agrees with the books after another restart
+    const again = keeper.restorePoint()!;
+    const r2 = await engine({ seed: SEED, restore: again });
+    expect(books(r2).contracts).toEqual([]);
+    expect(books(r2).closed).toContainEqual(expect.objectContaining({ id: job.id, status: "failed" }));
+    expect(again.checkpoint.seats.find((x) => x.key === ada)).toMatchObject({ contractId: null });
   }, 60_000);
 });

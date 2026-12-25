@@ -93,6 +93,9 @@ export class Seat {
   get vid(): number { return this.driver.veh.id; }
 }
 
+/** how often a job board left open is checked against the market and sent again if its rows changed: 5 s of world time (#57) */
+export const BOARD_REFRESH_TICKS = Math.round(5 / STEP);
+
 /** what `receive` concluded about one client frame */
 export type ReceiveResult = { ok: true } | { ok: false; code: RefusalCode; close: boolean };
 
@@ -383,8 +386,25 @@ export class Authority {
       if (!seat.connected) this.holdIfFree(seat);
       if (seat.graceUntil !== null && this.tick >= seat.graceUntil) { seat.graceUntil = null; seat.rev++; }
     }
+    if (this.tick % BOARD_REFRESH_TICKS === 0) this.refreshBoards();
     // each outcome goes with its seat as it stands at the end of this tick
     for (let i = this.outcomes.length - 1; i >= 0 && !this.outcomes[i].seat; i--) this.outcomes[i].seat = this.seatState(this.outcomes[i].key)!;
+  }
+
+  /**
+   * A job board left open is the market of a moment ago: every few seconds each driver standing at one is sent it again
+   * if its rows have changed (a load taken by someone else, withdrawn, or newly on offer), an empty board included.
+   */
+  private refreshBoards() {
+    for (const seat of this.seats.values()) {
+      const d = seat.driver, st = d.st;
+      if (!seat.connected || d.held || st.mode !== 'board' || !d.station || d.pstate !== 'docked' || st.job || !seat.offered || !this.sim.jobs) continue;
+      const rows = this.sim.jobs(d, d.station);
+      const sig = (jobs: Job[]) => jobs.map((j) => `${j.id}:${j.pay}:${j.locked ? 1 : 0}`).join('|');
+      if (sig(rows) === sig(seat.offered)) continue;
+      d.emit({ kind: 'board', station: d.station, jobs: rows, result: null });
+      this.collect(seat);
+    }
   }
 
   /** money the driver's rules paid or charged this tick, as an outcome to commit once */

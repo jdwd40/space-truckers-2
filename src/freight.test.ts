@@ -183,9 +183,12 @@ describe('reservations', () => {
     expect(eco.stock('terra', 'food').available).toBe(65 - a.qty!);
     expect(eco.stock('terra', 'food').spare).toBe(spare - a.qty!);
     expect(eco.stock('terra', 'food').available).toBeGreaterThanOrEqual(0);
-    // the stale offer is gone, and the board shows what can still be had (nothing of a size worth a run)
+    // the stale offer is gone, and the board shows what can still be had: nothing from here of a size worth a run, so
+    // a pickup the driver can take at another depot leads it
     expect(f.offer(b.id)).toBeNull();
-    for (const r of f.board('terra', viewer(true))) expect(r.qty).toBeLessThanOrEqual(eco.stock('terra', 'food').spare);
+    const after = f.board('terra', viewer(true));
+    expect(after.filter((r) => r.from === 'terra')).toEqual([]);
+    expect(after[0]).toMatchObject({ remote: true, locked: false });
     // the same race the other way round, in a fresh world, lets the other driver win: the first claim wins, not a name
     const eco2 = new Economy(profiles({ terra: { food: { start: 65 } } })), g = market(eco2);
     const [a2, b2] = g.board('terra', viewer(true));
@@ -312,6 +315,62 @@ describe('after a restart', () => {
     f.reconcile([{ id: d.id, status: 'delivered' }], 6);
     expect(eco.stock(d.to, 'food').available).toBe(jove + d.qty);
     expect(f.active()).toEqual([]);
+  });
+});
+
+describe('a board past the first delivery', () => {
+  it('always leads with a row the driver can take while the market has one, however many bigger loads are older', () => {
+    for (const seed of [11, 5, 1]) {
+      const eco = new Economy(), f = new Freight(eco, roads, { seed, ids: counter() });
+      const rookie = { rank: 0, first: false, nowMs: 0 };
+      // many drivers take the open loads one after another: the starters are replaced, the old big loads stay
+      for (let n = 0; n < 12; n++) {
+        const rows = f.board('terra', { ...rookie, nowMs: n * 1000 });
+        const open = rows.find((r) => !r.locked);
+        const any = f.allOffers().some((o) => CLASSES[o.cls].rank === 0);
+        if (any) expect(open, `seed ${seed}, board ${n}`).toBeDefined();
+        if (!open) break;
+        expect(rows[0].locked).toBeFalsy();
+        const c = f.accept(open.id, `a${n}`, 'terra', n * 1000, 0)!;
+        expect(c).not.toBeNull();
+        f.cancel(c.id, n * 1000);
+      }
+    }
+  });
+  it('keeps starter loads on the market when the depot\'s board is already full of bigger ones', () => {
+    const eco = new Economy(), f = market(eco);
+    f.board('terra', viewer(true));
+    for (const o of f.offersFrom('terra').filter((x) => x.cls === 0)) f.accept(o.id, `h_${o.id}`, 'terra', 0);
+    // the board is topped up to its size with whatever lots fit, then both starters are taken again
+    f.refresh('terra', 1);
+    for (const o of f.offersFrom('terra').filter((x) => x.cls === 0)) f.accept(o.id, `h_${o.id}`, 'terra', 1);
+    f.refresh('terra', 2);
+    expect(f.offersFrom('terra').filter((o) => o.cls === 0).length).toBeGreaterThan(0);
+  });
+});
+
+describe('an offer settled after the checkpoint', () => {
+  it('is withdrawn on restore whatever became of it, and a delivery moves its units once', () => {
+    const ids = counter(), eco = new Economy(), f = market(eco, ids);
+    const rows = f.board('terra', viewer(true));
+    const kept = f.checkpoint(), stock = eco.checkpoint();
+    // after the checkpoint: one taken and cancelled, one taken and delivered; then the process is lost
+    const [x, y] = rows;
+    const eco2 = new Economy(); eco2.restore(stock);
+    const g = market(eco2, ids); g.restore(kept);
+    expect(g.offer(x.id)).not.toBeNull();
+    const before = { src: eco2.stock('terra', 'food').available, dst: eco2.stock(y.to, 'food').available }, total = units(eco2);
+    g.reconcile([{ id: x.id, status: 'cancelled' }, { id: y.id, status: 'delivered' }], 5);
+    expect(g.offer(x.id)).toBeNull();
+    expect(g.offer(y.id)).toBeNull();
+    expect(g.board('terra', viewer(true)).some((r) => r.id === x.id || r.id === y.id)).toBe(false);
+    expect(g.accept(x.id, 'a9', 'terra', 6)).toBeNull();
+    expect(eco2.stock('terra', 'food').available).toBe(before.src - y.qty!);
+    expect(eco2.stock(y.to, 'food').available).toBe(before.dst + y.qty!);
+    expect(eco2.stock('terra', 'food').reserved).toBe(0);
+    expect(units(eco2)).toBe(total);
+    g.reconcile([{ id: y.id, status: 'delivered' }], 7);
+    expect(eco2.stock(y.to, 'food').available).toBe(before.dst + y.qty!);
   });
 });
 

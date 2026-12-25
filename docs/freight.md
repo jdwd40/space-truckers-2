@@ -16,7 +16,8 @@ An offer names the depot (the station where the load goes aboard), the destinati
 | Deadline | the solo rules unchanged: `(legal time + 7 s per leg) × 1.15 + 40 s` along a corridor, `legal time × 1.25 + 45 s` elsewhere; a remote pickup adds the leg to the depot |
 | Base pay | `(80 + km × 15) × class multiplier`, to the nearest 5, as before; a remote pickup pays `× 1.2` |
 | Shortage | `pay = base × (1 + 0.5 × urgency)`, `urgency = wanted / target` at the destination (0 at or above its target, 1 when it is going short). Comparable loads to a shorter colony pay more, never beyond 1.5 × base |
-| Starter | every depot keeps two small loads to the nearest colony that wants the export, open to a rookie; a first-timer sees them first, each newcomer starting on a different one, so two arriving together need not race for one load |
+| Starter | every depot keeps two small loads to the nearest colony that wants the export, open to a rookie; a first-timer sees them first, each newcomer starting on a different one, so two arriving together need not race for one load. They are kept on top of a full board, and a board never shows only locked rows while the market has a load the viewer's rank can take: the oldest such load from here, or else from the nearest other depot, leads it |
+| Open boards | a board left open is checked against the market every 5 world seconds (`BOARD_REFRESH_TICKS`) and sent again when its rows changed, an emptied board included |
 | Ids | `c_` and a UUID, issued by the authority; two loads on the same route are two offers with two ids |
 | Expiry | an offer stands 20 world minutes, then is withdrawn and requoted at the stocks of the day; one the depot or destination can no longer fill is withdrawn at the next board |
 
@@ -48,7 +49,10 @@ Seats are saved with every outcome, the market only with checkpoints, so after a
 
 - a contract a seat carries that the market does not know is adopted (`Freight.adopt`): its units are reserved and claimed now, or dispatched if the load was aboard; if the depot has none to find the contract is kept unbacked and delivers nothing;
 - the keeper hands the engine every contract the books settled since the checkpoint (`WorldStore.contractsSettledSince`, `EngineOptions.restore.settled`): a delivery lands its units once, a cancellation gives them back, a failure writes them off (`Freight.reconcile`);
+- a settled id the kept market still shows as an open offer (taken and settled after the checkpoint) is withdrawn, so nobody can take a contract the books have closed; a delivery moves its units from the depot to the destination now. A load lost on the road after the checkpoint stays at the depot: nothing is made up;
 - a contract nobody carries and the books say nothing about is closed conservatively (`orphaned`): released before loading, written off after.
+
+The books refusing an outcome (a contract id they hold with other terms included) is reported and never stops the commit queue; only a failed write is retried. The startup catch-up commits a contract whose clock ran out in it before it keeps the world.
 
 `server/test/freight.test.ts` loses the process between a committed delivery and the next checkpoint and restores twice: stock, demand and ledger agree, and the repeat applies nothing.
 

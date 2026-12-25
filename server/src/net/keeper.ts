@@ -17,7 +17,7 @@
 import { CareerError } from "../careers.ts";
 import type { Persistence } from "../index.ts";
 import { SettlementError, type LedgerEntryInput, type Transition } from "../settlement.ts";
-import type { WorldStep } from "../world.ts";
+import { WorldError, type WorldStep } from "../world.ts";
 import type { Engine, EngineCheckpoint, EngineOutcome, EngineSeatState, EngineWorldState } from "./engine.ts";
 import type { WorldKeeping } from "./host.ts";
 
@@ -119,7 +119,9 @@ export class WorldKeeper implements WorldKeeping {
           const status = this.#p.store.savepoint(() => this.#apply(o));
           counts[status === "already-applied" ? "repeated" : "committed"]++;
         } catch (err) {
-          if (!(err instanceof SettlementError || err instanceof CareerError)) throw err;
+          // the books refusing an outcome (a contract id they already hold with other terms included) never stops the
+          // queue: only a failure to write does
+          if (!(err instanceof SettlementError || err instanceof CareerError || err instanceof WorldError)) throw err;
           counts.refused++;
           refusals.push([o, err]);
         }
@@ -169,6 +171,9 @@ export class WorldKeeper implements WorldKeeping {
     const ms = Math.min(maxSeconds * 1000, down);
     const from = engine.worldMs();
     if (ms > 0) engine.quietStep(ms);
+    // a contract clock that ran out during the catch-up is committed before the world that has closed it is kept
+    const outcomes = engine.drainOutcomes();
+    if (outcomes.length) this.commit(engine, outcomes);
     this.checkpoint(engine, { kind: "catch-up", fromMs: from, toMs: engine.worldMs() }, row.checkpointWorldMs);
     return engine.worldMs() - from;
   }

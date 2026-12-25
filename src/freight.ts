@@ -188,7 +188,8 @@ export class Freight implements WorldSystem {
     if (!takers.length) return;
     let open = this.offersFrom(station);
     // starter loads: the smallest class to the nearest taker, so new drivers always have a run they can take
-    for (let n = open.filter((o) => o.cls === 0).length; n < FREIGHT.starters && open.length < FREIGHT.perStation; n++) {
+    // (they come on top of a full board: old loads for the bigger rigs never crowd them out)
+    for (let n = open.filter((o) => o.cls === 0).length; n < FREIGHT.starters; n++) {
       const t = takers[0];
       this.issue(station, t.station, col.exports, Math.min(lotMax(0), spare, t.stock.free), 0, t.stock, nowMs);
       open = this.offersFrom(station);
@@ -257,16 +258,23 @@ export class Freight implements WorldSystem {
       if (remote) rows.push(this.quote(remote, station, viewer.rank));
       else for (const o of local.slice(rows.length)) if (rows.length < 3) rows.push(this.quote(o, station, viewer.rank));
     }
+    // never a board of locked rows while the market has a load this driver's rank can take: the oldest one from here,
+    // else from the nearest other depot, leads the board (as the solo board's first row was always open)
+    if (!rows.some((r) => !r.locked)) {
+      const can = (o: Offer) => CLASSES[o.cls].rank <= viewer.rank;
+      const open = local.find(can) ?? this.remoteFor(station, viewer.nowMs, can);
+      if (open) { rows.unshift(this.quote(open, station, viewer.rank)); rows.length = Math.min(rows.length, 3); }
+    }
     return rows;
   }
 
-  /** the oldest open offer at the nearest other depot (by legal time) that has any */
-  private remoteFor(station: string, nowMs: number): Offer | null {
+  /** the oldest open offer (that `ok` allows) at the nearest other depot, by legal time, that has any */
+  private remoteFor(station: string, nowMs: number, ok: (o: Offer) => boolean = () => true): Offer | null {
     const depots = COLONIES.map((c) => c.station).filter((s) => s !== station)
       .map((s) => ({ s, time: this.roads.legal[`${station}>${s}`]?.time ?? Infinity })).filter((d) => Number.isFinite(d.time)).sort((a, b) => a.time - b.time);
     for (const d of depots) {
       this.refresh(d.s, nowMs);
-      const open = this.offersFrom(d.s).filter((o) => o.to !== station);
+      const open = this.offersFrom(d.s).filter((o) => o.to !== station && ok(o));
       if (open.length) return open[0];
     }
     return null;
@@ -386,10 +394,24 @@ export class Freight implements WorldSystem {
 
   /**
    * What the books say became of contracts since the checkpoint was kept: a delivery committed after it lands its
-   * units now (once), a cancellation gives them back, a failure writes them off. Unknown ids are ignored.
+   * units now (once), a cancellation gives them back, a failure writes them off. A settled id the kept market still
+   * shows as an open offer (it was taken and settled after the checkpoint) is withdrawn, so nobody can take a contract
+   * the books have already closed; if it was delivered, its units are moved from the depot to the destination now, as
+   * far as the kept stock allows. A load lost on the road after the checkpoint stays at the depot: nothing is made up.
+   * Other unknown ids are ignored.
    */
   reconcile(settled: readonly { id: string; status: string }[], nowMs: number): void {
     for (const s of settled) {
+      const o = this.offers.get(s.id);
+      if (o) {
+        this.offers.delete(s.id);
+        const eco = this.economy;
+        if (s.status === 'delivered' && !this.contracts.has(s.id) && eco.reserve(o.from, o.commodity, o.qty)) {
+          if (!eco.claim(o.to, o.commodity, o.qty)) eco.release(o.from, o.commodity, o.qty);
+          else if (eco.dispatch(o.from, o.to, o.commodity, o.qty)) eco.arrive(o.to, o.commodity, o.qty);
+          else { eco.release(o.from, o.commodity, o.qty); eco.unclaim(o.to, o.commodity, o.qty); }
+        }
+      }
       const c = this.contracts.get(s.id);
       if (!c) continue;
       if (s.status === 'delivered') { if (c.status === 'accepted') this.load(s.id, nowMs); this.deliver(s.id, nowMs); }

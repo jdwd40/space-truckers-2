@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { STEP } from '../sim/sim';
 import type { Job } from '../sim/rules';
 import { FREIGHT } from '../freight';
-import { Authority } from './authority';
+import { Authority, BOARD_REFRESH_TICKS } from './authority';
 import { LocalNet } from './link';
 import { netBot } from './netbot';
 import type { NetClient } from './client';
@@ -51,6 +51,34 @@ describe('the job board', () => {
     const out1 = a.outbox('a1', true);
     expect(out1.some((m) => m.t === 'refused' && m.code === 'illegal')).toBe(true);
     expect(a.seat('a1')!.driver.st.job).toBeNull();
+  });
+
+  it('is sent again to a driver standing at it when its rows change, an emptied board included, and not while they stay the same', () => {
+    const a = new Authority({ seed: 11, populate: false });
+    const w1 = a.connect('a1', { name: 'ada', station: 'terra' });
+    a.connect('a2', { name: 'bob', station: 'terra' });
+    a.seat('a1')!.ready = true; // ada's client has the welcome: snapshots flow
+    a.outbox('a1', true);
+    const first = boards(w1.snap.ev)[0].jobs as Job[];
+    // nothing changes: no board is re-sent however long ada looks at it
+    run(a, 12);
+    const quiet = a.outbox('a1', true).flatMap((m) => (m.t === 'snap' ? boards(m.ev) : []));
+    expect(quiet).toEqual([]);
+    expect(a.outbox('a1', true).some((m) => m.t === 'snap')).toBe(true);
+    // bob takes a load ada's board shows: within the refresh interval her board comes again without it
+    const taken = first.find((j) => !j.locked)!;
+    expect(a.receive('a2', frame(a, 1, { k: 'accept', job: taken.id })).ok).toBe(true);
+    run(a, (BOARD_REFRESH_TICKS + 2) * STEP);
+    const again = a.outbox('a1', true).flatMap((m) => (m.t === 'snap' ? boards(m.ev) : []));
+    expect(again.length).toBe(1);
+    expect((again[0].jobs as Job[]).some((j) => j.id === taken.id)).toBe(false);
+    expect((again[0].jobs as Job[]).some((j) => !j.locked)).toBe(true);
+    expect(a.seat('a1')!.offered!.map((j) => j.id)).toEqual((again[0].jobs as Job[]).map((j) => j.id));
+    // and the refreshed row can be accepted
+    const next = (again[0].jobs as Job[]).find((j) => !j.locked)!;
+    expect(a.receive('a1', frame(a, 1, { k: 'accept', job: next.id })).ok).toBe(true);
+    a.step();
+    expect(a.seat('a1')!.driver.st.job?.id).toBe(next.id);
   });
 
   it('lets exactly one of two drivers racing for the same load have it; the other is refused and sees a fresh board', () => {
