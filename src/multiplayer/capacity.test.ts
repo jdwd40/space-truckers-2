@@ -170,6 +170,49 @@ describe('ships shared across drivers', () => {
       if (v && !v.dead && present.get(id)!.some(Boolean) && dist(v, rig) < INTEREST.outer - 300) expect(stillIn.has(id), `ring ship ${id} at the end`).toBe(true);
     }
   }
+  it('shows a ring ship through repeated position-only refreshes at 5 Hz: details once, then ids every third snapshot', () => {
+    // the reviewer's case (W-13 P2): at ST_SNAPSHOT_HZ=5 a ring ship goes out at k=0 with its details, then at k=3, 6, ...
+    // as an id alone, 0.6 s apart. The client must keep it across every gap, or the id-only refreshes draw nothing.
+    const { authority, net, a, b } = pair(50, 'terra', 11, 5);
+    expect(authority.snapshotHz).toBe(5);
+    net.run(1, 1 / 60, () => { a.driver.drain(); b.driver.drain(); });
+    const rig = authority.seat('acct-1')!.driver.veh, tr = authority.sim.traffic;
+    // a van halted in the ring, between the inner radius and where the authority would recycle it
+    let ship: Veh | null = null;
+    for (const seg of authority.sim.net.segs) {
+      if (seg.kind !== 'motorway' || ship) continue;
+      for (let s = 200; s < seg.len - 200 && !ship; s += 100) {
+        const p = seg.path.at(s);
+        const d = Math.hypot(p.x - rig.x, p.y - rig.y);
+        if (d > INTEREST.inner + 400 && d < INTEREST.inner + 1000 && tr.laneFree(seg, s, 1, 60, 150, 150)) {
+          ship = tr.add('van', seg, s, 1, 0); ship.stopAt = s; ship.lcCool = 1e9;
+        }
+      }
+    }
+    expect(ship).not.toBeNull();
+    const id = ship!.id;
+    const sentAt: number[] = [], metaAt: number[] = []; let snaps = 0;
+    net.tap = (key, raw) => {
+      if (key !== 'acct-1' || !raw.startsWith('{"t":"snap"')) return;
+      const snap = JSON.parse(raw) as Snap; snaps++;
+      if (snap.vehs.some((t) => t[0] === id)) sentAt.push(snaps);
+      if (snap.meta.some((m) => m[0] === id)) metaAt.push(snaps);
+    };
+    const shown: boolean[] = [];
+    net.run(6, 1 / 60, () => { a.driver.drain(); b.driver.drain(); shown.push(a.ghosts.has(id) && !a.ghosts.get(id)!.v.dead); });
+    expect(ship!.dead).toBe(false);
+    expect(Math.hypot(ship!.x - rig.x, ship!.y - rig.y)).toBeGreaterThan(INTEREST.inner);
+    // sent every third snapshot, its details only the first time
+    expect(snaps).toBeGreaterThanOrEqual(28);
+    expect(sentAt.length).toBeGreaterThanOrEqual(Math.floor(snaps / INTEREST.outerEvery) - 1);
+    for (let i = 1; i < sentAt.length; i++) expect(sentAt[i] - sentAt[i - 1]).toBe(INTEREST.outerEvery);
+    expect(metaAt).toEqual([sentAt[0]]);
+    // and on the client it appears once and never goes away
+    const first = shown.indexOf(true);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(first).toBeLessThan(60);
+    expect(shown.slice(first).every(Boolean)).toBe(true);
+  }, 30_000);
   it('thins the ring beyond the inner radius without any ship flickering on the client', () => noFlicker(undefined), 60_000);
   it('keeps the ring steady at the lowest snapshot rates the server allows (ST_SNAPSHOT_HZ=5)', () => noFlicker(5), 60_000);
 
