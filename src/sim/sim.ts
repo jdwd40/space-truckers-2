@@ -631,7 +631,13 @@ export class Driver implements PlayerCtl {
   }
 
   // ----------------------------------------------------------- contracts
+  /** the job board at `st`: the world's job source when it has one (the authority's freight market, #57), else the solo board */
   makeJobs(st: Station): Job[] {
+    if (this.sim.jobs) return this.sim.jobs(this, st);
+    return this.soloJobs(st);
+  }
+  /** the solo board: three flavour-text runs drawn from the seed, as the game has always offered them */
+  soloJobs(st: Station): Job[] {
     const rng = this.sim.rng, net = this.net, legal = this.sim.legalRoutes;
     const rank = rankOf(this.st.earned);
     const first = this.st.deliveries === 0;
@@ -669,6 +675,22 @@ export class Driver implements PlayerCtl {
     if (job.stage === 'pickup') this.toast(`Head to ${this.net.byId[job.from].name} to collect the load`, '#9fe9ff', 4000);
     else this.toast(`Loaded ${job.cargo} — deliver to ${this.net.byId[job.to].name}`, '#9fe9ff', 4000);
     this.hint('start', 'Pick a speed (1–5) at the bottom of the screen, or press a number key, to pull away.');
+  }
+  /**
+   * The contract ends without a delivery (cancelled by the driver, timed out, or its load lost): the rig carries on
+   * empty, with nowhere to go until it next docks, where the board opens. What the contract held is the market's (#57).
+   */
+  dropJob(msg: string, color = '#ffd27a') {
+    const st = this.st;
+    if (!st.job) return;
+    this.track('levelEnd', { levelId: st.job.id, name: 'dropped' });
+    st.job = null;
+    this.dropChoices();
+    this.fuelTarget = null;
+    this.refreshRig();
+    if (st.mode === 'drive' && this.pstate !== 'docked') this.computeRoute(false);
+    this.toast(msg, color, 4500);
+    this.emit({ kind: 'save' });
   }
   /** leaves the dock with no contract, by the gate towards Police HQ, to change career at its desk (#60) */
   departForHQ(hq: PoliceHQ) {
@@ -1062,6 +1084,8 @@ export class Sim {
   clk = 0;
   /** events that belong to the world rather than one driver (a lay-by refilling) */
   events: SimEvent[] = [];
+  /** where job boards come from when the world has a market (the authority's freight, #57); null for the solo board */
+  jobs: ((d: Driver, st: Station) => Job[]) | null = null;
 
   constructor(opts: SimOptions = {}) {
     this.rng = new Rng(opts.seed ?? 1);

@@ -8,6 +8,7 @@ import { WorldScene } from './world';
 import { Traffic, Veh, type PlayerCtl } from './traffic';
 import { G } from './state';
 import { Network, type Seg } from './network';
+import { ACCIDENT_ZOOM } from './camera';
 import { Incidents, type Incident } from './incidents';
 
 /** give a bare scene the simulation pieces a test provides itself (they are read through the simulation otherwise) */
@@ -87,8 +88,7 @@ describe('real cross-section incident camera', () => {
     ordinary.settle();
     const crossing = collisionScene(true, width, height);
     crossing.settle();
-    expect(crossing.cam.zoom).toBeGreaterThan(ordinary.cam.zoom * 0.75);
-    expect(crossing.cam.zoom).toBeLessThan(ordinary.cam.zoom * 1.25);
+    expect(crossing.cam.zoom).toBeCloseTo(ordinary.cam.zoom, 6);
     // Dispatch through the real incident lifecycle; place the crews at their real parking targets.
     for (const fixture of [ordinary, crossing]) {
       const { scene, cam, incident, inc, settle } = fixture;
@@ -107,21 +107,13 @@ describe('real cross-section incident camera', () => {
         expectInOverview(cam, v);
         expectInOverview(cam, v.back(v.totLen));
       }
-      // The intended cone/queue envelope is local to each casualty, never a different section's s.
-      for (const v of incident.cas) for (const distance of [430, 800])
-        expectInOverview(cam, v.seg.path.at(v.s - v.totLen - distance));
-      if (fixture === ordinary) {
-        // Ordinary scenes also fit the actual arrow board, cone line and queue behind the closure.
-        for (const block of incident.blocks) for (const s of [block.s0 - 14, incident.rear - 70, block.s0 - 400])
-          expectInOverview(cam, incident.seg.path.at(s, incident.seg.laneLat(block.lane)));
-      }
+      expect(cam.zoom).toBeCloseTo(1.1 * Math.min(width, height) / 720 * ACCIDENT_ZOOM, 2);
     }
-    expect(crossing.cam.zoom).toBeGreaterThan(ordinary.cam.zoom * 0.75);
   });
 });
 
 describe('world incident camera wiring', () => {
-  it.each([[1280, 720], [390, 844], [667, 375]])('preserves rotation and fits actual crew/cone/queue points after resizing to %sx%s', (width, height) => {
+  it.each([[1280, 720], [390, 844], [667, 375]])('preserves rotation and keeps the rig and crew readable after resizing to %sx%s', (width, height) => {
     const { scene, cam, settle } = cameraScene(1280, 720, 2.4);
     scene.player.state = 'crashed';
     settle();
@@ -131,7 +123,7 @@ describe('world incident camera wiring', () => {
     expect(cam.rotation).toBeCloseTo(-Math.PI / 2 - 2.4, 12);
     expect(cam.midPoint.x).toBeCloseTo(centre.x, 3);
     expect(cam.midPoint.y).toBeCloseTo(centre.y, 3);
-    for (const s of [p.s + 110, p.s - p.totLen - 430, p.s - p.totLen - 800]) {
+    for (const s of [p.s + 110, p.s, p.s - p.totLen]) {
       const point = p.seg.path.at(s);
       const dx = point.x - cam.midPoint.x, dy = point.y - cam.midPoint.y;
       const x = width / 2 + (Math.cos(cam.rotation) * dx - Math.sin(cam.rotation) * dy) * cam.zoom;

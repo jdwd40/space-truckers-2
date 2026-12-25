@@ -3,7 +3,6 @@ import { clamp, type Pt } from './geom';
 export interface CameraInput {
   width: number; height: number; speed: number; heading: number;
   front: Pt; rigCenter: Pt; rigLength: number; currentZoom: number; overview: number;
-  scenePoints?: Pt[];
   /**
    * The road across the rig to keep in view while driving, measured to the rig's right (negative to its left): the
    * carriageway's edges, widened towards an exit the route takes. Pass it eased with `easeRoadSpan` so a section
@@ -15,6 +14,13 @@ export interface CameraInput {
 /** lateral extent of the road to frame, relative to the rig: left <= 0 <= right */
 export interface RoadSpan { left: number; right: number }
 
+/** screen scale when stopped, on a 720-pixel-high (or wide) screen */
+const STATIONARY_ZOOM = 1.1;
+/**
+ * The accident view's zoom, as a share of the stationary driving zoom (#91): only a small step back from normal driving,
+ * so the rig and the crews beside it stay easy to read. Cones and queue further back may run off screen.
+ */
+export const ACCIDENT_ZOOM = 0.8;
 /** never zoom out further than this share of the driving zoom to fit a wide road: ships must stay readable */
 export const ROAD_FIT_FLOOR = 0.78;
 /** share of the screen width the framed road may use, leaving the HUD columns either side */
@@ -52,20 +58,12 @@ export function advanceCameraOverview(current: number, active: boolean, dt: numb
 
 /** Main-camera targets only: screen-space HUD/minimap cameras are deliberately unaffected. */
 export function calculateCameraTargets(input: CameraInput): { x: number; y: number; zoom: number } {
-  const { width, height, speed, heading, front, rigCenter, rigLength, currentZoom, scenePoints } = input;
+  const { width, height, speed, heading, front, rigCenter, rigLength, currentZoom } = input;
   const base = clamp(Math.min(width, height) / 720, 0.5, 1.6);
-  const drivingZoom = base * (1.1 - 0.3 * clamp(speed / 345, 0, 1));
+  const drivingZoom = base * (STATIONARY_ZOOM - 0.3 * clamp(speed / 345, 0, 1));
   const blend = clamp(input.overview, 0, 1), ch = Math.cos(heading), sh = Math.sin(heading);
-  // Keep the rig at the centre, rather than centring the longer asymmetric cone/queue envelope.
-  // Fit that envelope symmetrically around the rig with space for the unscaled HUD at the edges.
-  let across = scenePoints?.length ? 1 : 320;
-  let along = scenePoints?.length ? rigLength / 2 : rigLength / 2 + 850;
-  for (const point of scenePoints ?? []) {
-    const dx = point.x - rigCenter.x, dy = point.y - rigCenter.y;
-    across = Math.max(across, Math.abs(-sh * dx + ch * dy));
-    along = Math.max(along, Math.abs(ch * dx + sh * dy));
-  }
-  const overviewZoom = Math.min(drivingZoom * 0.72, width * 0.35 / across, height * 0.3 / along);
+  // The accident view keeps the rig at the centre at one fixed zoom, whatever the rig, road or number of casualties.
+  const overviewZoom = base * STATIONARY_ZOOM * ACCIDENT_ZOOM;
   const ahead = height * 0.2 / currentZoom;
   // driving on a wide road: ease the zoom out a little and slide sideways so both edges and the exit side stay in view
   const road = input.roadSpan ? fitRoadSpan(width, drivingZoom, input.roadSpan) : { zoom: drivingZoom, shift: 0 };

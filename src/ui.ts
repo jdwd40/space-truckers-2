@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { boardStillWanted } from './boardgate';
 import { WorldScene, type RepairQuote } from './world';
 import { G, SPEEDS, CLASSES, RANKS, Job, bus, rankOf, money, distTxt, save, toast, UP, UPGRADES, nextUpgrade, PAX_MAX, PAX_PAY } from './state';
 import { Station } from './network';
@@ -682,6 +683,8 @@ export class UIScene extends Phaser.Scene {
   }
   openBoard() {
     const pb = this.pendingBoard; if (!pb) return;
+    // the player chose from the board already open while this one waited its turn: they are driving, not at a board (#57)
+    if (!boardStillWanted(!!this.world.mp, G.mode)) return;
     const { st, jobs, summary } = pb;
     const W = this.scale.width, H = this.scale.height, u = this.u;
     const c = this.dim();

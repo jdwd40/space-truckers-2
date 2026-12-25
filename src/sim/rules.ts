@@ -4,6 +4,7 @@
  * presentation side and adds the solo player's globals on top.
  */
 export { SPEEDS } from '../speeds';
+import type { Commodity } from '../colonies';
 export const KMH = 4.5; // display factor
 
 export interface HaulClass { name: string; trailers: number[]; payloadTonnes: number; mult: number; rank: number; }
@@ -24,6 +25,8 @@ export const RANKS = [
 export interface Job {
   id: string; cargo: string; from: string; to: string; cls: number; pay: number; dist: number;
   stage: 'pickup' | 'deliver'; target: number; elapsed: number; locked?: boolean; remote?: boolean; delayed?: boolean;
+  /** a colony freight contract (#57): the commodity and whole units carried; absent on a solo flavour-text job */
+  commodity?: Commodity; qty?: number;
 }
 
 export const FUEL_PRICE = 2.4; // credits per percent
