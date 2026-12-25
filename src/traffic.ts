@@ -56,6 +56,21 @@ export const MERGE_ZONE = 2200;
 /** seconds of travel AI traffic allows itself per lane change on the way to a planned exit: the change, its wait for a gap and the lateral move (#52) */
 export const EXIT_LANE_TIME = 3;
 
+/**
+ * How AI traffic clears the way for a patrol car showing its emergency lights (#61). A ship ahead of the car in its
+ * lane, within `range` plus `lead` seconds of the car's speed (`sirenRange` with the siren on, which carries further),
+ * signals and moves to the lane beside it where there is room, and holds its lane and speed where it is boxed in. It
+ * goes back to ordinary driving once the car is past or its lights are off. Nothing moves into the car's lane ahead of
+ * it meanwhile. Through traffic never takes a reserved strip to do it.
+ */
+export const YIELD = { range: 420, sirenRange: 760, lead: 1.4, alongside: 60 };
+/** a lane position beyond the emergency lane on the median side: the ship is physically on the opposite carriageway (#61) */
+export const isAcross = (v: { lane: number; seg: Seg }) => v.lane < -1.5 && v.seg.kind === 'motorway';
+/** where a ship indexed on one carriageway physically is on the opposite one: that section, and its position there */
+export interface Across { seg: Seg; s: number; lat: number }
+/** how far short of a section end or a junction a car travelling against the traffic stops */
+export const CONTRA_HOLD = 60;
+
 export type VType = 'mite' | 'van' | 'rig' | 'long' | 'train' | 'police' | 'player' | 'pod' | 'sport' | 'taxi' | 'bus' | 'tanker' | 'tow' | 'shuttle';
 
 const SPEC: Record<VType, { cab: number; w: number; trailers: number[]; vmin: number; vmax: number; a: number; T: number }> = {
@@ -102,6 +117,13 @@ export class Veh {
   livery: 'truck' | 'patrol' = 'truck';
   /** a patrol car's emergency lights (#61), switched by its officer and seen by everyone; `siren` is its siren */
   beacons = false;
+  /**
+   * clearing the way for a patrol car behind it (#61): `move` while signalling into the lane beside it, `hold` while
+   * boxed in; null in ordinary driving
+   */
+  yielding: 'move' | 'hold' | null = null;
+  /** set while `isAcross`: where the ship physically is on the opposite carriageway (#61 contraflow), kept by the traffic */
+  across: Across | null = null;
   ignoreBlock = false; emergency = false; reckless = false; squeeze = false; lastLC = -99; stopT = 0; giveUp = 0; resp: unknown = null; partner: Veh | null = null;
   /** Explicitly dispatched incident crew stay outside the ordinary population budget, even after release. */
   incidentResponder = false;
@@ -270,6 +292,11 @@ export class Traffic {
   onAdd: (v: Veh) => void = () => {};
   onRemove: (v: Veh) => void = () => {};
   onCollide: (a: Veh, b: Veh, rv: number) => void = () => {};
+  /** a driver's car travelling against the traffic on a reserved strip has met a ship head on (#61): both have been stopped */
+  onHeadOn: (p: Veh, o: Veh, rv: number) => void = () => {};
+  /** the drivers' cars physically on the opposite carriageway this step (`Veh.across`) */
+  acrossList: Veh[] = [];
+  private oppositeOf = new Map<Seg, Seg[]>();
   clock = 0;
   /** the first rig's bump cooldown (each rig has its own; solo callers read it here) */
   get bumpCool(): number { return this.players[0]?.bumpCool ?? 0; }
@@ -580,6 +607,7 @@ export class Traffic {
     for (const sig of this.net.signals) sig.t += dt;
     this.clock += dt;
     this.indexVehicles();
+    this.locateAcross();
     this.gateUpdate(dt);
     for (const sv of this.net.services) this.svcUpdate(sv);
     // level of detail: ships well outside the view take one big step every fourth update instead of four small ones
@@ -723,6 +751,74 @@ export class Traffic {
     return seg.endT;
   }
 
+  /** the sections of the carriageway opposite `seg`'s (the same road, the other direction); empty off the dual carriageways */
+  opposite(seg: Seg): Seg[] {
+    let o = this.oppositeOf.get(seg);
+    if (!o) {
+      const rd = this.net.roads.find((r) => r.f.includes(seg) || r.r.includes(seg));
+      o = rd ? (rd.f.includes(seg) ? rd.r : rd.f) : [];
+      this.oppositeOf.set(seg, o);
+    }
+    return o;
+  }
+  /** where the point (x, y) is on the carriageway opposite `seg`: the nearest section, the distance along it and the lateral offset */
+  acrossAt(seg: Seg, x: number, y: number): Across | null {
+    let best: Seg | null = null, bd = Infinity;
+    for (const o of this.opposite(seg)) { const d = o.path.nearest(x, y).d; if (d < bd) { bd = d; best = o; } }
+    if (!best) return null;
+    let s = best.path.nearest(x, y).s, lat = 0;
+    for (let i = 0; i < 3; i++) {
+      const q = best.path.at(s);
+      s = clamp(s + (x - q.x) * Math.cos(q.h) + (y - q.y) * Math.sin(q.h), 0, best.len);
+      lat = -(x - q.x) * Math.sin(q.h) + (y - q.y) * Math.cos(q.h);
+    }
+    return { seg: best, s, lat };
+  }
+  /** every driver's car that is indexed on one carriageway but physically on the other (#61): placed there for this step */
+  private locateAcross() {
+    this.acrossList.length = 0;
+    for (const p of this.players) {
+      if (p.dead || !isAcross(p)) { p.across = null; continue; }
+      const q = p.seg.path.at(p.s, p.lat);
+      p.across = this.acrossAt(p.seg, q.x, q.y);
+      if (p.across) this.acrossList.push(p);
+    }
+  }
+  /**
+   * The patrol car with its emergency lights on that a ship in `lane` at `v`'s place should keep clear of (#61): behind
+   * it in that lane on this section (or the one before, over a join), within the lights' range, and not falling back.
+   */
+  priorityBehind(v: Veh, lane = v.lane): Veh | null {
+    const seg = v.seg, lt = seg.laneLat(lane), half = seg.laneW * 0.45;
+    for (const p of this.players) {
+      if (p === v || !p.beacons || p.dead || p.state === 'crashed' || p.across) continue;
+      let d: number, shift = 0;
+      if (p.seg === seg) d = v.s - v.totLen - p.s;
+      else if (p.seg.endT?.type === 'end' && p.seg.endT.to === seg) { d = p.seg.len - p.s + v.s - v.totLen; shift = p.seg.endT.latShift; }
+      else continue;
+      const range = (p.siren ? YIELD.sirenRange : YIELD.range) + p.v * YIELD.lead;
+      if (d < -YIELD.alongside || d > range) continue;
+      // a car that is dropping back is not coming through
+      if (p.v < v.v - 15 && d > 120) continue;
+      const [a, b] = this.spanOf(p, true);
+      if (a + shift < lt + half && b + shift > lt - half) return p;
+    }
+    return null;
+  }
+  /** `v` clears the way for the patrol car `pr` behind it: the lane beside it where there is room, or hold */
+  private giveWay(v: Veh, pr: Veh) {
+    const seg = v.seg, n = seg.lanes;
+    const exit = v.route[0] && v.route[0].from === seg && v.route[0].type === 'exit' ? v.route[0] : null;
+    // towards its own exit first, otherwise outwards (the slower side), then inwards
+    const order = exit && exit.side < 0 ? [v.lane - 1, v.lane + 1] : [v.lane + 1, v.lane - 1];
+    const open = order.filter((l) => l >= 0 && l < n && !this.laneClosed(seg, l, v.s) && !this.deadLane(seg, l, v.s) && !this.dropping(seg, l, v.s) && this.priorityBehind(v, l) !== pr);
+    // room now, or room that a signal can open: no ship alongside in that lane
+    const tgt = open.find((l) => this.safe(v, l)) ?? open.find((l) => this.laneFree(seg, v.s, l, v.totLen, 6, 6));
+    if (tgt === undefined) { v.yielding = 'hold'; return; }
+    v.yielding = 'move';
+    this.ask(v, tgt, true);
+  }
+
   leader(v: Veh): { gap: number; lv: number } {
     const seg = v.seg;
     const L = Math.max(180, v.v * 3.2 + 80);
@@ -742,6 +838,27 @@ export class Traffic {
       if (d > -0.5 && d < L && d < gap && this.stopApplies(v, st)) { gap = Math.max(0.5, d); lv = 0; }
     }
     if (v.stopAt !== null) { const d = v.stopAt - v.s; if (d > -4 && d < gap) { gap = Math.max(0.5, d); lv = 0; } }
+    // a car coming the other way on this carriageway's reserved strip (#61): met nose to nose, closing at both speeds
+    for (const c of this.acrossList) {
+      const q = c.across!;
+      if (c === v || q.seg !== seg || q.s < v.s) continue;
+      if (a0 < q.lat + c.w / 2 - 1.5 && a1 > q.lat - c.w / 2 + 1.5) { const d = q.s - v.s; if (d < gap) { gap = Math.max(0.5, d); lv = -c.v; } }
+    }
+    if (v.across) {
+      // against the traffic: everything on the strip ahead is oncoming, and the car goes no further than the start of
+      // the section it is physically on, a junction on that side, or the end of the section it is indexed on
+      const q = v.across, side = q.lat > 0 ? 1 : -1;
+      const hold = (d: number) => { if (d < gap) { gap = Math.max(0.5, d); lv = 0; } };
+      for (const o of q.seg.veh) {
+        if (o === v || o.dead || o.s > q.s + 1) continue;
+        const [b0, b1] = this.spanOf(o, false);
+        if (q.lat - v.w / 2 < b1 - 1.5 && q.lat + v.w / 2 > b0 + 1.5) { const d = q.s - o.s; if (d < gap) { gap = Math.max(0.5, d); lv = -o.v; } }
+      }
+      hold(q.s - CONTRA_HOLD);
+      for (const z of q.seg.aux) if (z.side === side && z.type !== 'layby' && z.s0 < q.s) hold(q.s - z.s1 - CONTRA_HOLD);
+      hold(seg.len - v.s - CONTRA_HOLD);
+      for (const z of seg.aux) if (z.side < 0 && z.s1 > v.s) hold(z.s0 - v.s - CONTRA_HOLD);
+    }
     if (!v.ignoreBlock) {
       for (const b of seg.blocksAhead(v.s, L)) {
         const d = b.s0 - v.s;
@@ -1023,6 +1140,11 @@ export class Traffic {
       return g < Math.max(2.5, (8 + o.v * (P ? 0.22 : 0.5) + Math.max(0, o.v - v.v) * (P ? 0.6 : 1.1)) * k);
     };
     for (const o of seg.veh) if (o !== v && clash(o, o.s, 0)) return false;
+    // a car coming the other way on that strip (#61): never pull out in front of it
+    for (const c of this.acrossList) {
+      const q = c.across!;
+      if (c !== v && q.seg === seg && a0 < q.lat + c.w / 2 && a1 > q.lat - c.w / 2 && q.s > v.s - v.totLen - 40 && q.s - v.s < 260 + (v.v + c.v) * 1.5) return false;
+    }
     // ships just over either section join count too: a long rig at the start of a section has its trailer, and the ship
     // alongside it, still on the one before (the join may also shift the lanes sideways, as at a lane gain)
     const reach = 400;
@@ -1097,6 +1219,20 @@ export class Traffic {
       if (p.bumpCool > 0) { p.bumpCool -= dt; continue; }
       const seg = p.seg;
       if (seg.kind !== 'motorway' && seg.kind !== 'ramp') continue;
+      if (p.across) {
+        // against the traffic on the other carriageway's strip: whatever it meets there, nose to nose (#61)
+        const q = p.across;
+        for (const o of q.seg.veh) {
+          if (o === p || o.dead || o.alpha < 0.6) continue;
+          if (Math.abs(o.lat - q.lat) > (o.w + p.w) / 2 - 1.5) continue;
+          if (o.s < q.s - 1 || o.s - o.totLen > q.s + p.totLen - 1) continue;
+          const rv = p.v + o.v;
+          p.v = 0; o.v = 0; p.bumpCool = 2.5;
+          this.onHeadOn(p, o, rv);
+          break;
+        }
+        continue;
+      }
       for (const o of seg.veh) {
         if (o === p || o.dead || o.alpha < 0.6) continue;
         if (Math.abs(o.lat - p.lat) > (o.w + p.w) / 2 - 1.5) continue;
@@ -1115,6 +1251,11 @@ export class Traffic {
   }
 
   private decide(v: Veh) {
+    if (v.yielding && !this.priorityBehind(v)) {
+      // the car is past or its lights are off: a move not yet begun is dropped, and ordinary driving resumes (#61)
+      if (v.yielding === 'move' && v.pend !== null && Math.abs(v.lat - v.seg.laneLat(v.lane)) < 3) v.pend = null;
+      v.yielding = null;
+    }
     if (v.pend !== null) return;
     const seg = v.seg, n = seg.lanes;
     if (seg.kind === 'ramp' || seg.kind === 'services') return;
@@ -1163,6 +1304,9 @@ export class Traffic {
       if (v.lane > 0) this.ask(v, v.lane - 1, true);
       return;
     }
+    // a patrol car with its lights on behind, in this lane: signal and move over where there is room, or hold (#61)
+    const pr = this.priorityBehind(v);
+    if (pr) { this.giveWay(v, pr); return; }
     // lay-by visits
     if (!v.wantLayby && v.type !== 'police' && v.state === 'drive' && v.lane === n - 1 && seg.kind === 'motorway') {
       for (const z of seg.aux) {
@@ -1192,12 +1336,12 @@ export class Traffic {
     const rightExitSoon = exitAhead && exitAhead.side > 0 && exitAhead.fromS - v.s < exitNeed + 1200;
     const leftExitSoon = exitAhead && exitAhead.side < 0 && exitAhead.fromS - v.s < exitNeed + 1200;
     if (leadSlow && v.lane > 0 && !rightExitSoon) {
-      if (this.laneGapAhead(v, v.lane - 1) > v.leadGap + 80 && this.safe(v, v.lane - 1)) { this.ask(v, v.lane - 1, false); return; }
+      if (this.laneGapAhead(v, v.lane - 1) > v.leadGap + 80 && this.safe(v, v.lane - 1) && !this.priorityBehind(v, v.lane - 1)) { this.ask(v, v.lane - 1, false); return; }
     }
     if (v.lane < n - 1 && !leftExitSoon && !this.dropping(seg, v.lane + 1, v.s + 1500) && !this.deadLane(seg, v.lane + 1, v.s)) {
       const ahead = this.laneGapAhead(v, v.lane + 1);
       const keen = fastOne ? 0.04 : v.type === 'mite' || v.type === 'police' || v.type === 'taxi' ? 0.25 : 0.7;
-      if (ahead > v.v * 4 + 140 && !leadSlow && this.safe(v, v.lane + 1) && this.rng.next() < keen) this.ask(v, v.lane + 1, false);
+      if (ahead > v.v * 4 + 140 && !leadSlow && this.safe(v, v.lane + 1) && !this.priorityBehind(v, v.lane + 1) && this.rng.next() < keen) this.ask(v, v.lane + 1, false);
     }
   }
 }
