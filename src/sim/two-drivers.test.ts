@@ -14,11 +14,13 @@ function run(seed: number, seconds: number, starts: [string, string] = ['harbor'
   const sim = new Sim({ seed, roadworks: true });
   const drivers = starts.map((at, i) => sim.addDriver(`d${i + 1}`, career(), sim.net.byId[at]));
   sim.populate();
+  let firstJobs: (string | null)[] = [];
   const bots = drivers.map(() => bot());
   const events = drivers.map(() => [] as SimEvent[]), roads = drivers.map(() => new Set<string>());
   let apart = 0, bothMoving = 0, nearBoth = 0;
   for (let t = 0; t < seconds; t += STEP) {
     drivers.forEach((d, i) => bots[i](d, 0));
+    if (t === 0) firstJobs = drivers.map((d) => d.st.job?.from ?? null); // the contracts taken at the board
     sim.step(STEP);
     drivers.forEach((d, i) => { events[i].push(...d.drain()); roads[i].add(d.veh.seg.road); });
     sim.events.length = 0;
@@ -27,7 +29,7 @@ function run(seed: number, seconds: number, starts: [string, string] = ['harbor'
     if (a.v > 50 && b.v > 50) bothMoving++;
     if (drivers.every((d) => sim.traffic.vs.some((v) => v !== d.veh && !v.dead && Math.hypot(v.x - d.veh.x, v.y - d.veh.y) < 2000))) nearBoth++;
   }
-  return { sim, drivers, events, roads, apart, bothMoving, nearBoth, steps: Math.round(seconds / STEP) };
+  return { sim, drivers, events, roads, apart, bothMoving, nearBoth, firstJobs, steps: Math.round(seconds / STEP) };
 }
 
 const digest = (d: Driver) => `${d.sim.net.segs.indexOf(d.veh.seg)}:${d.veh.s.toFixed(2)}:${d.veh.lane}:${d.veh.v.toFixed(2)}:${d.pstate}:${d.st.money}:${d.st.job?.to ?? '-'}`;
@@ -46,9 +48,10 @@ describe('two drivers in one simulation', () => {
       expect(w.events[i].some((e) => e.kind === 'depart'), d.id).toBe(true);
       expect(w.roads[i].size, d.id).toBeGreaterThanOrEqual(1);
     }
-    // the two careers stay separate
+    // the two careers stay separate: each took its first contract at its own station (a fast rig may since have
+    // delivered it and taken another)
     expect(w.drivers[0].st).not.toBe(w.drivers[1].st);
-    expect(w.drivers.map((d) => d.st.job!.from)).toEqual(['harbor', 'glacier']);
+    expect(w.firstJobs).toEqual(['harbor', 'glacier']);
   }, 120_000);
 
   it('keeps the solo compatibility view on the first driver', () => {

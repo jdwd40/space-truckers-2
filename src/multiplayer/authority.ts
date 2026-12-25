@@ -12,11 +12,13 @@
  */
 import { Sim, STEP, newDriverState, type Driver, type DriverState, type SimEvent } from '../sim/sim';
 import { CHECKPOINT_VERSION, type Checkpoint, type Outcome, type SeatState, type WorldState, type WorldSystem } from './lifecycle';
+import { ColonyEconomy, type Economy } from '../economy';
 import type { Job } from '../sim/rules';
 import { fleetFor, fleetVehicle, lockedReason, rankName, type OfficerStanding } from '../sim/fleet';
 import type { Seg } from '../network';
 import type { Veh } from '../traffic';
 import type { Incident } from '../incidents';
+import { INTEREST, selectInterest } from './interest';
 import {
   PROTOCOL, LIMITS, FLAG, NO_PEND, VTYPES, VSTATES, q, netFingerprint, parseClientMessage,
   type Action, type ClientMsg, type EvWire, type IncRec, type MetaTuple, type RefusalCode, type RigRec, type SelfRec,
@@ -62,8 +64,8 @@ export class Seat {
   replies: ServerMsg[] = [];
   /** the driver's own events since the last snapshot */
   ev: EvWire[] = [];
-  /** ships whose fixed details this connection has been sent (those in the last snapshot) */
-  known = new Set<number>();
+  /** ships whose fixed details this connection has been sent, by the snapshot number they were last in (#53) */
+  known = new Map<number, number>();
   /** the job board on offer, for checking an accepted job */
   offered: Job[] | null = null;
   /** the officer career's standing, as the server last told it (#60) */
@@ -109,6 +111,8 @@ export class Authority {
   private trafficStale = false;
   private systems: WorldSystem[] = [];
   readonly graceTicks: number;
+  /** colony stocks (#56): advanced every tick and in quiet steps, kept in checkpoints under the name `colonies` */
+  readonly economy: Economy;
 
   readonly seed: number;
 
@@ -119,6 +123,9 @@ export class Authority {
     this.snapshotHz = opts.snapshotHz ?? 20;
     this.graceTicks = Math.round((opts.graceSeconds ?? 120) / STEP);
     if (opts.populate !== false) this.sim.populate();
+    const colonies = new ColonyEconomy();
+    this.economy = colonies.economy;
+    this.addSystem(colonies);
   }
 
   seat(key: string): Seat | undefined { return this.seats.get(key); }
@@ -352,6 +359,7 @@ export class Authority {
     for (const seat of this.seats.values()) before.set(seat, { deliveries: seat.driver.st.deliveries, fines: seat.driver.st.fines });
     this.sim.step(STEP);
     this.tick++;
+    for (const sys of this.systems) sys.step?.(STEP * 1000);
     this.sim.events.length = 0;
     for (const seat of this.seats.values()) {
       this.collect(seat);
@@ -696,31 +704,23 @@ export class Authority {
         pend: v.pend ?? NO_PEND, sig: v.sig, flags: this.flags(v), state: VSTATES.indexOf(v.state), trailers: [...v.trailers], patrol: v.livery === 'patrol',
       });
     }
-    // other ships near this rig, nearest first, up to the cap
-    const R = LIMITS.aoiRadius;
-    const near: { v: Veh; d: number }[] = [];
-    for (const v of sim.traffic.vs) {
-      if (v.dead || players.has(v)) continue;
-      const dx = v.x - me.x, dy = v.y - me.y;
-      if (Math.abs(dx) > R || Math.abs(dy) > R) continue;
-      const d = dx * dx + dy * dy;
-      if (d <= R * R) near.push({ v, d });
-    }
-    near.sort((a, b) => a.d - b.d);
-    if (near.length > LIMITS.maxSnapshotVehicles) near.length = LIMITS.maxSnapshotVehicles;
+    // other ships around this rig (#53): everything near in every snapshot, the ring beyond thinned, within the cap
+    const k = this.lastSnapTick;
+    const near = selectInterest(sim.traffic.vs, { x: me.x, y: me.y, k, skip: (v) => players.has(v), always: (v) => sim.traffic.durableOf(v) !== null });
     // incident crews and casualties are always sent, so a scene in view is never missing a vehicle
     const sent = new Set(near.map((n) => n.v));
+    const R = INTEREST.outer;
     for (const inc of sim.inc.list) for (const v of [...inc.cas, inc.police, inc.tow]) {
-      if (v && !v.dead && !players.has(v) && !sent.has(v)) { const dx = v.x - me.x, dy = v.y - me.y; if (dx * dx + dy * dy <= R * R * 4) { near.push({ v, d: 0 }); sent.add(v); } }
+      if (v && !v.dead && !players.has(v) && !sent.has(v)) { const dx = v.x - me.x, dy = v.y - me.y; if (dx * dx + dy * dy <= R * R * 4) { near.push({ v, d2: 0, tier: 0 }); sent.add(v); } }
     }
     const vehs: VehTuple[] = [], meta: MetaTuple[] = [];
-    const known = new Set<number>();
     for (const { v } of near) {
       vehs.push([v.id, this.segOf(v), q(v.s), q(v.lat), q(v.v), v.lane, v.pend ?? NO_PEND, v.sig, this.flags(v), VSTATES.indexOf(v.state), q(v.alpha, 100), q(v.crashAng, 100)]);
       if (!seat.known.has(v.id)) meta.push([v.id, VTYPES.indexOf(v.type as typeof VTYPES[number]), v.variant, [...v.trailers]]);
-      known.add(v.id);
+      seat.known.set(v.id, k);
     }
-    seat.known = known;
+    // a ship not sent for a few snapshots is forgotten, so its details go again when it comes back into interest
+    for (const [id, at] of seat.known) if (k - at > INTEREST.forgetAfter) seat.known.delete(id);
     return {
       t: 'snap', tick: this.tick, ack: seat.acked,
       me: this.selfRec(seat),

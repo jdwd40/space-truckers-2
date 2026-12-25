@@ -1,6 +1,6 @@
 # Colony layout
 
-Eight trading colonies, each docked at one station. Station data and road control points are in `src/network.ts`; what each colony exports and needs is in `src/colonies.ts`. Stocks and prices are not simulated yet ([#56](https://github.com/jdwd40/space-truckers-2/issues/56)).
+Eight trading colonies, each docked at one station. Station data and road control points are in `src/network.ts`; what each colony exports and needs is in `src/colonies.ts`. Stock rates and limits are in `PROFILES` there, and `src/economy.ts` moves them ([#56](https://github.com/jdwd40/space-truckers-2/issues/56); see [Colony economy](#colony-economy)). Prices are not simulated yet.
 
 | Colony | Station ID | Exports | Needs |
 | --- | --- | --- | --- |
@@ -23,3 +23,30 @@ Aurum sits at (15300, 11000), between Ore Road and Ember Belt, with two three-la
 - **Bullion Way** to Jove Gasport, entering Jove from the south-east, inside Ember Belt.
 
 Each has fuel in both directions, lay-bys, turn-backs, speed checks and gate signs. Ore Road remains the direct route between Vesta and Jove. `src/colonies.test.ts` checks every ordered route, that the new road centrelines stay over 1000 units from other roads away from the stations, and loaded launches and arrivals at Aurum.
+
+## Colony economy
+
+`src/economy.ts` keeps every colony's stock of the four commodities. It is pure and deterministic, runs as a `WorldSystem` named `colonies` (every full tick and every quiet step, kept in checkpoints) and is read through `Authority.economy`. Unit: one tradable lot. Rates are units per world hour.
+
+**Time.** The economy runs in whole cycles of 36 world seconds (a hundredth of an hour) and carries the remainder, so a rate to one decimal place is a whole number of thousandths of a unit per cycle. Stock is kept in thousandths; the read model shows whole units rounded down. One long interval, many short ones, full ticks and a quiet step give identical books, with or without a restart between them. A cycle makes first (up to capacity), then uses (only what is available), so a store never goes negative or over capacity. Unmet use is totalled (capped, so it cannot overflow), and a shortage ends on the first cycle that meets all demand.
+
+**Stock is held in three places.** `available` is the only stock consumed or offered. `reserved` is set aside for an accepted job: still in the store and counted against capacity, never consumed. `incoming` is on the road to the colony: neither usable nor stock until it arrives. `reserve`, `release`, `dispatch` and `arrive` are the accounting a job builds on ([#57](https://github.com/jdwd40/space-truckers-2/issues/57)); none of them creates or destroys units.
+
+**Starting balance** (all four commodities have producers and consumers; every colony makes one and uses two):
+
+| Colony | Makes (per hour) | Uses (per hour) |
+| --- | --- | --- |
+| Terra Nova | food 10 | water 8, ore 5 |
+| Kestrel Station | food 10 | water 6, gold 4 |
+| Jove Gasport | water 20 | food 7, gold 5 |
+| Vesta Colony | ore 10 | water 6, food 6 |
+| Harbor Prime | food 10 | ore 6, gold 5 |
+| Glacier Outpost | water 20 | food 5, ore 5 |
+| Ember Refinery | ore 10 | water 6, gold 4 |
+| Aurum | gold 22 | food 6, water 5 |
+
+Each commodity is made at 1.1 to 1.5 times what all colonies use: water 40 against 31, ore 20 against 16, food 30 against 24, gold 22 against 18. What a colony makes holds 300 units, starts at 150 and counts as spare above 60. What it needs holds 160, starts at 100 and is wanted back up to 80. With no hauling a need runs dry in 12 to 25 hours of world time. These values have not been tuned by play.
+
+**Read model.** `readModel()` and `colony(id)` give, per colony and commodity: available, reserved, incoming, held, capacity, free room, target, `wanted` (units short of the target, counting only available), `spare` (units above it that jobs may take), rates now, hours of cover, whether it is short, unmet total, shortages recovered and output. Job generation (#57) reads `wanted` and `spare`; colony cards (#58) read the rest. `setOutput` changes a producer's output (0 stops it) for shortages and events.
+
+`src/economy.test.ts` covers empty and full stores, unmet demand, reserved and incoming stock, restart and interval equivalence, and a seeded water shortage and recovery.

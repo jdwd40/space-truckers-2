@@ -159,6 +159,18 @@ _Avoid_: Paused, asleep, offline
 A period when the authority is not running.
 _Avoid_: Quiet period
 
+**Neighbourhood**:
+The circle around a driver's view that the authority keeps populated with traffic to its roads' class densities; drivers whose circles overlap share one.
+_Avoid_: Bubble, spawn radius, area of interest (that is what a client is told about)
+
+**Durable vehicle**:
+A vehicle that keeps its identity however far from every driver it is, because an incident, case, freight job or mission depends on it; it is never recycled for distance.
+_Avoid_: Pinned, persistent NPC
+
+**Interest**:
+What a client is told about: every vehicle within the inner radius in every snapshot, the ring out to the outer radius by turns, durable vehicles anywhere within the outer radius, up to the snapshot cap.
+_Avoid_: AOI, visibility, relevance
+
 ## Patrol
 
 **Sighting**:

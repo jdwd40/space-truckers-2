@@ -10,9 +10,17 @@ export const TRAFFIC_CFG = {
   truckShare: 0.5,
   /** same, on the designated haulage roads */
   truckShareTrucky: 0.72,
-  /** how many vehicles are kept alive around the player (within the view plus ~1.9 km). The main lever for how busy roads look. */
-  nearTarget: 108,
-  /** multiplier on nearTarget around stations and the central interchange / on open stretches between them */
+  /**
+   * Ships kept alive per kilometre of running lane in the drivers' neighbourhoods, by road class (#53). The main lever
+   * for how busy a road looks: a ten-lane super-spaceway holds twice the ships of a five-lane motorway at the same
+   * class density. Through traffic never counts the emergency lane or the shoulder.
+   */
+  laneDensity: { spaceway: 1.15, motorway: 1.6, trucky: 1.1, avenue: 2.0 } as Record<RoadClass, number>,
+  /** how far beyond a driver's view radius its neighbourhood is kept populated */
+  interestMargin: 1900,
+  /** the most locals one neighbourhood may hold however much road runs through it (bounds the work near an interchange) */
+  regionMax: 220,
+  /** multiplier on the class density around stations and the central interchange / on open stretches between them */
   hubBoost: 1.35,
   quietFactor: 0.7,
   /** chance that a freshly spawned truck brings a convoy of 2-3 more behind it */
@@ -23,6 +31,26 @@ export const TRAFFIC_CFG = {
   initialLocals: 300,
   maxPolice: 12,
 };
+/**
+ * What a stretch of road is, for how busy it should be (#53): a super-spaceway carriageway (eight running lanes or
+ * more), an ordinary motorway, a designated haulage road, or a colony avenue. Slip roads and services count as
+ * motorway but are never populated.
+ */
+export type RoadClass = 'spaceway' | 'motorway' | 'trucky' | 'avenue';
+/** running lanes from which a carriageway counts as a super-spaceway */
+export const SPACEWAY_CLASS_LANES = 8;
+export function roadClass(seg: Seg): RoadClass {
+  if (seg.kind === 'avenue') return 'avenue';
+  if (seg.kind === 'motorway' && seg.lanes >= SPACEWAY_CLASS_LANES) return 'spaceway';
+  return seg.trucky ? 'trucky' : 'motorway';
+}
+/**
+ * Why a ship keeps its identity however far from every driver it is (#53): part of an incident (a casualty or crew),
+ * the subject of a patrol case, carrying freight somebody is waiting for, or the subject of a mission. A durable ship
+ * is never recycled for being out of view; it leaves the world only by arriving where it was going. Freight and
+ * missions are future systems: these are the hooks, nothing here creates them.
+ */
+export type Durable = 'incident' | 'case' | 'freight' | 'mission';
 /** vehicles in a lane that is about to be dropped start merging this far before the section ends */
 export const MERGE_ZONE = 2200;
 /** seconds of travel AI traffic allows itself per lane change on the way to a planned exit: the change, its wait for a gap and the lateral move (#52) */
@@ -75,6 +103,8 @@ export class Veh {
   ignoreBlock = false; emergency = false; reckless = false; squeeze = false; lastLC = -99; stopT = 0; giveUp = 0; resp: unknown = null; partner: Veh | null = null;
   /** Explicitly dispatched incident crew stay outside the ordinary population budget, even after release. */
   incidentResponder = false;
+  /** pinned by name: kept alive out of view until it arrives (see `Durable`); incidents and patrol cases are implied without it */
+  durable: Durable | null = null;
   /** dock gate currently holding this ship, and the one it was last waved through */
   gate: Gate | null = null; gateDone: Gate | null = null;
   /** the segment this ship was on before its current one, where it left it and where it joined this one: the trailers may still be back there */
@@ -160,6 +190,11 @@ export interface PlayerCtl {
 
 /** where traffic is kept alive around a driver */
 export interface View { x: number; y: number; r: number }
+/** one neighbourhood kept populated: a driver's view, or the views of drivers near each other merged into one (#53) */
+export interface Region { x: number; y: number; r: number; views: View[] }
+/** a section's share of a neighbourhood's population: the stretch inside it, what it should hold and what it holds */
+export interface SegShare { seg: Seg; lo: number; hi: number; want: number; have: number }
+export interface RegionPlan { want: number; have: number; segs: SegShare[] }
 
 interface Zone { x: number; y: number; r: number; w: number }
 /**
@@ -194,6 +229,42 @@ export class Traffic {
     for (const w of this.views) { const d = Math.hypot(x - w.x, y - w.y) - w.r; if (d < bd) { bd = d; best = w; } }
     return best;
   }
+  /**
+   * The neighbourhoods kept populated (#53): one per driver, except that drivers whose neighbourhoods overlap share
+   * one, so two rigs in sight of each other see one population at the roads' density rather than two fills on top of
+   * each other. A merged neighbourhood is the smallest circle holding both.
+   */
+  regions(): Region[] {
+    const out: Region[] = this.views.map((w) => ({ x: w.x, y: w.y, r: w.r, views: [w] }));
+    const m = TRAFFIC_CFG.interestMargin;
+    for (let merged = true; merged;) {
+      merged = false;
+      for (let i = 0; i < out.length && !merged; i++) for (let j = i + 1; j < out.length; j++) {
+        const a = out[i], b = out[j], d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (d > a.r + b.r + 2 * m) continue;
+        let x = a.x, y = a.y, r = Math.max(a.r, b.r);
+        if (d + Math.min(a.r, b.r) > r) {
+          r = (d + a.r + b.r) / 2;
+          const t = (r - a.r) / d;
+          x = a.x + (b.x - a.x) * t; y = a.y + (b.y - a.y) * t;
+        } else if (b.r > a.r) { x = b.x; y = b.y; }
+        out.splice(j, 1); out.splice(i, 1, { x, y, r, views: [...a.views, ...b.views] });
+        merged = true;
+        break;
+      }
+    }
+    return out;
+  }
+  /** why `v` keeps its identity out of view (see `Durable`), or null for ordinary traffic that may be recycled */
+  durableOf(v: Veh): Durable | null {
+    if (v.durable) return v.durable;
+    if (v.resp || v.incidentResponder || v.state === 'broken' || v.state === 'crashed' || v.state === 'held') return 'incident';
+    if (v.partner || v.state === 'stopped') return 'case';
+    return null;
+  }
+  /** keep `v` alive wherever it goes until it arrives: the hook for freight, dispatch and missions (#53) */
+  pin(v: Veh, why: Durable) { v.durable = why; }
+  unpin(v: Veh) { v.durable = null; }
   onAdd: (v: Veh) => void = () => {};
   onRemove: (v: Veh) => void = () => {};
   onCollide: (a: Veh, b: Veh, rv: number) => void = () => {};
@@ -205,6 +276,8 @@ export class Traffic {
   frame = 0;
   /** ships ever added to this world, for the LOD slots */
   added = 0;
+  /** filling the roads before anyone looks: ships may appear in view, convoys included */
+  private seeding = false;
   /** police on the road (kept as a counter: filtering every ship on each spawn was a hot spot) */
   policeN = 0;
   localSegs: Seg[];
@@ -284,6 +357,16 @@ export class Traffic {
     for (const st of seg.stops) if (Math.abs(st.s - s) < 300) return true;
     return false;
   }
+  /**
+   * Where a neighbourhood spawn may go (#53): not at a signal, and not where a merge lane feeds the edge lane. A running
+   * lane beside an exit lane is fine (the ten-lane trunk is lined with them around the stack); a ship put there whose
+   * route needs that very exit is refused by `spawnNPC` instead.
+   */
+  private spawnable(seg: Seg, s: number): boolean {
+    for (const a of seg.aux) if (a.type === 'merge' && s > a.s0 - 100 && s < a.s1 + 300) return false;
+    for (const st of seg.stops) if (Math.abs(st.s - s) < 300) return false;
+    return true;
+  }
   /** traffic hot spots: stations and the central interchange */
   busyAt(x: number, y: number): number {
     return this.zones.some((z) => Math.hypot(x - z.x, y - z.y) < z.r * 0.6) ? TRAFFIC_CFG.hubBoost : TRAFFIC_CFG.quietFactor;
@@ -294,7 +377,7 @@ export class Traffic {
     for (const v of this.vs) if (!v.dead && !v.isPlayer && !v.incidentResponder) { count++; if (v.local) locals++; }
     if (count >= TRAFFIC_CFG.maxVehicles || (local && locals >= TRAFFIC_CFG.maxLocals)) return false;
     // Background departures cannot consume the camera-local pool, even after a long session.
-    const reserve = Math.min(TRAFFIC_CFG.maxLocals, Math.ceil(TRAFFIC_CFG.nearTarget * TRAFFIC_CFG.hubBoost) * this.views.length, Math.floor(TRAFFIC_CFG.maxVehicles * (this.views.length > 1 ? 0.8 : 0.4)));
+    const reserve = Math.min(TRAFFIC_CFG.maxLocals, TRAFFIC_CFG.regionMax * this.views.length, Math.floor(TRAFFIC_CFG.maxVehicles * (this.views.length > 1 ? 0.8 : 0.45)));
     return local || count - locals < TRAFFIC_CFG.maxVehicles - reserve;
   }
   spawnNPC(seg: Seg, s: number, local: boolean, forceLane?: number, forceType?: VType, tight = false, speed?: number): Veh | null {
@@ -336,6 +419,9 @@ export class Traffic {
       v.dest = this.rng.pick(options).id;
       this.reroute(v);
       if (!v.goal) return null;
+      // a neighbourhood spawn beside a slip road it would have to take at once could never reach it from a running lane
+      const first = v.route[0];
+      if (local && first && first.type === 'exit' && first.from === seg && first.fromS - s < 2500) return null;
       if (!local && type !== 'police' && this.rng.next() < (type === 'mite' ? 0.12 : 0.3)) this.pickServices(v);
       if (!v.goal) return null;
     }
@@ -352,6 +438,7 @@ export class Traffic {
     for (let i = 1; i <= k; i++) {
       const s = lead.s + (ahead ? spacing * i : -spacing * i);
       if (s < 40 || s > seg.len - 300 || this.inAux(seg, s)) break;
+      if (lead.local && !this.seeding) { const p = seg.path.at(s); if (this.views.some((w) => Math.hypot(p.x - w.x, p.y - w.y) < w.r + 250)) break; }
       const f = this.spawnNPC(seg, s, lead.local, lead.lane, lead.type, true);
       if (!f) break;
       f.variant = lead.variant; f.vDes = lead.vDes * this.rng.rand(0.985, 1.0); f.dest = lead.dest; f.svcTarget = null; f.reckless = false; f.T = 0.5;
@@ -382,16 +469,16 @@ export class Traffic {
     v.goal = r ? r.goal : null;
   }
   populate() {
-    // each driver's neighbourhood is filled in turn
-    let before = 0;
-    for (const vw of this.views) {
-      const initialTarget = before + Math.min(TRAFFIC_CFG.initialLocals, TRAFFIC_CFG.maxLocals, Math.ceil(TRAFFIC_CFG.nearTarget * this.busyAt(vw.x, vw.y)), Math.floor(TRAFFIC_CFG.maxVehicles * 0.4));
-      for (let i = 0; i < TRAFFIC_CFG.initialLocals && this.spawnRoom(true); i++) {
-        if (this.vs.filter(v => !v.dead && v.local).length >= initialTarget) break;
-        this.spawnLocal(true, vw);
+    // each neighbourhood is filled to its roads' class densities (drivers near each other share one), in view included
+    let seeded = 0;
+    this.seeding = true;
+    for (const reg of this.regions()) {
+      const plan = this.regionPlan(reg);
+      for (let fails = 0; plan.have < plan.want && seeded < TRAFFIC_CFG.initialLocals && fails < 20 && this.spawnRoom(true);) {
+        if (this.spawnIn(reg, plan, true)) { plan.have++; seeded++; } else fails++;
       }
-      before = this.vs.filter(v => !v.dead && v.local).length;
     }
+    this.seeding = false;
     // Round-robin roads AND their sections: the larger graph must not spend its entire budget on M1.
     const roads = new Map<string, { seg: Seg; phase: number; remaining: number }[]>();
     for (const seg of this.net.segs) {
@@ -419,27 +506,65 @@ export class Traffic {
       }
     }
   }
-  private spawnLocal(init = false, vw: View = this.view) {
-    // Initial locals fill the driver's neighbourhood, not random distant hubs. Later arrivals stay out of view.
-    const near = init ? 0 : vw.r + 250, far = vw.r + 1900;
-    const cands = this.localSegs.filter((seg) => vw.x > seg.path.minX - far && vw.x < seg.path.maxX + far && vw.y > seg.path.minY - far && vw.y < seg.path.maxY + far);
-    if (!cands.length) return;
-    for (let tries = 0; tries < 5; tries++) {
-      const seg = this.rng.pick(cands);
-      const centre = seg.path.nearest(vw.x, vw.y).s;
-      const lo = Math.max(400, centre - far), hi = Math.min(seg.len - 500, centre + far);
-      if (hi <= lo) continue;
-      const s = this.rng.rand(lo, hi);
-      const p = seg.path.at(s);
-      const d = Math.hypot(p.x - vw.x, p.y - vw.y);
-      if (d < near || d > far || this.inAux(seg, s)) continue;
-      // never pop in where another driver can see it
-      if (!init && this.views.length > 1 && this.views.some((w) => Math.hypot(p.x - w.x, p.y - w.y) < w.r + 250)) continue;
-      // quieter stretches between the hubs; haulage roads keep their own lower density
-      if (this.rng.next() > Math.min(1, this.busyAt(p.x, p.y)) * Math.max(0.5, seg.density)) continue;
-      this.spawnNPC(seg, s, true);
-      return;
+  /**
+   * What a neighbourhood's roads should hold and what they hold (#53): every motorway section running through it,
+   * each wanting its class density × running lanes × the kilometres inside (busier around the hubs, quieter between
+   * them, lighter on haulage roads), and the ships of any kind now on that stretch. Capped at `regionMax`, so an
+   * interchange with every road through it still bounds the work.
+   */
+  regionPlan(reg: Region): RegionPlan {
+    const far = reg.r + TRAFFIC_CFG.interestMargin, step = 400;
+    const segs: SegShare[] = [];
+    let want = 0, have = 0;
+    for (const seg of this.localSegs) {
+      if (reg.x < seg.path.minX - far || reg.x > seg.path.maxX + far || reg.y < seg.path.minY - far || reg.y > seg.path.maxY + far) continue;
+      let lo = Infinity, hi = -Infinity, km = 0;
+      for (let s = 200; s < seg.len - 200; s += step) {
+        const p = seg.path.at(s);
+        if (Math.hypot(p.x - reg.x, p.y - reg.y) > far) continue;
+        km += (step / 1000) * this.busyAt(p.x, p.y) * Math.max(0.5, seg.density);
+        if (s < lo) lo = s;
+        if (s > hi) hi = s;
+      }
+      if (km === 0) continue;
+      const segWant = TRAFFIC_CFG.laneDensity[roadClass(seg)] * seg.lanes * km;
+      let segHave = 0;
+      for (const v of seg.veh) if (!v.isPlayer && !v.dead && v.s >= lo - step && v.s <= hi + step) segHave++;
+      segs.push({ seg, lo, hi, want: segWant, have: segHave });
+      want += segWant; have += segHave;
     }
+    return { want: Math.min(want, TRAFFIC_CFG.regionMax), have, segs };
+  }
+  /**
+   * One more ship in the neighbourhood, on the section furthest below its share (drawn by deficit, so the fill spreads
+   * over every road through it), somewhere out of every driver's sight and clear of slip roads and lay-bys. Mostly
+   * upstream of the neighbourhood's centre, so the ship drives through it rather than straight out of it; a ship put
+   * downstream keeps well inside the neighbourhood, or it would be recycled as soon as it had appeared.
+   */
+  private spawnIn(reg: Region, plan: RegionPlan, init: boolean): Veh | null {
+    const far = reg.r + TRAFFIC_CFG.interestMargin, step = 100;
+    for (let tries = 0; tries < 3; tries++) {
+      const cands = plan.segs.filter((c) => c.want - c.have > 0.5);
+      if (!cands.length) return null;
+      const total = cands.reduce((a, c) => a + c.want - c.have, 0);
+      let pick = this.rng.next() * total, c = cands[cands.length - 1];
+      for (const x of cands) { pick -= x.want - x.have; if (pick <= 0) { c = x; break; } }
+      const seg = c.seg, lo = Math.max(400, c.lo), hi = Math.min(seg.len - 500, c.hi), sv = seg.path.nearest(reg.x, reg.y).s;
+      const up: number[] = [], down: number[] = [];
+      for (let s = lo; s <= hi; s += step) {
+        const p = seg.path.at(s), d = Math.hypot(p.x - reg.x, p.y - reg.y);
+        if (d > far || !this.spawnable(seg, s)) continue;
+        if (!init && this.views.some((w) => Math.hypot(p.x - w.x, p.y - w.y) < w.r + 300)) continue;
+        if (s < sv) up.push(s); else if (init || d < far - 700) down.push(s);
+      }
+      const pool = up.length && (!down.length || this.rng.next() < 0.7) ? up : down;
+      if (!pool.length) { c.have = c.want; continue; } // nowhere to put one this tick: try another section
+      const s = clamp(this.rng.pick(pool) + this.rng.rand(-step / 2, step / 2), lo, hi);
+      if (!this.spawnable(seg, s)) continue;
+      const v = this.spawnNPC(seg, s, true);
+      if (v) { c.have++; return v; }
+    }
+    return null;
   }
 
   private indexVehicles() {
@@ -513,19 +638,15 @@ export class Traffic {
     this.localT -= dt;
     if (this.localT <= 0) {
       this.localT = 0.12;
-      for (const vw of this.views) {
-        const far = vw.r + 1900;
-        let locals = 0, near = 0;
-        for (const v of this.vs) {
-          if (v.dead || v.isPlayer) continue;
-          if (v.local) locals++;
-          if (Math.abs(v.x - vw.x) < far && Math.abs(v.y - vw.y) < far && Math.hypot(v.x - vw.x, v.y - vw.y) < far) near++;
-        }
-        const want = TRAFFIC_CFG.nearTarget * this.busyAt(vw.x, vw.y);
-        if (near < want && locals < TRAFFIC_CFG.maxLocals && this.spawnRoom(true)) {
-          this.spawnLocal(false, vw);
-          if (near < want * 0.6) this.spawnLocal(false, vw);
-        }
+      // each neighbourhood is topped up towards its roads' class densities, out of sight, within the shared budget;
+      // the further below, the more at once (a standing rig at the interchange watches four ten-lane carriageways
+      // flow straight through its neighbourhood, and the fill has to keep pace with them)
+      for (const reg of this.regions()) {
+        const plan = this.regionPlan(reg);
+        const short = plan.want - plan.have;
+        if (short <= 0) continue;
+        const attempts = short > plan.want * 0.4 ? 4 : short > plan.want * 0.15 ? 2 : 1;
+        for (let i = 0; i < attempts && this.spawnRoom(true); i++) if (!this.spawnIn(reg, plan, false)) break;
       }
     }
   }
@@ -739,11 +860,13 @@ export class Traffic {
     if (!v.isPlayer && seg.depStation && v.s < 60) al = Math.min(al, (v.s - 10) / 35);
     v.alpha = clamp(al, 0, 1);
     if (!v.isPlayer && (seg.arrStation || seg.despawn) && !seg.endT && v.s > seg.len - 15) v.dead = true;
-    if (v.local && !v.isPlayer && v.age > 3 && v.state === 'drive' && !v.emergency) {
+    if (v.local && !v.isPlayer && v.age > 3 && v.state === 'drive' && !v.emergency && !this.durableOf(v)) {
       const vw = this.nearestView(v.x, v.y), dx = v.x - vw.x, dy = v.y - vw.y, dd = Math.hypot(dx, dy);
-      // locals are recycled once they are well out of sight, or out of sight and driving away
+      // locals are recycled once they are well out of every driver's sight, or beyond the populated neighbourhood and
+      // driving away from it (recycling them any nearer churned through the ships just spawned ahead of a standing
+      // rig); a durable ship (an incident, a case, freight) keeps its identity and drives on to where it was going (#53)
       const away = dx * Math.cos(v.h) + dy * Math.sin(v.h) > 0;
-      if (dd > this.view.r + 2600 || (dd > this.view.r + 500 && away)) v.dead = true;
+      if (dd > vw.r + 2600 || (dd > vw.r + TRAFFIC_CFG.interestMargin && away)) v.dead = true;
     }
   }
 
@@ -886,18 +1009,25 @@ export class Traffic {
     const a0 = tl - v.w / 2 - 2, a1 = tl + v.w / 2 + 2;
     const P = v.isPlayer;
     const k = v.squeeze ? 0.05 : v.reckless ? 0.25 : 1;
-    for (const o of seg.veh) {
-      if (o === v) continue;
+    // too close to `o`, whose position is `os` along this section and whose lateral span is shifted by `shift` into it
+    const clash = (o: Veh, os: number, shift: number): boolean => {
       const [b0, b1] = this.spanOf(o, false);
-      if (!(a0 < b1 && a1 > b0)) continue;
-      if (o.s >= v.s) {
-        const g = o.s - o.totLen - v.s;
-        if (g < Math.max(2.5, (6 + v.v * (P ? 0.15 : 0.3) + Math.max(0, v.v - o.v) * (P ? 0.5 : 0.9)) * k)) return false;
-      } else {
-        const g = v.s - v.totLen - o.s;
-        if (g < Math.max(2.5, (8 + o.v * (P ? 0.22 : 0.5) + Math.max(0, o.v - v.v) * (P ? 0.6 : 1.1)) * k)) return false;
+      if (!(a0 < b1 + shift && a1 > b0 + shift)) return false;
+      if (os >= v.s) {
+        const g = os - o.totLen - v.s;
+        return g < Math.max(2.5, (6 + v.v * (P ? 0.15 : 0.3) + Math.max(0, v.v - o.v) * (P ? 0.5 : 0.9)) * k);
       }
-    }
+      const g = v.s - v.totLen - os;
+      return g < Math.max(2.5, (8 + o.v * (P ? 0.22 : 0.5) + Math.max(0, o.v - v.v) * (P ? 0.6 : 1.1)) * k);
+    };
+    for (const o of seg.veh) if (o !== v && clash(o, o.s, 0)) return false;
+    // ships just over either section join count too: a long rig at the start of a section has its trailer, and the ship
+    // alongside it, still on the one before (the join may also shift the lanes sideways, as at a lane gain)
+    const reach = 400;
+    const next = seg.endT;
+    if (next?.type === 'end' && v.s > seg.len - reach - v.totLen) for (const o of next.to.veh) if (o.s < reach + o.totLen && clash(o, o.s - next.toS + seg.len, -next.latShift)) return false;
+    const prev = seg.prev?.endT;
+    if (prev?.to === seg && v.s < reach) for (const o of prev.from.veh) if (o.s > prev.fromS - reach - o.totLen && clash(o, o.s - prev.fromS + prev.toS, prev.latShift)) return false;
     return true;
   }
   laneGapAhead(v: Veh, lane: number): number {
@@ -933,6 +1063,9 @@ export class Traffic {
     }
     if (v.pend !== null) {
       v.pendT -= dt;
+      // stuck at the cones with the lane beside it stopped too: edge in on the smallest of gaps, or the ships behind
+      // that are waiting on its indicator never move either
+      if (!v.isPlayer && v.pendWait > 3 && this.trapped(v)) v.squeeze = true;
       if (v.pendT <= 0) {
         if (this.safe(v, v.pend)) {
           v.lane = v.pend; v.pend = null; v.lcCool = (v.reckless ? 1.0 : 2.5) + this.rng.next() * 2; v.lastLC = this.clock; v.squeeze = false;
@@ -1002,8 +1135,10 @@ export class Traffic {
       let hit = false;
       for (const b of seg.blocksAhead(v.s, MERGE_ZONE)) if (b.lane === v.lane && v.s < b.s1 && b.s0 - v.s < Math.max(1400, b.warn ?? 0)) hit = true;
       if (hit) {
-        const trapped = this.trapped(v), out = this.stepOut(seg, v.lane, v.s);
-        const opts = [v.lane - 1, v.lane + 1].filter((l) => l >= 0 && l < n && (trapped || l === out || !this.laneClosed(seg, l, v.s)));
+        // an open lane beside it, or the next lane towards the open side (never the other closed lane: beyond the cones
+        // it looks empty, and a ship stuck at them would step the wrong way and back again for ever)
+        const out = this.stepOut(seg, v.lane, v.s);
+        const opts = [v.lane - 1, v.lane + 1].filter((l) => l >= 0 && l < n && (l === out || !this.laneClosed(seg, l, v.s)));
         opts.sort((x, y) => (Number(this.laneClosed(seg, x, v.s)) - Number(this.laneClosed(seg, y, v.s))) || this.laneGapAhead(v, y) - this.laneGapAhead(v, x));
         if (opts.length) this.ask(v, opts[0], true);
         return;

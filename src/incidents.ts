@@ -206,6 +206,30 @@ export class Incidents {
     v.wantLayby = null;
   }
 
+  /**
+   * A pile-up staged across `lanes` of `seg` at `s` (#53): one wreck in each lane, as one accident, for tests and set
+   * pieces. Null if the stretch is not clear of slip roads, signals and works, or a lane has a ship where the wreck
+   * would go. The wrecks are explicit additions outside the traffic budget, like the crews.
+   */
+  pileUp(seg: Seg, s: number, lanes: number[]): Incident | null {
+    if (seg.kind !== 'motorway' || !this.clearStretch(seg, s - 500, s + 500)) return null;
+    const types = ['van', 'rig', 'taxi', 'mite', 'tanker', 'bus'] as const;
+    if (lanes.some((l) => l < 0 || l >= seg.lanes)) return null;
+    // the row of wrecks goes where every lane of it is clear, shifting a little either way from `s` if need be
+    const shifts = Array.from({ length: 21 }, (_, i) => (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 60);
+    const at = shifts.map((d) => s + d).find((x) => x > 400 && x < seg.len - 400 && lanes.every((l) => this.tr.laneFree(seg, x, l, 90, 70, 70)));
+    if (at === undefined) return null;
+    const cas: Veh[] = [];
+    for (const [i, lane] of lanes.entries()) {
+      const v = this.tr.add(types[i % types.length], seg, at + (i % 2) * 30, lane, 0);
+      v.age = 8; v.alpha = 1;
+      cas.push(v);
+    }
+    const inc = this.create('accident', seg, cas, false);
+    for (const c of cas) this.crash(c);
+    return inc;
+  }
+
   clearStretch(seg: Seg, a: number, b: number): boolean {
     // keep clear of slip roads; merging traffic needs the edge lane open for a while after a merge lane ends
     for (const z of seg.aux) if ((z.type === 'merge' ? z.s1 + 1200 : z.s1) > a && z.s0 < b) return false;
