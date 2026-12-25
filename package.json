@@ -16,6 +16,7 @@
     "server:mp": "npm run -s server:engine && node server/src/net/main.ts",
     "mp:evidence": "esbuild src/multiplayer/evidence.ts --bundle --platform=node --format=esm --outfile=dist-sim/evidence.mjs --log-level=warning && node dist-sim/evidence.mjs",
     "mp:freight": "esbuild src/multiplayer/freight-evidence.ts --bundle --platform=node --format=esm --outfile=dist-sim/freight-evidence.mjs --log-level=warning && node dist-sim/freight-evidence.mjs",
+    "mp:hauliers": "esbuild src/multiplayer/haul-evidence.ts --bundle --platform=node --format=esm --outfile=dist-sim/haul-evidence.mjs --log-level=warning && node dist-sim/haul-evidence.mjs",
     "mp:capacity": "esbuild src/multiplayer/capacity.ts --bundle --platform=node --format=esm --outfile=dist-sim/capacity.mjs --log-level=warning && node dist-sim/capacity.mjs"
   },
   "dependencies": {

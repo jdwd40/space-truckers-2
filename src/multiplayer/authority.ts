@@ -14,6 +14,7 @@ import { Sim, STEP, DEADLINE, CORRIDOR_DEADLINE, newDriverState, type Driver, ty
 import { CHECKPOINT_VERSION, type Checkpoint, type Outcome, type SeatState, type WorldState, type WorldSystem } from './lifecycle';
 import { ColonyEconomy, type Economy } from '../economy';
 import { Freight, FREIGHT } from '../freight';
+import { HAUL, Hauliers } from '../hauliers';
 import { rankOf, type Job } from '../sim/rules';
 import { fleetFor, fleetVehicle, lockedReason, rankName, type OfficerStanding } from '../sim/fleet';
 import type { Seg } from '../network';
@@ -32,6 +33,8 @@ export interface AuthorityOptions {
   roadworks?: boolean | number;
   /** snapshots per second (ADR 0002 `snapshotHz`) */
   snapshotHz?: number;
+  /** AI hauliers in the world (default `HAUL.fleet`); 0 for a world only drivers supply */
+  hauliers?: number;
   /** fill the roads with traffic before anyone joins (default true) */
   populate?: boolean;
   /** world seconds a disconnected driver keeps their admission slot (ADR 0002 `gracePeriodSeconds`) */
@@ -121,6 +124,8 @@ export class Authority {
   readonly economy: Economy;
   /** the freight market (#57): every online job board, contract, reservation and settlement; kept as `freight` */
   readonly freight: Freight;
+  /** AI hauliers (#59): they supply the colonies through the same market; kept as `hauliers` */
+  readonly hauliers: Hauliers;
 
   readonly seed: number;
 
@@ -139,6 +144,8 @@ export class Authority {
       legal: this.sim.legalRoutes, corridor: (a, b) => !!net.corridor(a, b), deadline: DEADLINE, corridorDeadline: CORRIDOR_DEADLINE,
     }, { seed: this.seed });
     this.addSystem(this.freight);
+    this.hauliers = new Hauliers(this.freight, this.sim, () => this.worldMs(), opts.hauliers);
+    this.addSystem(this.hauliers);
     // every job board a driver sees here is the market's: real spare stock to real room, quoted at the stocks of the day
     this.sim.jobs = (d, st) => this.freight.board(st.id, {
       rank: rankOf(d.st.earned), first: d.st.deliveries === 0, nowMs: this.worldMs(),
@@ -249,6 +256,18 @@ export class Authority {
     const ticks = Math.floor(total / stepMs);
     this.quietCarryMs = total - ticks * stepMs;
     if (!ticks) return;
+    // taken a beat of the AI hauliers at a time (#59), so stock is used, delivered and claimed in the order it happens
+    // however long the step is
+    const beat = HAUL.beatMs / stepMs;
+    for (let left = ticks; left > 0;) {
+      const n = Math.min(left, beat - (this.tick % beat));
+      this.quietTicks(n, stepMs);
+      left -= n;
+    }
+    this.trafficStale = true;
+  }
+
+  private quietTicks(ticks: number, stepMs: number) {
     const dt = ticks * STEP;
     this.tick += ticks;
     this.sim.clk += dt;
@@ -258,7 +277,6 @@ export class Authority {
     for (const lb of this.sim.net.laybys) if (lb.refillT > 0) { lb.refillT -= dt; if (lb.refillT <= 0) lb.waiting = 1 + this.sim.rng.int(3); }
     for (const sys of this.systems) sys.quietStep?.(ticks * stepMs);
     for (const seat of this.seats.values()) if (seat.graceUntil !== null && this.tick >= seat.graceUntil) { seat.graceUntil = null; seat.rev++; }
-    this.trafficStale = true;
   }
 
   /** the first join after a quiet period: the traffic, which stood still, is drawn afresh around the rigs */
@@ -283,6 +301,8 @@ export class Authority {
     for (const [sv, v] of tr.leaving) if (v && !keep.has(v)) tr.leaving.set(sv, null);
     tr.burst = tr.burst.map(() => 0);
     for (const seg of this.sim.net.segs) seg.veh = seg.veh.filter((v) => keep.has(v));
+    // named freight trips (#59) go back on the road where they have got to, and the rest is drawn around them
+    this.hauliers.wake();
     this.sim.populate();
   }
 
@@ -770,6 +790,7 @@ export class Authority {
     }
     this.freight.reconcile(settled, now);
     for (const c of this.freight.active()) {
+      if (this.hauliers.holds(c.holder, c.id)) continue;
       const seat = this.seats.get(c.holder);
       if (!seat || seat.contractId !== c.id || !seat.driver.st.job) this.freight.fail(c.id, 'orphaned', now);
     }
