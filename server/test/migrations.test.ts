@@ -31,7 +31,7 @@ describe("versioned migrations", () => {
     s.run("INSERT INTO accounts (name, name_key, password_hash, created_at) VALUES ('Old', 'old', 'x', 1)");
     const r = migrate(s);
     expect(r.from).toBe(1);
-    expect(r.applied).toEqual([2, 3]);
+    expect(r.applied).toEqual(MIGRATIONS.slice(1).map((m) => m.version));
     expect(s.get("SELECT role FROM accounts WHERE name_key = 'old'")).toEqual({ role: "trucker" });
     expect(s.get("SELECT funds, station FROM trucker_careers")).toEqual({ funds: 0, station: "harbor" });
     expect(s.get("SELECT funds, professional_reputation, rank FROM officer_careers")).toEqual({ funds: 0, professional_reputation: 0, rank: 0 });
@@ -50,7 +50,7 @@ describe("versioned migrations", () => {
     expect(currentVersion(s)).toBe(1);
     expect(s.get("SELECT 1 FROM sqlite_master WHERE name = 'half_done'")).toBeUndefined();
     // The real migrations still apply afterwards.
-    expect(migrate(s).applied).toEqual([2, 3]);
+    expect(migrate(s).applied).toEqual(MIGRATIONS.slice(1).map((m) => m.version));
     s.close();
   });
 

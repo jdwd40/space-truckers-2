@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { dist, FACILITY_NAME, type Inspection, type NextExit } from './network';
+import { dist, FACILITY_NAME, type Inspection, type Network, type NextExit, type Seg, type Station } from './network';
 import type { Pt } from './geom';
 import { SPEEDS } from './speeds';
 import { KMH } from './state';
@@ -34,6 +34,40 @@ export function describe(info: Inspection): { title: string; sub: string; lines:
   return { title, sub: where, lines: [info.status, `${info.open.length} of ${info.lanes} lanes open`] };
 }
 
+/** how far out a tap still picks a colony: its ring on the map, in world units */
+export const COLONY_REACH = 1250;
+
+/** the nearest colony to a world point within `radius` of its ring, or null */
+export function colonyAt(net: Network, x: number, y: number, radius: number): Station | null {
+  let best: { d: number; st: Station } | null = null;
+  for (const st of net.stations) {
+    const d = Math.max(0, Math.hypot(st.x - x, st.y - y) - COLONY_REACH);
+    if (d <= radius && (!best || d < best.d)) best = { d, st };
+  }
+  return best?.st ?? null;
+}
+
+/**
+ * The colony card: public facts only (what anyone reading a road atlas could know), never a contract, cargo or case.
+ * `from` is the rig's position for the distance and legal drive time; `extra` are lines other features add (the
+ * colony economy's market, later).
+ */
+export function colonyDetail(net: Network, st: Station, from: { seg: Seg; s: number } | null, extra: string[] = []): { title: string; sub: string; lines: string[] } {
+  const roads = [...new Set(st.arr.map((seg) => seg.road).filter(Boolean))];
+  const named = roads.length > 3 ? `${roads.slice(0, 3).join(', ')} and ${roads.length - 3} more` : roads.join(', ');
+  const lines = [`${st.arr.length} way${st.arr.length === 1 ? '' : 's'} in, from ${roads.length ? named : 'local roads'}`];
+  if (from) {
+    const r = from.seg.arrStation === st ? null : net.route(from.seg, from.s, net.stationGoals(st));
+    if (from.seg.arrStation === st) lines.push('You are on the way in');
+    else if (r) lines.push(`${dist(r.distance)} away · ${Math.floor(r.cost / 60)}:${String(Math.floor(r.cost % 60)).padStart(2, '0')} at the posted limits`);
+    else lines.push('No route from your position');
+  }
+  const fuel = net.services.map((sv) => ({ sv, d: Math.hypot(sv.x - st.x, sv.y - st.y) })).sort((a, b) => a.d - b.d)[0];
+  if (fuel) lines.push(`Nearest fuel: ${fuel.sv.name}${fuel.sv.kind === 'fuel-repair' ? ` (${FACILITY_NAME['fuel-repair']})` : ''}`);
+  lines.push(...(extra.length ? extra : ['Market: no live prices yet']));
+  return { title: st.name, sub: st.kind, lines };
+}
+
 /**
  * Inspection on the sector map: tap (or hover with a mouse) to see what is under the point, from Network.inspect, on a
  * card along the bottom of the screen. Lane closures are marked while they last, and the next exit the player can take
@@ -43,7 +77,11 @@ export class MapInspector {
   /** extra buttons on the card (a waypoint action, for instance) */
   actions: MapAction[] = [];
   /** what a tap picked, kept until the next tap; the mouse's hover shows when nothing is picked */
-  picked: { at: Pt; info: Inspection | null } | null = null;
+  picked: { at: Pt; info: Inspection | null; colony?: Station } | null = null;
+  /** lines other features add to a colony's card (the economy's market), by colony */
+  colonyLines: ((st: Station) => string[])[] = [];
+  /** called after the picked thing changes, before the map redraws */
+  changed: (() => void)[] = [];
   hover: Inspection | null = null;
   private card: Phaser.GameObjects.Container | null = null;
   private cardBox: { x0: number; y0: number; x1: number; y1: number } | null = null;
@@ -54,6 +92,7 @@ export class MapInspector {
     map.blockers.push((x, y) => !!this.cardBox && x >= this.cardBox.x0 && x <= this.cardBox.x1 && y >= this.cardBox.y0 && y <= this.cardBox.y1);
     map.overlays.push((g, _v, px) => this.drawMarks(g, px));
     map.layouts.push(() => this.refresh());
+    map.live.push(() => this.refresh());
   }
 
   /** the next exit the player can still take on the carriageway they are on */
@@ -65,6 +104,9 @@ export class MapInspector {
   }
 
   tap(at: Pt, radius: number) {
+    // a colony's ring wins over the roads that dock inside it
+    const colony = colonyAt(this.map.world.net, at.x, at.y, radius);
+    if (colony) { this.pickColony(colony, at); return; }
     const info = this.map.world.net.inspect(at.x, at.y, radius);
     // a tap on empty map clears the card unless something else (a waypoint) has a use for the point
     this.picked = info || this.actions.some((a) => !a.when || a.when(at, null)) ? { at, info } : null;
@@ -80,10 +122,18 @@ export class MapInspector {
     this.render();
   }
 
+  /** show a colony's card (from a tap, or a keyboard or list pick) */
+  pickColony(st: Station, at: Pt = { x: st.x, y: st.y }) {
+    this.picked = { at, info: null, colony: st };
+    this.hover = null;
+    this.render();
+  }
+
   close() { this.picked = null; this.hover = null; this.render(); }
 
   /** redraw the map and the card after the selection changed or the screen was resized */
   render() {
+    for (const f of this.changed) f();
     this.refresh();
     this.map.redraw();
   }
@@ -107,7 +157,10 @@ export class MapInspector {
         g.lineStyle(Math.max(40, px * 3), 0xffffff, 0.9);
       } else if (shown.kind === 'facility') g.strokeCircle(shown.x, shown.y, Math.max(260, px * 13));
     }
-    if (this.picked && !this.picked.info) {
+    const col = this.picked?.colony;
+    if (col) {
+      g.lineStyle(Math.max(60, px * 4), 0xffffff, 0.95); g.strokeCircle(col.x, col.y, Math.max(COLONY_REACH + 250, px * 16));
+    } else if (this.picked && !this.picked.info) {
       g.lineStyle(Math.max(30, px * 2.5), 0xffffff, 0.9); g.strokeCircle(this.picked.at.x, this.picked.at.y, Math.max(120, px * 7));
     }
     // the next exit on the player's carriageway: its slip road in green and a ring where it leaves
@@ -149,8 +202,9 @@ export class MapInspector {
     const ex = this.nextExit();
     const c = this.card = m.add.container(0, 0); m.chrome.add(c);
     const res = Math.min(2, window.devicePixelRatio || 1);
+    let wrap = W - 60 * u;
     const txt = (x: number, y: number, s: string, size: number, color: string, ox = 0, bold = true) =>
-      m.add.text(x, y, s, { fontFamily: FONT, fontSize: `${Math.round(size * u)}px`, fontStyle: bold ? 'bold' : 'normal', color, wordWrap: { width: W - 60 * u } }).setOrigin(ox, 0).setResolution(res);
+      m.add.text(x, y, s, { fontFamily: FONT, fontSize: `${Math.round(size * u)}px`, fontStyle: bold ? 'bold' : 'normal', color, wordWrap: { width: wrap } }).setOrigin(ox, 0).setResolution(res);
     // the next exit, in a pill under the bar
     if (ex) {
       const t = txt(0, 0, `Next exit · ${ex.label}${ex.kind === 'uturn' ? ' (turn back)' : ''} · ${dist(Math.max(0, ex.d))}`, 14, '#bff7d2');
@@ -163,12 +217,16 @@ export class MapInspector {
     }
     const picked = this.picked;
     if (!info && !picked) return;
-    const d = info ? describe(info) : { title: 'Map point', sub: '', lines: [] as string[] };
+    const colony = picked?.colony, p = this.map.world.player;
+    const d = colony ? colonyDetail(m.world.net, colony, p?.seg ? { seg: p.seg, s: p.s } : null, this.colonyLines.flatMap((f) => f(colony)))
+      : info ? describe(info) : { title: 'Map point', sub: '', lines: [] as string[] };
     const actions = picked ? this.actions.filter((a) => !a.when || a.when(picked.at, picked.info)) : [];
     // bottom right on a wide screen (the route comparison has the bottom left); on a narrow one at the top, under the
     // next-exit pill, as the route comparison runs along the bottom
     // (the two cards are 440u and 400u wide with 12u margins: below that, stack this one at the top as on a narrow screen)
     const narrow = W < 640 || W < 876 * u, cw = narrow ? W - 24 * u : Math.min(W - 24 * u, 400 * u), x0 = W - cw - 12 * u, pad = 14 * u;
+    // the title leaves room for the close cross
+    wrap = cw - 2 * pad - 30 * u;
     const parts: Phaser.GameObjects.GameObject[] = [];
     let y = pad;
     const title = txt(x0 + pad, y, d.title, 19, '#ffffff'); parts.push(title); y += title.height + 2 * u;

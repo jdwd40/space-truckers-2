@@ -10,6 +10,9 @@ import type { PoliceHQ, Seg } from '../network';
 import { Authority, type SeatProfile } from './authority';
 import type { EvWire, HQDesk, ServerMsg, Snap } from './protocol';
 
+/** the career changes the authority has handed its host to commit since the last call (#49 outcomes) */
+const roles = (a: Authority) => a.drainOutcomes().flatMap((o) => o.t === 'role' ? [{ key: o.key, tick: o.tick, role: o.role, vehicle: o.vehicle }] : []);
+
 const run = (a: Authority, seconds: number, each?: () => void) => {
   for (let i = 0, n = Math.round(seconds / STEP); i < n; i++) { each?.(); a.step(); }
 };
@@ -122,7 +125,7 @@ describe('the Police HQ duty desk', () => {
     expect(c.d.duty).toMatchObject({ vehicle: 'patrol', truckFuel: fuel });
     expect(c.d.veh.livery).toBe('patrol');
     expect(c.d.veh.trailers).toEqual([]);
-    expect(a.drainCareerChanges()).toEqual([{ key: 'a1', tick: expect.any(Number), role: 'officer', vehicle: 'patrol' }]);
+    expect(roles(a)).toEqual([{ key: 'a1', tick: expect.any(Number), role: 'officer', vehicle: 'patrol' }]);
     expect(leave(w)).toBe(onto);
     // the trucker's money is untouched by the change
     expect(c.d.st.money).toBe(money);
@@ -148,9 +151,9 @@ describe('the Police HQ duty desk', () => {
     expect(c.d.veh.livery).toBe('truck');
     expect(c.d.st.fuel).toBeCloseTo(parked, 4); // less only what it burned pulling away
     expect(c.d.st.up).toEqual(truck.up);
-    a.drainCareerChanges();
+    roles(a);
     leave(w);
-    expect(a.drainCareerChanges()).toEqual([]);
+    expect(roles(a)).toEqual([]);
   }, 60_000);
 
   it('patrols to Kestrel Station, turns round there without a job board, and drives back into HQ', () => {
@@ -196,12 +199,12 @@ describe('what the desk refuses', () => {
     expect(c.send({ k: 'duty', on: true, vehicle: 'patrol' })).toBe('parse: forbidden-field');
     expect(c.send({ k: 'duty', on: false })).toMatch(/not on duty/);
     expect(c.d.duty).toBeNull();
-    expect(a.drainCareerChanges()).toEqual([]);
+    expect(roles(a)).toEqual([]);
     expect(st()).toEqual(before);
     // one shift; asking again is refused and changes nothing
     expect(c.send({ k: 'duty', on: true, fleet: 'patrol' })).toBeNull();
     expect(c.send({ k: 'duty', on: true, fleet: 'patrol' })).toMatch(/already on duty/);
-    expect(a.drainCareerChanges()).toHaveLength(1);
+    expect(roles(a)).toHaveLength(1);
     // away from the desk it cannot end either
     leave(w);
     expect(c.send({ k: 'duty', on: false })).toMatch(/end your shift at the Police HQ desk/);
@@ -228,7 +231,7 @@ describe('what the desk refuses', () => {
     expect(c.d.pstate).toBe('drive');
     leave(w);
     expect(c.d.duty).toBeNull();
-    expect(a.drainCareerChanges()).toEqual([]);
+    expect(roles(a)).toEqual([]);
     toDesk(w, 'southbound');
   }, 60_000);
 });
@@ -290,7 +293,7 @@ describe('a contract under way (ADR 0002)', () => {
     for (const fleet of ['patrol', 'patrol']) expect(c.send({ k: 'duty', on: true, fleet })).toMatch(why);
     expect(c.d.duty).toBeNull();
     expect(c.d.veh.livery).toBe('truck');
-    expect(a.drainCareerChanges()).toEqual([]);
+    expect(roles(a)).toEqual([]);
     expect(kept()).toEqual(before);
     // the truck drives on with the contract
     expect(c.send({ k: 'leaveHQ' })).toBeNull();
@@ -336,7 +339,7 @@ describe('on duty, other drivers and reconnecting', () => {
     const desks = welcomeDesks(a.connect('a1', { name: 'ada' }));
     expect(desks).toHaveLength(1);
     expect(desks[0]).toMatchObject({ role: 'trucker', duty: null });
-    expect(a.drainCareerChanges()).toEqual([]);
+    expect(roles(a)).toEqual([]);
   });
 
   it('rejoins a shift the careers still record (after a restart) in the patrol car at the desk, where it can end', () => {
@@ -351,7 +354,7 @@ describe('on duty, other drivers and reconnecting', () => {
     expect(desks[desks.length - 1]).toMatchObject({ role: 'officer', duty: 'patrol', blockers: [] });
     expect(c.send({ k: 'duty', on: false })).toBeNull();
     expect(c.d.veh.livery).toBe('truck');
-    expect(a.drainCareerChanges()).toEqual([{ key: 'a1', tick: expect.any(Number), role: 'trucker', vehicle: null }]);
+    expect(roles(a)).toEqual([{ key: 'a1', tick: expect.any(Number), role: 'trucker', vehicle: null }]);
   });
 
   it.each([[false], [true]])('speeding past a camera: a trucker is pulled over, an officer on duty never (on duty: %s)', (onDuty) => {
@@ -372,4 +375,71 @@ describe('on duty, other drivers and reconnecting', () => {
       expect(d.st).toMatchObject({ fines, money, warned });
     } else expect(pulled || d.st.warned !== warned).toBe(true);
   }, 60_000);
+});
+
+describe('kept by the world (#49): the shift commits with its seat and survives a restart', () => {
+  /** the world as a restart leaves it: a new authority given `a`'s checkpoint, then `key` joining again */
+  function restarted(a: Authority, key = 'a1') {
+    const b = new Authority({ seed: 11, roadworks: false });
+    b.restore(JSON.parse(JSON.stringify(a.checkpoint())));
+    // the careers would say trucker with no shift: a kept seat comes back as it was kept, not from the profile
+    const welcome = b.connect(key, { name: 'ada', station: 'kestrel' });
+    const c = new Client(b, key);
+    c.seat.ready = true;
+    const net = b.sim.net;
+    return { a: b, c, net, link: net.roads.find((r) => r.name === 'Kestrel Link')!, hq: net.facility('hq:kestrel') as PoliceHQ, welcome };
+  }
+
+  it('hands over each change as an outcome with the seat on duty and the truck parked with a part-full tank', () => {
+    const w = world();
+    const { a, c } = w;
+    toDesk(w, 'southbound');
+    c.d.st.fuel = 0.43;
+    a.drainOutcomes();
+    expect(c.send({ k: 'duty', on: true, fleet: 'patrol' })).toBeNull();
+    const [o, ...rest] = a.drainOutcomes();
+    expect(rest).toEqual([]);
+    expect(o).toMatchObject({ t: 'role', key: 'a1', role: 'officer', vehicle: 'patrol', eventId: expect.stringMatching(/^role:a1:\d+:\d+$/) });
+    expect(o.seat!.duty).toEqual({ vehicle: 'patrol', truckFuel: expect.closeTo(0.43, 6) });
+    expect(o.seat!.st.fuel).toBe(1);
+  });
+
+  it('restarts mid-shift in the patrol car with the parked tank, and again at the desk, where ending the shift gives the same tank back', () => {
+    const w = world();
+    toDesk(w, 'southbound');
+    w.c.d.st.fuel = 0.43;
+    expect(w.c.send({ k: 'duty', on: true, fleet: 'patrol' })).toBeNull();
+    leave(w);
+    run(w.a, 5, () => w.c.drive());
+    // a restart on the road
+    const r1 = restarted(w.a);
+    expect(r1.c.d.duty).toEqual({ vehicle: 'patrol', truckFuel: expect.closeTo(0.43, 6) });
+    expect(r1.c.d.veh.livery).toBe('patrol');
+    expect(r1.c.d.st.fuel).toBe(1);
+    expect(r1.c.d.pstate).toBe('drive');
+    // back to the desk, and a restart there
+    const desk = toDesk(r1, 'northbound');
+    expect(desk).toMatchObject({ role: 'officer', duty: 'patrol' });
+    const r2 = restarted(r1.a);
+    expect(r2.c.d.pstate).toBe('hq');
+    expect(r2.c.d.veh.seg).toBe(r2.hq.loop);
+    expect(r2.c.d.veh.livery).toBe('patrol');
+    const desks = welcomeDesks(r2.welcome);
+    expect(desks[desks.length - 1]).toMatchObject({ role: 'officer', duty: 'patrol', blockers: [] });
+    expect(r2.c.send({ k: 'duty', on: false })).toBeNull();
+    expect(r2.c.d.veh.livery).toBe('truck');
+    expect(r2.c.d.st.fuel).toBeCloseTo(0.43, 4);
+    expect(roles(r2.a)).toEqual([{ key: 'a1', tick: expect.any(Number), role: 'trucker', vehicle: null }]);
+  }, 60_000);
+
+  it('reads a seat kept before #60 (no duty field) as off duty, in the truck', () => {
+    const w = world();
+    const cp = JSON.parse(JSON.stringify(w.a.checkpoint()));
+    for (const ss of cp.seats) { delete ss.duty; delete ss.hqDone; }
+    const b = new Authority({ seed: 11, roadworks: false });
+    b.restore(cp);
+    b.connect('a1', { name: 'ada', station: 'kestrel' });
+    expect(b.seat('a1')!.driver.duty).toBeNull();
+    expect(b.seat('a1')!.driver.veh.livery).toBe('truck');
+  });
 });

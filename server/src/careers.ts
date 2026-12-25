@@ -122,7 +122,13 @@ export class CareerStore {
    * other way is refused.
    */
   changeRole(accountId: number, change: RoleChange): "applied" | "repeated" {
-    return this.#store.transaction(() => {
+    return this.#store.transaction(() => this.changeRoleInTransaction(accountId, change));
+  }
+
+  /** `changeRole` inside the caller's transaction, so it commits with the seat it changed (#49 outcomes). */
+  changeRoleInTransaction(accountId: number, change: RoleChange): "applied" | "repeated" {
+    if (!this.#store.inTransaction) throw new CareerError("changeRoleInTransaction needs an open transaction");
+    return this.#store.savepoint(() => {
       const from: Role = change.role === "officer" ? "trucker" : "officer";
       const now = this.#store.get<{ role: Role; issued_vehicle: string | null }>(
         "SELECT a.role, o.issued_vehicle FROM accounts a JOIN officer_careers o ON o.account_id = a.id WHERE a.id = ?",

@@ -15,15 +15,6 @@ export interface SeatProfile {
   readonly duty?: string | null;
 }
 
-/** A profession change made at the Police HQ desk, for the careers to keep (#60). */
-export interface CareerChange {
-  readonly key: string;
-  readonly tick: number;
-  readonly role: "trucker" | "officer";
-  /** The department vehicle issued, starting a shift; null ending one. */
-  readonly vehicle: string | null;
-}
-
 export interface ReceiveResult {
   readonly ok: boolean;
   readonly code?: string;
@@ -31,13 +22,72 @@ export interface ReceiveResult {
   readonly close?: boolean;
 }
 
+/**
+ * A seat as the engine keeps it (#49). The server reads only what it must
+ * reconcile with the database (money, the contract); the rest is stored as
+ * JSON and handed back on restore.
+ */
+export interface EngineSeatState {
+  readonly key: string;
+  readonly rev: number;
+  readonly connected: boolean;
+  readonly graceUntil: number | null;
+  readonly contractId: string | null;
+  readonly st: { money: number; job: unknown; [k: string]: unknown };
+  /** On a police shift (#60): the department vehicle and the parked truck's tank. */
+  readonly duty?: { readonly vehicle: string; readonly truckFuel: number } | null;
+  readonly [k: string]: unknown;
+}
+
+export interface EngineWorldState {
+  readonly v: number;
+  readonly tick: number;
+  readonly [k: string]: unknown;
+}
+
+export interface EngineCheckpoint extends EngineWorldState {
+  readonly seats: readonly EngineSeatState[];
+}
+
+/** A game event the server commits once, by its event ID. */
+export type EngineOutcome = (
+  | {
+      readonly t: "accept";
+      readonly key: string;
+      readonly eventId: string;
+      readonly tick: number;
+      readonly contract: { readonly id: string; readonly from: string; readonly to: string; readonly cargo: string; readonly pay: number; readonly targetSeconds: number };
+    }
+  | {
+      readonly t: "money";
+      readonly key: string;
+      readonly eventId: string;
+      readonly tick: number;
+      readonly amount: number;
+      readonly reason: string;
+      readonly contractId: string | null;
+    }
+  | {
+      /** a career change at the Police HQ desk (#60): a shift started in department vehicle `vehicle`, or ended */
+      readonly t: "role";
+      readonly key: string;
+      readonly eventId: string;
+      readonly tick: number;
+      readonly role: "trucker" | "officer";
+      readonly vehicle: string | null;
+    }) & {
+    /** the seat at the end of the tick the outcome happened in, to commit with it */
+    readonly seat?: EngineSeatState;
+  };
+
 export interface Engine {
   readonly protocol: number;
   readonly tick: number;
   readonly snapshotHz: number;
   /** Seats the account (the first time) or takes its rig back; returns the welcome message. */
   connect(key: string, profile: SeatProfile): object;
-  disconnect(key: string): void;
+  /** The connection closed; `leaving` gives up the grace period. */
+  disconnect(key: string, leaving?: boolean): void;
   /** One text frame from `key`'s connection. Never throws for client mistakes. */
   receive(key: string, raw: string): ReceiveResult;
   step(): void;
@@ -47,14 +97,29 @@ export interface Engine {
   connectedCount(): number;
   hasSeat(key: string): boolean;
   isConnected(key: string): boolean;
-  /** Profession changes made at the HQ desk since the last call. */
-  drainCareerChanges(): CareerChange[];
+  /** Connected, or disconnected within the grace period (ADR 0002 admission). */
+  holdsSlot(key: string): boolean;
+  slotCount(): number;
+  /** Nobody connected, no grace period running, every rig held. */
+  isQuiet(): boolean;
+  /** Advances the quiet world by `ms` world milliseconds in one step. */
+  quietStep(ms: number): void;
+  /** The first join after quiet steps: redraws the traffic. */
+  wake(): void;
+  worldMs(): number;
+  drainOutcomes(): EngineOutcome[];
+  seatState(key: string): EngineSeatState | null;
+  worldState(): EngineWorldState;
+  checkpoint(): EngineCheckpoint;
+  seatKeys(): string[];
 }
 
 export interface EngineOptions {
   readonly seed: number;
   readonly snapshotHz?: number;
   readonly roadworks?: boolean | number;
+  readonly graceSeconds?: number;
+  readonly restore?: { readonly checkpoint: EngineCheckpoint; readonly minTick: number };
 }
 
 export type EngineFactory = (opts: EngineOptions) => Engine;

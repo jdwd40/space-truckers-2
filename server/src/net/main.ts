@@ -4,21 +4,35 @@
 // accepts only the origins in ST_ORIGINS. Nothing deploys it.
 //
 //   npm run server:engine && ST_DB_PATH=… ST_INVITE_CODE=… ST_ORIGINS=… node server/src/net/main.ts
-import { CareerError } from "../careers.ts";
 import { loadConfig } from "../config.ts";
 import { openPersistence } from "../index.ts";
 import { loadNetConfig } from "./config.ts";
 import { loadEngine } from "./engine.ts";
 import { seatKey, createGameServer } from "./gateway.ts";
 import { AuthorityHost } from "./host.ts";
+import { WorldKeeper } from "./keeper.ts";
 
 export async function startServer(env: NodeJS.ProcessEnv = process.env) {
   const config = loadConfig(env);
   const net = loadNetConfig(env);
   const createEngine = await loadEngine(net.enginePath);
   const persistence = await openPersistence(config);
-  const engine = createEngine({ seed: net.worldSeed, snapshotHz: net.snapshotHz });
+  // the persistent world (#49): resume what was kept, with its own seed, then apply the downtime policy once
+  const keeper = new WorldKeeper(persistence, { onRefused: (o, err) => console.error(`outcome ${o.eventId} refused: ${err.message}`) });
+  const restore = keeper.restorePoint();
+  const seed = typeof restore?.checkpoint.seed === "number" ? restore.checkpoint.seed : net.worldSeed;
+  const engine = createEngine({
+    seed,
+    snapshotHz: net.snapshotHz,
+    graceSeconds: net.gracePeriodSeconds,
+    ...(restore ? { restore } : {}),
+  });
+  if (restore) keeper.catchUp(engine, net.downtimeCatchUpSeconds);
   const host = new AuthorityHost(engine, {
+    keeper,
+    checkpointIntervalMs: net.checkpointIntervalSeconds * 1000,
+    quietIntervalMs: net.quietIntervalSeconds * 1000,
+    onKeepError: (what, err) => console.error(`${what} failed: ${(err as Error).message}`),
     tickHz: net.tickHz,
     capacity: net.admissionCapacity,
     timeoutMs: net.connectionTimeoutSeconds * 1000,
@@ -27,17 +41,6 @@ export async function startServer(env: NodeJS.ProcessEnv = process.env) {
       const id = persistence.accounts.accountForToken(token);
       return id !== null && seatKey(id) === key;
     },
-    // the HQ desk's profession changes, kept in the careers once each (#60)
-    onCareerChange: (c) => {
-      try {
-        persistence.careers.changeRole(Number(c.key.slice(1)), { role: c.role, vehicle: c.vehicle });
-      } catch (err) {
-        // a change the careers contradict is reported and dropped; anything else (the database) is tried again
-        if (!(err instanceof CareerError)) throw err;
-        console.error(`career change for ${c.key} refused: ${err.message}`);
-      }
-    },
-    onCareerError: (c, err) => console.error(`career change for ${c.key} not kept yet: ${(err as Error).message}`),
   });
   const server = createGameServer({ persistence, host, net, config });
   await new Promise<void>((resolve, reject) => {
@@ -53,7 +56,7 @@ export async function startServer(env: NodeJS.ProcessEnv = process.env) {
     server.closeAllConnections();
     persistence.close();
   };
-  return { server, host, persistence, port, close, net };
+  return { server, host, persistence, keeper, port, close, net };
 }
 
 if (import.meta.main) {

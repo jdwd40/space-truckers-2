@@ -369,6 +369,7 @@ export class NetClient {
     }
     d.laybySlot = me.slotS === null ? null : { s: me.slotS, occ: null };
     d.waypoint = me.waypoint ? { x: me.waypoint[0], y: me.waypoint[1], via: [] } : null;
+    d.routePolicy = me.policy;
     if (p.trailers.length !== me.trailers.length || p.trailers.some((x, i) => x !== me.trailers[i])) { p.setTrailers(me.trailers); d.emit({ kind: 'rigChanged' }); }
     p.aMax = me.aMax; p.bComf = me.bComf; p.maxBrake = me.maxBrake;
     const state = VSTATES[me.state] ?? 'drive';

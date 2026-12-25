@@ -9,6 +9,8 @@
  * and other drivers' rigs carry only what anyone on the road can see.
  */
 
+import { ROUTE_POLICIES, type RoutePolicy } from '../network';
+
 export const PROTOCOL = 1;
 
 /** Bounds on what a client may send and what one snapshot may hold. */
@@ -51,7 +53,11 @@ export type Action =
   /** at the Police HQ desk: drive on without changing anything */
   | { k: 'leaveHQ' }
   /** from a job board with no contract: leave empty for the Police HQ desk, to change career there (#60) */
-  | { k: 'toHQ' };
+  | { k: 'toHQ' }
+  /** follow a route policy from the sector map (#55), by its stable public id, never by a row or option index */
+  | { k: 'policy'; p: RoutePolicy }
+  /** back to the sat-nav's default routing */
+  | { k: 'unpolicy' };
 
 /**
  * `in`: one control. `seq` numbers a connection's inputs from 1 upwards; `tick` is the authority tick the client's
@@ -104,6 +110,8 @@ function parseAction(a: unknown): Action | string {
       return extra(['on', 'fleet']) ?? (typeof a.fleet === 'string' && VEHICLE_ID.test(a.fleet) ? { k: 'duty', on: true, fleet: a.fleet } : 'duty needs a fleet vehicle id');
     case 'leaveHQ': return extra([]) ?? { k: 'leaveHQ' };
     case 'toHQ': return extra([]) ?? { k: 'toHQ' };
+    case 'policy': return extra(['p']) ?? (typeof a.p === 'string' && (ROUTE_POLICIES as readonly string[]).includes(a.p) ? { k: 'policy', p: a.p as RoutePolicy } : `policy p must be one of ${ROUTE_POLICIES.join(', ')}`);
+    case 'unpolicy': return extra([]) ?? { k: 'unpolicy' };
     default: return `unknown control ${String(a.k).slice(0, 20)}`;
   }
 }
@@ -179,6 +187,8 @@ export interface SelfRec {
   };
   nav: unknown; hazardMsg: string; limit: number; remain: number; redAhead: boolean; autoHold: boolean;
   routeDiverted: boolean; waypoint: [number, number] | null; quote: unknown; armed: boolean;
+  /** the route policy the authority follows for this driver (#55), null for its default routing */
+  policy: RoutePolicy | null;
   /** the repair bay has quoted and the rig is leaving it; the lay-by slot the rig is pulling into */
   bayDone: boolean; slotS: number | null;
   /** on a police shift: the department vehicle issued (#60); the truck is parked at HQ meanwhile */
