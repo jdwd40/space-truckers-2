@@ -41,7 +41,7 @@ Client to server, at most 1 KB a frame and 30 a second (burst 45):
 { "t": "ping", "c": 1234.5 }
 ```
 
-Actions: `speed` (n 1–5), `brake`, `lane` (d ±1), `accept` (a job id on offer to this driver here), `quote` (ok), `waypoint` (x, y), `unwaypoint`.
+Actions: `speed` (n 1–5), `brake`, `lane` (d ±1), `accept` (a job id on offer to this driver here: a freight contract id, #57), `cancel` (give the contract up, #57), `quote` (ok), `waypoint` (x, y), `unwaypoint`, `policy` (p, #55), `unpolicy`.
 
 Server to client:
 
@@ -95,7 +95,7 @@ The first join wakes the world once. It applies only the time since the last ste
 
 ### What is kept, and when
 
-- **Outcomes** are committed as they happen, exactly once. An outcome is a contract taken (`contract:<id>:accepted`), its delivery and pay (`contract:<id>:delivered`), or any other change of money (`drive:<seat>:<tick>`: fines, fares, fuel, repairs). Each tick's outcomes commit in one transaction with the driver's seat as it stood at the end of that tick, never a later one.
+- **Outcomes** are committed as they happen, exactly once. An outcome is a contract taken (`contract:<id>:accepted`, with its commodity and units, #57), its delivery and pay (`contract:<id>:delivered`), a contract ended without delivery (`contract:<id>:cancelled` or `:failed`: a status change only), or any other change of money (`drive:<seat>:<tick>`: fines, fares, fuel, repairs). Each tick's outcomes commit in one transaction with the driver's seat as it stood at the end of that tick, never a later one.
 - **The commit boundary:** the host commits a tick's outcomes before it sends that tick's snapshots. An outcome the database cannot take is retried in order every tick. Until it goes through:
   - its driver gets no snapshots (`heldSnapshots`);
   - their seat is not saved on joining or disconnecting (the save follows once the outcome is committed);
@@ -106,7 +106,7 @@ The first join wakes the world once. It applies only the time since the last ste
 - **Seats** are saved when a driver joins or disconnects, so the grace period survives a crash, and with every checkpoint. Each copy carries a revision, and the newest wins.
 - **The checkpoint** holds the world's clock, the step that led to it (`active`, `quiet`, `catch-up`), signal phases, the world seed and system state. It commits with every seat in one transaction; a failed checkpoint leaves the previous one standing.
 
-Money and contracts are never taken from a checkpoint. On restore, money comes from the ledger and each contract's state from the contracts table, so a delivery committed after the last checkpoint is not undone or paid again. Positions may rewind by up to one checkpoint interval. World time never runs back behind a committed outcome.
+Money and contracts are never taken from a checkpoint. On restore, money comes from the ledger and each contract's state from the contracts table, so a delivery committed after the last checkpoint is not undone or paid again. The freight market's books (stock reserved, on the road, claimed) are in the checkpoint; the keeper also hands the engine every contract the books settled since that checkpoint, and the engine reconciles the two ([freight.md](freight.md#after-a-restart)). Positions may rewind by up to one checkpoint interval. World time never runs back behind a committed outcome.
 
 ### Restart
 
