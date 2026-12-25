@@ -25,6 +25,12 @@ export interface NetConfig {
    * the server binds to loopback.
    */
   readonly trialDelayMs: number;
+  /** #49 lifecycle (ADR 0002 configuration) */
+  readonly gracePeriodSeconds: number;
+  readonly quietIntervalSeconds: number;
+  readonly checkpointIntervalSeconds: number;
+  readonly wakeTargetSeconds: number;
+  readonly downtimeCatchUpSeconds: number;
 }
 
 export const NET_DEFAULTS = {
@@ -35,6 +41,11 @@ export const NET_DEFAULTS = {
   tickHz: 50,
   snapshotHz: 20,
   connectionTimeoutSeconds: 5,
+  gracePeriodSeconds: 120,
+  quietIntervalSeconds: 60,
+  checkpointIntervalSeconds: 10,
+  wakeTargetSeconds: 5,
+  downtimeCatchUpSeconds: 0,
 } as const;
 
 export function loadNetConfig(env: NodeJS.ProcessEnv = process.env): NetConfig {
@@ -65,6 +76,11 @@ export function loadNetConfig(env: NodeJS.ProcessEnv = process.env): NetConfig {
     snapshotHz: int(env, "ST_SNAPSHOT_HZ", NET_DEFAULTS.snapshotHz, 1, tickHz),
     connectionTimeoutSeconds: int(env, "ST_CONNECTION_TIMEOUT_SECONDS", NET_DEFAULTS.connectionTimeoutSeconds, 1, 600),
     trialDelayMs,
+    gracePeriodSeconds: int(env, "ST_GRACE_PERIOD_SECONDS", NET_DEFAULTS.gracePeriodSeconds, 0, 86_400),
+    quietIntervalSeconds: int(env, "ST_QUIET_INTERVAL_SECONDS", NET_DEFAULTS.quietIntervalSeconds, 1, 3600),
+    checkpointIntervalSeconds: int(env, "ST_CHECKPOINT_INTERVAL_SECONDS", NET_DEFAULTS.checkpointIntervalSeconds, 1, 3600),
+    wakeTargetSeconds: int(env, "ST_WAKE_TARGET_SECONDS", NET_DEFAULTS.wakeTargetSeconds, 1, 600),
+    downtimeCatchUpSeconds: int(env, "ST_DOWNTIME_CATCH_UP_SECONDS", NET_DEFAULTS.downtimeCatchUpSeconds, 0, 86_400),
   };
 }
 
