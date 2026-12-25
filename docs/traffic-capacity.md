@@ -60,15 +60,17 @@ is done. Nothing here creates such jobs.
 | `outer` | 4400 (`LIMITS.aoiRadius`) | ships out to here are sent too, thinned |
 | `outerEvery` | 3 | a ship in the ring is in one snapshot in three (by id, so the load spreads) |
 | `cap` | 220 (`LIMITS.maxSnapshotVehicles`) | the most ships in one snapshot; cuts the ring, never the inner ships |
-| `linger` | 0.3 s | a client keeps a ship it has not heard of for this long, dead-reckoned |
+| `lingerSnaps` | 6 snapshots | a client keeps a ship it has not heard of for this many snapshots at the announced rate (0.3 s at 20 Hz, 1.2 s at 5 Hz), dead-reckoned |
 | `forgetAfter` | 2 snapshots | the authority forgets it has sent a ship's fixed details, so they go again when it returns |
 
 The selection depends only on where things are, never on who else is connected, so two rigs near each other are told
 about the same ships between them. Durable ships count as inner wherever they are within `outer`. Incident crews and
 casualties within twice the outer radius are added as before.
 
-The client (`NetClient.applyGhosts`) drops a ghost only after `linger` without a sample, so a thinned ring ship never
-flickers; a ship that really left is gone 0.3 s later.
+The client (`NetClient.applyGhosts`) drops a ghost only after `lingerSnaps` snapshots' worth of time without a sample
+(`lingerSeconds(welcome.snapshotHz)`), so a thinned ring ship never flickers at any supported `ST_SNAPSHOT_HZ`; a ship
+that really left is gone 0.3 s later at 20 Hz. `forgetAfter` is fewer snapshots than `lingerSnaps`, so whenever the client
+has dropped a ship the authority has already forgotten telling it about it and sends its fixed details again.
 
 ## Ten-lane recovery
 
@@ -130,7 +132,7 @@ flow-through population and the most the spawner is allowed (four attempts per 0
 | `maxVehicles`, `maxLocals` | `TRAFFIC_CFG` | 500, 560 (unchanged); the local reserve is now 45 % of `maxVehicles` solo |
 | spawn attempts per 0.12 s | `Traffic.update` | 1, 2 or 4 by how far below target (15 %, 40 %) |
 | recycle | `Traffic.move` | beyond view + 2600, or beyond view + `interestMargin` and driving away; never durable |
-| `INTEREST` | `src/multiplayer/interest.ts` | inner 2200, outer 4400, every 3rd, cap 220, linger 0.3 s, forget after 2 |
+| `INTEREST` | `src/multiplayer/interest.ts` | inner 2200, outer 4400, every 3rd, cap 220, linger 6 snapshots, forget after 2 |
 | bot overtaking | `src/sim/bot.ts` | leader slower than 92 % of the set speed within 2.5 s: one lane in if freer by 100; back out when 4 s + 200 clear |
 
 ## Tests

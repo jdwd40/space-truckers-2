@@ -9,14 +9,14 @@ import { Path } from '../geom';
 import { Seg } from '../network';
 import { Veh } from '../traffic';
 import { Authority } from './authority';
-import { INTEREST, selectInterest } from './interest';
+import { INTEREST, lingerSeconds, selectInterest } from './interest';
 import { LocalNet } from './link';
 import { netBot } from './netbot';
 import { LIMITS, type Snap } from './protocol';
 import type { NetClient } from './client';
 
-function pair(rttMs: number, station = 'terra', seed = 11) {
-  const authority = new Authority({ seed });
+function pair(rttMs: number, station = 'terra', seed = 11, snapshotHz?: number) {
+  const authority = new Authority({ seed, snapshotHz });
   const net = new LocalNet(authority);
   const a = net.connect('acct-1', 'ada', { rttMs, station });
   const b = net.connect('acct-2', 'bo', { rttMs, station });
@@ -98,8 +98,30 @@ describe('ships shared across drivers', () => {
     for (const v of between) { expect(a.vehicle(v.id)).toBeTruthy(); expect(b.vehicle(v.id)).toBeTruthy(); }
   }, 60_000);
 
-  it('thins the ring beyond the inner radius without any ship flickering on the client', () => {
-    const { authority, net, a, b } = pair(50);
+  it('keeps a ship on the client at least as long as the authority remembers telling it, at every supported snapshot rate', () => {
+    // the client drops a ship after `lingerSnaps` snapshots' worth of time; the authority forgets it told the client
+    // about a ship after `forgetAfter` snapshots. A dropped ship must be a forgotten one, or it comes back as an id
+    // without details and is never shown again; and a ring ship (sent every `outerEvery`th snapshot) must never drop.
+    expect(INTEREST.forgetAfter).toBeLessThan(INTEREST.lingerSnaps);
+    expect(INTEREST.outerEvery).toBeLessThan(INTEREST.lingerSnaps);
+    for (const hz of [1, 2, 5, 10, 20, 50]) {
+      const linger = lingerSeconds(hz);
+      expect(linger).toBeGreaterThanOrEqual(INTEREST.outerEvery / hz);
+      for (let gap = 1; gap <= 20; gap++) {
+        const dropped = gap / hz > linger + 1e-9, forgotten = gap > INTEREST.forgetAfter;
+        if (dropped) expect(forgotten, `gap ${gap} at ${hz} Hz`).toBe(true);
+        if (gap <= INTEREST.outerEvery) expect(dropped, `ring gap ${gap} at ${hz} Hz`).toBe(false);
+      }
+    }
+    expect(lingerSeconds(20)).toBeCloseTo(0.3);
+    expect(lingerSeconds(5)).toBeCloseTo(1.2);
+    expect(lingerSeconds(0)).toBe(lingerSeconds(20));
+    expect(lingerSeconds(NaN)).toBe(lingerSeconds(20));
+  });
+
+  function noFlicker(snapshotHz: number | undefined) {
+    const { authority, net, a, b } = pair(50, 'terra', 11, snapshotHz);
+    expect(a.linger).toBeCloseTo(lingerSeconds(authority.snapshotHz));
     drive(net, [a, b], 15);
     const rig = authority.seat('acct-1')!.driver.veh;
     // what the authority sends, and what the client shows, over the next seconds
@@ -121,7 +143,7 @@ describe('ships shared across drivers', () => {
       const shown = new Set(a.ghosts.keys());
       for (const id of far.keys()) { const p = present.get(id) ?? []; while (p.length < frames - 1) p.push(false); p.push(shown.has(id)); present.set(id, p); }
     });
-    expect(snaps).toBeGreaterThan(100);
+    expect(snaps).toBeGreaterThan(6 * authority.snapshotHz - 3);
     // ships that stayed in the ring (alive most of the time), and ones that stayed near
     const alive = (f: { frames: number }) => f.frames / frames;
     const ring = [...far].filter(([, f]) => alive(f) > 0.6 && !f.durable && f.min > INTEREST.inner + 150 && f.max < INTEREST.outer - 300);
@@ -141,7 +163,15 @@ describe('ships shared across drivers', () => {
     }
     expect(flickers).toBe(0);
     expect(ring.filter(([id]) => present.get(id)!.some(Boolean)).length).toBeGreaterThan(ring.length * 0.8);
-  }, 60_000);
+    // and at the end every ring ship still alive within the ring is on the client's screen
+    const stillIn = new Set(a.ghosts.keys());
+    for (const [id] of ring) {
+      const v = authority.sim.traffic.vs.find((o) => o.id === id);
+      if (v && !v.dead && present.get(id)!.some(Boolean) && dist(v, rig) < INTEREST.outer - 300) expect(stillIn.has(id), `ring ship ${id} at the end`).toBe(true);
+    }
+  }
+  it('thins the ring beyond the inner radius without any ship flickering on the client', () => noFlicker(undefined), 60_000);
+  it('keeps the ring steady at the lowest snapshot rates the server allows (ST_SNAPSHOT_HZ=5)', () => noFlicker(5), 60_000);
 
   it('brings a driver who reconnects in a queue back to the same rig with the queue around it, each ship once', () => {
     const { authority, net, a, b } = pair(100);

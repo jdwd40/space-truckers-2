@@ -8,7 +8,10 @@
  *   connected.
  * - Ships further out, to `outer`, are sent every `outerEvery`th snapshot each (by id, so the load spreads evenly),
  *   nearest first, within the cap. The client dead-reckons them between samples and keeps one it has not heard of
- *   for `linger` seconds before dropping it, which outlasts the skipped snapshots.
+ *   for `lingerSnaps` snapshots (at the rate the welcome announced, see `lingerSeconds`) before dropping it, which
+ *   outlasts the skipped snapshots at any supported snapshot rate and the authority's own memory of what it has told
+ *   the client (`forgetAfter`): a ship the client has dropped is always one whose fixed details go again when it is next
+ *   sent.
  * - A durable ship (an incident's casualties and crews, a patrol case, pinned freight) is in every snapshot wherever
  *   it is within `outer`: a scene a driver can see is never missing a vehicle.
  *
@@ -18,7 +21,7 @@ import type { Veh } from '../traffic';
 import { LIMITS } from './protocol';
 
 export interface InterestPolicy {
-  inner: number; outer: number; outerEvery: number; cap: number; linger: number; forgetAfter: number;
+  inner: number; outer: number; outerEvery: number; cap: number; lingerSnaps: number; forgetAfter: number;
 }
 
 export const INTEREST: InterestPolicy = {
@@ -30,11 +33,17 @@ export const INTEREST: InterestPolicy = {
   outerEvery: 3,
   /** the most ships one snapshot carries (the protocol's bound) */
   cap: LIMITS.maxSnapshotVehicles,
-  /** seconds a client keeps a ship it has not been told about again; more than `outerEvery` snapshots at 20 Hz */
-  linger: 0.3,
-  /** snapshots after which the authority forgets it has told a client a ship's fixed details, so they are sent again when the ship returns; fewer than the client's `linger` */
+  /** snapshots a client keeps a ship it has not been told about again (0.3 s at 20 Hz, 1.2 s at 5 Hz); more than `outerEvery` and more than `forgetAfter` */
+  lingerSnaps: 6,
+  /** snapshots after which the authority forgets it has told a client a ship's fixed details, so they are sent again when the ship returns; fewer than the client's `lingerSnaps` */
   forgetAfter: 2,
 };
+
+/** how long a client keeps a ship it has not heard of, in seconds, at `snapshotHz` snapshots a second */
+export function lingerSeconds(snapshotHz: number, policy: InterestPolicy = INTEREST): number {
+  const hz = snapshotHz > 0 && Number.isFinite(snapshotHz) ? snapshotHz : 20;
+  return policy.lingerSnaps / hz;
+}
 
 export interface Interested { v: Veh; d2: number; tier: 0 | 1 }
 

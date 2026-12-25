@@ -27,7 +27,7 @@ coming freight and dispatch work needs.
 - **Interest by distance, independent of who else is connected.** Each snapshot carries every ship within an inner
   radius, every third ship in the ring out to the outer radius (by id, so a given ship is sent every third snapshot),
   durable ships anywhere within the outer radius, and never more than the protocol cap. Clients keep a ghost through
-  the gaps (0.3 s) instead of dropping it. Two rigs near each other are therefore told about the same ships at the same
+  the gaps (six snapshots at the announced snapshot rate: 0.3 s at 20 Hz) instead of dropping it. Two rigs near each other are therefore told about the same ships at the same
   moments, and the choice of what to send depends on positions alone.
 - **Capacity bounds are explicit.** `regionMax` per neighbourhood, `maxLocals` and `maxVehicles` overall, the snapshot
   cap per client, and at most four spawn attempts per 0.12 s per neighbourhood bound the simulation and replication work
