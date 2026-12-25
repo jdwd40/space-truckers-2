@@ -12,6 +12,7 @@ import { Roadworks } from '../roadworks';
 import { calculateHandling, calculateServiceBrake } from '../handling';
 import { Rng, type RandomSource } from './rng';
 import type { HQDesk } from './fleet';
+import type { PatrolMoveRules } from './patrol';
 import { edgeS, STATION_R } from './dock';
 import { SPEEDS, CLASSES, RANKS, FUEL_PRICE, PAX_MAX, PAX_PAY, CARGO, rankOf, money, tankMultOf, cabSpeedOf, cabAccelOf, type Job, type Upgrades } from './rules';
 
@@ -336,6 +337,8 @@ export class Driver implements PlayerCtl {
     if (!d) return;
     this.duty = null;
     this.st.fuel = d.truckFuel;
+    // the patrol car goes back with its lights and siren off (#61)
+    this.veh.beacons = false; this.veh.siren = false;
     this.sim.issueVehicle(this, 'truck');
     this.toast('Off duty — your truck is back, as you left it', '#7ff0c0', 3500);
     this.sfx('chime');
@@ -1060,6 +1063,11 @@ export class Sim {
   legalRoutes: Record<string, { time: number; distance: number }> = {};
   /** world time, seconds */
   clk = 0;
+  /**
+   * The road mechanics of patrol manoeuvres (#61), installed by the gameplay layer; null refuses every manoeuvre. Who
+   * may ask is the authority's to check (`src/sim/patrol.ts`).
+   */
+  patrolMoves: PatrolMoveRules | null = null;
   /** events that belong to the world rather than one driver (a lay-by refilling) */
   events: SimEvent[] = [];
 
@@ -1137,7 +1145,8 @@ export class Sim {
     if (d.held) return;
     const v = d.veh, tr = this.traffic;
     d.held = true;
-    v.v = 0; v.pend = null;
+    // a rig off the road shows nothing: a patrol car's lights and siren go off (#61)
+    v.v = 0; v.pend = null; v.beacons = false; v.siren = false;
     tr.vs = tr.vs.filter((x) => x !== v);
     tr.players = tr.players.filter((x) => x !== v);
     v.seg.veh = v.seg.veh.filter((x) => x !== v);

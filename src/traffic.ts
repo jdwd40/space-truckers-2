@@ -100,6 +100,8 @@ export class Veh {
   hazard = false; siren = false; smoke = false; crashAng = 0; goShoulder = false; stopAt: number | null = null;
   /** what a driver's ship looks like: their truck, or the patrol car issued for a police shift (#60) */
   livery: 'truck' | 'patrol' = 'truck';
+  /** a patrol car's emergency lights (#61), switched by its officer and seen by everyone; `siren` is its siren */
+  beacons = false;
   ignoreBlock = false; emergency = false; reckless = false; squeeze = false; lastLC = -99; stopT = 0; giveUp = 0; resp: unknown = null; partner: Veh | null = null;
   /** Explicitly dispatched incident crew stay outside the ordinary population budget, even after release. */
   incidentResponder = false;

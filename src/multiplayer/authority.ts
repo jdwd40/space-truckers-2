@@ -15,6 +15,7 @@ import { CHECKPOINT_VERSION, type Checkpoint, type Outcome, type SeatState, type
 import { ColonyEconomy, type Economy } from '../economy';
 import type { Job } from '../sim/rules';
 import { fleetFor, fleetVehicle, lockedReason, rankName, type OfficerStanding } from '../sim/fleet';
+import { needsLights } from '../sim/patrol';
 import type { Seg } from '../network';
 import type { Veh } from '../traffic';
 import type { Incident } from '../incidents';
@@ -460,6 +461,27 @@ export class Authority {
       }
       case 'policy': if (st.mode !== 'drive' || !st.job) why = 'no contract to route'; else if (!d.setRoutePolicy(a.p)) why = 'unknown route policy'; break;
       case 'unpolicy': if (d.routePolicy === null) why = 'no route policy chosen'; else d.setRoutePolicy(null); break;
+      // officer-only controls (#61): who may is checked here, what the road allows by the gameplay layer's rules
+      case 'lights':
+        why = this.patrolBlocker(seat) ?? (a.on === p.beacons ? `the lights are already ${a.on ? 'on' : 'off'}` : null);
+        if (!why) { p.beacons = a.on; if (!a.on) p.siren = false; }
+        break;
+      case 'siren':
+        why = this.patrolBlocker(seat) ?? (a.on && !p.beacons ? 'turn the lights on first' : a.on === p.siren ? `the siren is already ${a.on ? 'on' : 'off'}` : null);
+        if (!why) p.siren = a.on;
+        break;
+      case 'move': {
+        why = this.patrolBlocker(seat);
+        if (why) break;
+        const rules = this.sim.patrolMoves;
+        if (st.mode !== 'drive' || d.pstate !== 'drive') why = 'not driving';
+        else if (p.state === 'crashed') why = 'not while crashed';
+        else if (needsLights(a.m) && !p.beacons) why = 'turn the lights on first';
+        else if (!rules) why = 'patrol manoeuvres are not available yet';
+        else why = rules.check(d, a.m) || null;
+        if (!why) rules!.apply(d, a.m);
+        break;
+      }
     }
     if (why) { seat.replies.push({ t: 'refused', seq: x.seq, code: 'illegal', why }); seat.refusals++; }
     seat.acked = Math.max(seat.acked, x.seq);
@@ -516,6 +538,17 @@ export class Authority {
       else { const locked = lockedReason(v, seat.officer); if (locked) why.push(`${v.name} is locked: ${locked}`); }
     }
     return why;
+  }
+  /**
+   * Why `seat` may not use an officer-only control (#61): only an officer on duty, in the department vehicle issued at
+   * HQ, on the road. Null when they may.
+   */
+  private patrolBlocker(seat: Seat): string | null {
+    const d = seat.driver;
+    if (!d.duty) return 'only an officer on duty can use police controls';
+    if (!fleetVehicle(d.duty.vehicle) || d.veh.livery !== 'patrol') return 'not in a department vehicle';
+    if (d.held) return 'the patrol car is not on the road';
+    return null;
   }
   /** why the shift under way cannot end here now: empty when it can */
   private endBlockers(seat: Seat): string[] {
@@ -675,7 +708,7 @@ export class Authority {
 
   private segOf(v: Veh): number { return this.segIndex.get(v.seg)!; }
   private flags(v: Veh): number {
-    return (v.braking ? FLAG.braking : 0) | (v.hazard ? FLAG.hazard : 0) | (v.siren ? FLAG.siren : 0) | (v.smoke ? FLAG.smoke : 0) | (v.emergency ? FLAG.emergency : 0);
+    return (v.braking ? FLAG.braking : 0) | (v.hazard ? FLAG.hazard : 0) | (v.siren ? FLAG.siren : 0) | (v.smoke ? FLAG.smoke : 0) | (v.emergency ? FLAG.emergency : 0) | (v.beacons ? FLAG.beacons : 0);
   }
 
   welcome(seat: Seat): Welcome {

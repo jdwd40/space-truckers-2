@@ -378,6 +378,8 @@ export class NetClient {
     p.aMax = me.aMax; p.bComf = me.bComf; p.maxBrake = me.maxBrake;
     const state = VSTATES[me.state] ?? 'drive';
     p.state = state; p.hazard = !!(me.flags & FLAG.hazard); p.smoke = !!(me.flags & FLAG.smoke);
+    // a patrol car's lights and siren are the authority's to switch (#61): shown as it says
+    p.beacons = !!(me.flags & FLAG.beacons); p.siren = !!(me.flags & FLAG.siren);
     if (state === 'crashed') { p.pend = null; }
     const held = this.routeHeld && this.routeHeld.routeV <= me.routeV ? this.routeHeld : null;
     if (held) {
@@ -530,7 +532,7 @@ export class NetClient {
       v.latVel = same && dt > 0 ? (lat - v.lat) / dt : 0;
       v.seg = seg; v.s = s; v.lat = lat; v.v = L.v; v.lane = L.lane; v.pend = L.pend === NO_PEND ? null : L.pend; v.sig = L.sig;
       v.braking = !!(L.flags & FLAG.braking); v.hazard = !!(L.flags & FLAG.hazard); v.siren = !!(L.flags & FLAG.siren);
-      v.smoke = !!(L.flags & FLAG.smoke); v.emergency = !!(L.flags & FLAG.emergency);
+      v.smoke = !!(L.flags & FLAG.smoke); v.emergency = !!(L.flags & FLAG.emergency); v.beacons = !!(L.flags & FLAG.beacons);
       v.state = VSTATES[L.state] ?? 'drive'; v.alpha = L.alpha; v.crashAng = L.crashAng;
       v.dead = false;
       const pose = seg.path.at(s, lat);

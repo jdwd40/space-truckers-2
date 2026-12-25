@@ -10,6 +10,7 @@
  */
 
 import { ROUTE_POLICIES, type RoutePolicy } from '../network';
+import { PATROL_MOVES, type PatrolMove } from '../sim/patrol';
 
 export const PROTOCOL = 1;
 
@@ -57,7 +58,16 @@ export type Action =
   /** follow a route policy from the sector map (#55), by its stable public id, never by a row or option index */
   | { k: 'policy'; p: RoutePolicy }
   /** back to the sat-nav's default routing */
-  | { k: 'unpolicy' };
+  | { k: 'unpolicy' }
+  /**
+   * officer-only (#61, src/sim/patrol.ts): the patrol car's emergency lights and siren, switched on or off. The siren
+   * needs the lights; lights off silences it. Refused to anyone not on duty in a department vehicle, and when it would
+   * change nothing
+   */
+  | { k: 'lights'; on: boolean }
+  | { k: 'siren'; on: boolean }
+  /** officer-only (#61): a patrol manoeuvre, by its stable public id; the authority validates and makes it, or refuses */
+  | { k: 'move'; m: PatrolMove };
 
 /**
  * `in`: one control. `seq` numbers a connection's inputs from 1 upwards; `tick` is the authority tick the client's
@@ -112,6 +122,9 @@ function parseAction(a: unknown): Action | string {
     case 'toHQ': return extra([]) ?? { k: 'toHQ' };
     case 'policy': return extra(['p']) ?? (typeof a.p === 'string' && (ROUTE_POLICIES as readonly string[]).includes(a.p) ? { k: 'policy', p: a.p as RoutePolicy } : `policy p must be one of ${ROUTE_POLICIES.join(', ')}`);
     case 'unpolicy': return extra([]) ?? { k: 'unpolicy' };
+    case 'lights': return extra(['on']) ?? (typeof a.on === 'boolean' ? { k: 'lights', on: a.on } : 'lights on must be true or false');
+    case 'siren': return extra(['on']) ?? (typeof a.on === 'boolean' ? { k: 'siren', on: a.on } : 'siren on must be true or false');
+    case 'move': return extra(['m']) ?? (typeof a.m === 'string' && (PATROL_MOVES as readonly string[]).includes(a.m) ? { k: 'move', m: a.m as PatrolMove } : `move m must be one of ${PATROL_MOVES.join(', ')}`);
     default: return `unknown control ${String(a.k).slice(0, 20)}`;
   }
 }
@@ -149,7 +162,8 @@ export function parseClientMessage(raw: string): Parsed {
 /** vehicle kinds by index on the wire */
 export const VTYPES = ['mite', 'van', 'rig', 'long', 'train', 'police', 'player', 'pod', 'sport', 'taxi', 'bus', 'tanker', 'tow', 'shuttle'] as const;
 export const VSTATES = ['drive', 'park', 'parked', 'leave', 'fuel', 'held', 'broken', 'crashed', 'stopped'] as const;
-export const FLAG = { braking: 1, hazard: 2, siren: 4, smoke: 8, emergency: 16 } as const;
+/** a ship's visible signals; `beacons` is a patrol car's emergency lights (#61), `siren` also an AI responder's */
+export const FLAG = { braking: 1, hazard: 2, siren: 4, smoke: 8, emergency: 16, beacons: 32 } as const;
 /** `pend` on the wire when there is no pending lane change */
 export const NO_PEND = -99;
 
