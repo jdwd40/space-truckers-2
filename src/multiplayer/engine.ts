@@ -14,8 +14,8 @@ export interface EngineOptions {
   roadworks?: boolean | number;
   /** world seconds a disconnected driver keeps their admission slot (#49) */
   graceSeconds?: number;
-  /** a kept world to resume (#49), and the tick of the last committed outcome */
-  restore?: { checkpoint: Checkpoint; minTick: number };
+  /** a kept world to resume (#49), the tick of the last committed outcome, and what the books say became of contracts since the checkpoint (#57) */
+  restore?: { checkpoint: Checkpoint; minTick: number; settled?: readonly { id: string; status: string }[] };
 }
 
 export function createEngine(opts: EngineOptions) {
@@ -23,7 +23,7 @@ export function createEngine(opts: EngineOptions) {
     seed: opts.seed, snapshotHz: opts.snapshotHz, roadworks: opts.roadworks ?? true, graceSeconds: opts.graceSeconds,
     populate: !opts.restore,
   });
-  if (opts.restore) { a.restore(opts.restore.checkpoint, opts.restore.minTick); a.wake(); }
+  if (opts.restore) { a.restore(opts.restore.checkpoint, opts.restore.minTick, opts.restore.settled ?? []); a.wake(); }
   return {
     protocol: PROTOCOL,
     get tick() { return a.tick; },

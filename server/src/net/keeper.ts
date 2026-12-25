@@ -17,7 +17,7 @@
 import { CareerError } from "../careers.ts";
 import type { Persistence } from "../index.ts";
 import { SettlementError, type LedgerEntryInput, type Transition } from "../settlement.ts";
-import type { WorldStep } from "../world.ts";
+import { WorldError, type WorldStep } from "../world.ts";
 import type { Engine, EngineCheckpoint, EngineOutcome, EngineSeatState, EngineWorldState } from "./engine.ts";
 import type { WorldKeeping } from "./host.ts";
 
@@ -65,7 +65,7 @@ export class WorldKeeper implements WorldKeeping {
    * table has it (a delivery committed after the copy was saved clears it).
    * minTick keeps world time from running back behind any committed outcome.
    */
-  restorePoint(): { checkpoint: EngineCheckpoint; minTick: number } | null {
+  restorePoint(): { checkpoint: EngineCheckpoint; minTick: number; settled: { id: string; status: string }[] } | null {
     const row = this.#p.world.worldRow();
     const world = row.snapshot as EngineWorldState | null;
     const players = this.#p.world.players();
@@ -98,7 +98,9 @@ export class WorldKeeper implements WorldKeeping {
     const base: EngineWorldState = world ?? { v: 1, tick: 0, clk: 0, quietCarryMs: 0, signals: [], pax: [], systems: {} };
     // seats saved before any checkpoint (a crash in the first interval) come back in a world of the configured seed
     const minTick = Math.ceil(Math.max(row.worldMs, this.#p.world.lastSettledWorldMs()) / TICK_MS);
-    return { checkpoint: { ...base, seats }, minTick };
+    // what became of contracts since the checkpoint: the engine's freight books stop at the checkpoint, the ledger does not
+    const settled = this.#p.world.contractsSettledSince(row.checkpointWorldMs ?? 0);
+    return { checkpoint: { ...base, seats }, minTick, settled };
   }
 
   /**
@@ -117,7 +119,9 @@ export class WorldKeeper implements WorldKeeping {
           const status = this.#p.store.savepoint(() => this.#apply(o));
           counts[status === "already-applied" ? "repeated" : "committed"]++;
         } catch (err) {
-          if (!(err instanceof SettlementError || err instanceof CareerError)) throw err;
+          // the books refusing an outcome (a contract id they already hold with other terms included) never stops the
+          // queue: only a failure to write does
+          if (!(err instanceof SettlementError || err instanceof CareerError || err instanceof WorldError)) throw err;
           counts.refused++;
           refusals.push([o, err]);
         }
@@ -167,6 +171,11 @@ export class WorldKeeper implements WorldKeeping {
     const ms = Math.min(maxSeconds * 1000, down);
     const from = engine.worldMs();
     if (ms > 0) engine.quietStep(ms);
+    // a contract clock that ran out during the catch-up is committed before the world that has closed it is kept.
+    // The commit and the checkpoint are two transactions: a crash between them repeats the catch-up on the next start
+    // (the outcomes are already applied, so nothing settles twice; world time gains up to one more catch-up).
+    const outcomes = engine.drainOutcomes();
+    if (outcomes.length) this.commit(engine, outcomes);
     this.checkpoint(engine, { kind: "catch-up", fromMs: from, toMs: engine.worldMs() }, row.checkpointWorldMs);
     return engine.worldMs() - from;
   }
@@ -180,6 +189,13 @@ export class WorldKeeper implements WorldKeeping {
   #apply(o: EngineOutcome): "applied" | "already-applied" {
     const accountId = accountOf(o.key);
     const worldTimeMs = o.tick * TICK_MS;
+    if (o.t === "contract") {
+      return this.#p.settlement.settleInTransaction({
+        eventId: o.eventId,
+        worldTimeMs,
+        transitions: [{ entity: "contract", id: o.contractId, from: "accepted", to: o.to }],
+      }).status;
+    }
     if (o.t === "role") {
       const status = this.#p.careers.changeRoleInTransaction(accountId, { role: o.role, vehicle: o.vehicle });
       return status === "repeated" ? "already-applied" : "applied";
@@ -190,8 +206,8 @@ export class WorldKeeper implements WorldKeeping {
         id: c.id,
         depotStation: c.from,
         destinationStation: c.to,
-        cargo: c.cargo,
-        quantity: 1,
+        cargo: c.commodity ?? c.cargo,
+        quantity: c.quantity ?? 1,
         quotedPay: Math.max(0, Math.round(c.pay)),
         offeredWorldMs: worldTimeMs,
         deadlineWorldMs: worldTimeMs + Math.round(c.targetSeconds * 1000),
