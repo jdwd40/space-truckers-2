@@ -340,7 +340,7 @@ export class Hauliers implements WorldSystem {
 
   private stateOf(h: Haulier): HaulierState {
     return {
-      id: h.id, phase: h.phase, at: h.at, to: h.to, contractId: h.contractId, until: h.until,
+      id: h.id, phase: h.phase, at: h.at, to: h.to, contractId: h.contractId, until: h.phase === 'idle' ? 0 : h.until,
       place: h.veh ? this.placeOf(h.veh) : h.place ? { ...h.place } : null,
       trips: h.trips, units: h.units, paid: h.paid, failed: h.failed,
     };
