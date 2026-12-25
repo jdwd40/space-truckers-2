@@ -12,6 +12,7 @@
  */
 import { Sim, STEP, newDriverState, type Driver, type DriverState, type SimEvent } from '../sim/sim';
 import { CHECKPOINT_VERSION, type Checkpoint, type Outcome, type SeatState, type WorldState, type WorldSystem } from './lifecycle';
+import { ColonyEconomy, type Economy } from '../economy';
 import type { Job } from '../sim/rules';
 import type { Seg } from '../network';
 import type { Veh } from '../traffic';
@@ -100,6 +101,8 @@ export class Authority {
   private trafficStale = false;
   private systems: WorldSystem[] = [];
   readonly graceTicks: number;
+  /** colony stocks (#56): advanced every tick and in quiet steps, kept in checkpoints under the name `colonies` */
+  readonly economy: Economy;
 
   readonly seed: number;
 
@@ -110,6 +113,9 @@ export class Authority {
     this.snapshotHz = opts.snapshotHz ?? 20;
     this.graceTicks = Math.round((opts.graceSeconds ?? 120) / STEP);
     if (opts.populate !== false) this.sim.populate();
+    const colonies = new ColonyEconomy();
+    this.economy = colonies.economy;
+    this.addSystem(colonies);
   }
 
   seat(key: string): Seat | undefined { return this.seats.get(key); }
@@ -326,6 +332,7 @@ export class Authority {
     for (const seat of this.seats.values()) before.set(seat, { deliveries: seat.driver.st.deliveries, fines: seat.driver.st.fines });
     this.sim.step(STEP);
     this.tick++;
+    for (const sys of this.systems) sys.step?.(STEP * 1000);
     this.sim.events.length = 0;
     for (const seat of this.seats.values()) {
       this.collect(seat);
