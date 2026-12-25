@@ -921,7 +921,8 @@ export class Driver implements PlayerCtl {
     if (this.atHQLoop(seg) && !this.hqDone && this.pstate === 'drive' && p.v < 3 && p.s > seg.hq!.stopS - 20 && p.state !== 'crashed') this.openHQ(seg.hq!);
     // docking
     const dS = this.sim.dockS.get(seg);
-    if (dS !== undefined && this.pstate === 'drive' && p.s > dS - 1300) {
+    // (never against the traffic, #61: that section is only where the car is indexed, not the road it is on)
+    if (dS !== undefined && this.pstate === 'drive' && p.s > dS - 1300 && !isAcross(p)) {
       this.pstate = 'docking';
       this.toast(`Docking at ${seg.arrStation!.name}…`, '#9fe9ff', 2500);
     }

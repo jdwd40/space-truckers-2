@@ -81,6 +81,17 @@ car on a manoeuvre) opens a reserved strip.
 The clear-distance checks (a ship coming along the strip, or in the lane a U-turn ends in) read the section the car
 is on and the one before it, over the join.
 
+## Against the traffic: stations, disconnects and restarts
+
+- The car never docks or leaves a station while against the traffic: the section it is indexed on is not the road it
+  is on. It holds `CONTRA_HOLD` (60) short of the start of its own section and can `rejoin` from there.
+- A returning driver's car (`Authority.release`) is checked against the space it really takes up on its own
+  carriageway. If a ship now stands there it is put back along its strip, the way it came, to the first place with
+  `Authority.ROOM` (20) to spare, which counts as an outright move (`epoch`).
+- A checkpoint keeps the car as standing on its own carriageway, turned within its length, on the strip it is on
+  (`Authority.placeOf`). After a restart it is there, facing the traffic; its lights are off, so it then moves into the
+  running lane beside it by itself.
+
 ## Lights and siren on the road
 
 `roofLamp` (`src/sim/patrol.ts`) decides the roof lamp every page draws: an officer's patrol car shows the red and
@@ -100,5 +111,5 @@ the two-tone siren at that level each frame; it is silent when paused, muted, ou
 `src/sim/patrol-moves.test.ts` (handling beside a truck; yielding on a three-lane road and through a ten-lane queue,
 boxed in, lights off; each manoeuvre allowed and refused), `src/multiplayer/patrol-road.test.ts` (two clients and the
 authority through one drive: lights, yielding, blocked shoulder, junction, contraflow, U-turn, collision, normal
-running) and `src/multiplayer/patrol.test.ts` (who may ask). With `PATROL_EVIDENCE=<dir>` the first two write their
+running), `src/multiplayer/patrol-edge.test.ts` (QA's: disconnect, restart, section start, two patrol cars, a 250 ms link) and `src/multiplayer/patrol.test.ts` (who may ask). With `PATROL_EVIDENCE=<dir>` the first two write their
 measurements there.
