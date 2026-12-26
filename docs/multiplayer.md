@@ -41,7 +41,7 @@ Client to server, at most 1 KB a frame and 30 a second (burst 45):
 { "t": "ping", "c": 1234.5 }
 ```
 
-Actions: `speed` (n 1–5), `brake`, `lane` (d ±1), `accept` (a job id on offer to this driver here: a freight contract id, #57), `cancel` (give the contract up, #57), `quote` (ok), `waypoint` (x, y), `unwaypoint`, `toHQ` (from a job board with no contract), and at the Police HQ desk `duty` (`on: true` with `fleet`, a department vehicle id, or `on: false`) and `leaveHQ` (see below). The vehicle field is `fleet` because `vehicle` is one of the names a message may never carry.
+Actions: `speed` (n 1–5), `brake`, `lane` (d ±1), `accept` (a job id on offer to this driver here: a freight contract id, #57), `cancel` (give the contract up, #57), `quote` (ok), `waypoint` (x, y), `unwaypoint`, `toHQ` (from a job board with no contract), at the Police HQ desk `duty` (`on: true` with `fleet`, a department vehicle id, or `on: false`) and `leaveHQ` (see below), and, for an officer on duty only, `lights` (on), `siren` (on) and `move` (m, a patrol manoeuvre; see Patrol controls). The vehicle field is `fleet` because `vehicle` is one of the names a message may never carry.
 
 Server to client:
 
@@ -70,6 +70,22 @@ The authority decides, from its own state, not the client's:
 - Repeating a request, asking away from the desk, or asking for a locked or unknown vehicle is refused (`illegal`, with the reason) and changes nothing. The careers store also refuses a change its record contradicts (another vehicle mid-shift, an officer with none); that is logged and the record kept.
 
 Other drivers see one ship for the driver, in patrol livery while on duty (`rigs[].patrol`). The driver's own record says `duty` (the vehicle, or null). Each change is a `role` outcome (see below), committed in one transaction with the seat that carries the duty (`CareerStore.changeRoleInTransaction`): `accounts.role`, `officer_careers.issued_vehicle` and `trucker_careers.parked_rig` change together with the kept seat, and a repeat is a no-op. Until it is committed the driver gets no snapshot and, reconnecting, no welcome, so no shift is shown started or ended that the database might not keep; if the process dies first, the shift stays as the careers had it. The seat keeps the shift (`duty`: the vehicle, and the truck's tank as it was parked), so a restart brings the driver back on duty where they were (at the desk if they were standing at it) and ending the shift gives back the same tank. On restore the careers decide: a kept seat that disagrees with `accounts.role` follows the careers. Joining a world that kept no seat for the account (a fresh world) puts an officer whose shift the careers record back on duty at the desk with a full tank, since only the seat keeps the tank. There is no other way to change career, so reconnecting or reopening the desk never offers a free one.
+
+## Patrol controls (#61)
+
+An officer on duty drives the patrol car with the ordinary controls, unchanged: `speed`, `brake`, `lane` (within the running lanes, as for everyone), `waypoint`. Three more controls are theirs alone (`src/sim/patrol.ts`):
+
+| Control | What it does | Refused when |
+| --- | --- | --- |
+| `lights` (`on`) | The emergency lights | the state would not change (`the lights are already on`) |
+| `siren` (`on`) | The siren; switching the lights off silences it | the lights are off (`turn the lights on first`), or no change |
+| `move` (`m`: `shoulder`, `emergency`, `uturn`, `contraflow`, `rejoin`) | A patrol manoeuvre: onto the hard shoulder, into the emergency lane, a U-turn, travel against traffic, or back into normal running | not driving (at the desk, docked, pulled over, at a pump or bay), crashed, the lights off (except `rejoin`), or the road does not allow it now |
+
+Each is refused to anyone who is not an officer on duty in the department vehicle issued at HQ (`only an officer on duty can use police controls`, `not in a department vehicle`), with `illegal` and the reason, and changes nothing. Fields are exact: anything else in the control is refused by the parser, and naming a car (`vehicle`, `rig`, ...) is `forbidden-field`.
+
+The lights and siren are part of the ship, so every driver sees the same: `flags` carries `beacons` (32) and `siren` (4) for other drivers' rigs, and the officer's own record shows them as the authority set them (the client does not predict them). They go off when the shift ends and when the car is held off the road (a disconnect); they are not kept across a restart.
+
+A manoeuvre is decided in two steps, both on the authority, in the tick the control is due. The authority checks who may ask (above). The gameplay layer's rules, installed as `Sim.patrolMoves` (`PatrolMoveRules`), then `check` whether the road allows it now (occupied space, a junction or barrier, a transition the road does not allow: the refusal's reason) and `apply` it through the ordinary traffic model. The rules are `PatrolRules` (`src/sim/patrol-rules.ts`), described in [patrol-driving.md](patrol-driving.md); in a world without rules every manoeuvre is refused (`patrol manoeuvres are not available yet`). A manoeuvre that moves the car outright rather than along the road shows to its driver as a reset (a new `epoch`), so the rules move it by driving, not by placing it.
 
 ## Prediction and correction (#36)
 

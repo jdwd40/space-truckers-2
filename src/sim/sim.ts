@@ -6,12 +6,14 @@
  * driver's fields. The solo game wraps one `Sim` with one driver in `WorldScene`; a headless host adds as many as it likes.
  */
 import { Network, Seg, Trans, Services, Station, Stop, LW, Route, Layby, Goal, PASS_THROUGH_DWELL, ROUTE_POLICIES, type RouteOption, type RoutePolicy, type PoliceHQ } from '../network';
-import { Traffic, Veh, type PlayerCtl, type View } from '../traffic';
+import { Traffic, Veh, isAcross, type PlayerCtl, type View } from '../traffic';
 import { Incidents, type Incident } from '../incidents';
 import { Roadworks } from '../roadworks';
 import { calculateHandling, calculateServiceBrake } from '../handling';
 import { Rng, type RandomSource } from './rng';
 import type { HQDesk } from './fleet';
+import { PATROL_CAR, type PatrolMoveRules } from './patrol';
+import { PatrolRules, keepsStrip, onStrip, stripLimit } from './patrol-rules';
 import { edgeS, STATION_R } from './dock';
 import { SPEEDS, CLASSES, RANKS, FUEL_PRICE, PAX_MAX, PAX_PAY, CARGO, rankOf, money, tankMultOf, cabSpeedOf, cabAccelOf, type Job, type Upgrades } from './rules';
 
@@ -105,8 +107,8 @@ export type SimEvent =
 
 export type DriveState = 'drive' | 'docking' | 'docked' | 'pulled' | 'park' | 'parked' | 'fuel' | 'repair' | 'hq';
 
-/** police vehicles drive like the department's patrol cars (traffic.ts SPEC.police) */
-const PATROL = { cab: 28, w: 14, aMax: 135 };
+/** the department's patrol car: its size and handling are `PATROL_CAR` (src/sim/patrol.ts) */
+const PATROL = PATROL_CAR;
 /** a driver's own truck cab (traffic.ts SPEC.player) */
 const TRUCK = { cab: 26, w: 17 };
 
@@ -232,8 +234,10 @@ export class Driver implements PlayerCtl {
     if (v.state === 'crashed') return 0;
     if (this.pstate === 'docked' || this.pstate === 'fuel' || this.pstate === 'pulled' || this.pstate === 'parked' || this.pstate === 'repair' || this.pstate === 'hq') return 0;
     if (st.braking) return 0;
-    const cab = this.duty ? 1 : cabSpeedOf(st.up.cab);
+    const cab = this.duty ? PATROL.speed : cabSpeedOf(st.up.cab);
     let vd = SPEEDS[st.speedSet] * cab;
+    // against the traffic (#61): slowly, and only with the lights on
+    if (isAcross(v)) vd = v.beacons ? Math.min(vd, PATROL.contraSpeed) : 0;
     const seg = v.seg;
     if (seg.kind !== 'motorway') vd = Math.min(vd, SPEEDS[seg.limit] * cab);
     if (st.fuel <= 0) vd = Math.min(vd, SPEEDS[1]);
@@ -246,6 +250,8 @@ export class Driver implements PlayerCtl {
     if (this.pstate === 'park') { const z = v.seg.auxAt(v.s, 1); if (this.laybySlot) return this.laybySlot.s - v.s; if (z) return z.s1 - 20 - v.s; }
     if (v.seg.bay && !this.bayDone) return v.seg.bay.stopS - v.s;
     if (this.atHQLoop(v.seg) && !this.hqDone) return v.seg.hq!.stopS - v.s;
+    // on a reserved strip (#61): no further than where it ends or a slip road joins, short of which it waits for a gap
+    if (v.emergency && onStrip(v)) return stripLimit(v.seg, v.lane, v.s) - PATROL.holdShort;
     return Infinity;
   }
   obeySignal(_v: Veh, _st: Stop, state: 'G' | 'A' | 'R'): boolean { return (this.st.braking || this.autoHold) && state !== 'G'; }
@@ -336,6 +342,8 @@ export class Driver implements PlayerCtl {
     if (!d) return;
     this.duty = null;
     this.st.fuel = d.truckFuel;
+    // the patrol car goes back with its lights and siren off (#61)
+    this.veh.beacons = false; this.veh.siren = false; this.veh.emergency = false;
     this.sim.issueVehicle(this, 'truck');
     this.toast('Off duty — your truck is back, as you left it', '#7ff0c0', 3500);
     this.sfx('chime');
@@ -433,7 +441,7 @@ export class Driver implements PlayerCtl {
   /** Recompute from the unmodified cab, never from an already load-scaled limit. */
   applyUpgrades() {
     if (this.baseAMax <= 0) return;
-    if (this.duty) { Object.assign(this.veh, calculateHandling(PATROL.aMax, 1, 0)); return; }
+    if (this.duty) { Object.assign(this.veh, { aMax: PATROL.aMax, bComf: PATROL.bComf, maxBrake: PATROL.maxBrake }); return; }
     const job = this.st.job;
     const payload = job?.stage === 'deliver' ? CLASSES[job.cls].payloadTonnes : 0;
     Object.assign(this.veh, calculateHandling(this.baseAMax, cabAccelOf(this.st.up.cab), payload));
@@ -913,7 +921,8 @@ export class Driver implements PlayerCtl {
     if (this.atHQLoop(seg) && !this.hqDone && this.pstate === 'drive' && p.v < 3 && p.s > seg.hq!.stopS - 20 && p.state !== 'crashed') this.openHQ(seg.hq!);
     // docking
     const dS = this.sim.dockS.get(seg);
-    if (dS !== undefined && this.pstate === 'drive' && p.s > dS - 1300) {
+    // (never against the traffic, #61: that section is only where the car is indexed, not the road it is on)
+    if (dS !== undefined && this.pstate === 'drive' && p.s > dS - 1300 && !isAcross(p)) {
       this.pstate = 'docking';
       this.toast(`Docking at ${seg.arrStation!.name}…`, '#9fe9ff', 2500);
     }
@@ -932,7 +941,10 @@ export class Driver implements PlayerCtl {
     if (seg.kind === 'motorway' && (p.lane >= seg.lanes || p.lane < 0) && Math.abs(p.lat - p.targetLat()) < 2) {
       const side = p.lane < 0 ? -1 : 1;
       const z = seg.auxAt(p.s, side);
-      if (z && z.type === 'layby' && this.pstate === 'drive' && !this.leavingLayby) {
+      // a patrol car on the shoulder (#61) drives past a lay-by, and keeps the strip while its lights are on and the
+      // strip carries on; otherwise it heads back into the running lanes like any ship out of an aux lane
+      if (keepsStrip(p)) { /* stays where it is */ }
+      else if (z && z.type === 'layby' && this.pstate === 'drive' && !this.leavingLayby && !p.emergency) {
         this.pstate = 'park';
         this.laybySlot = z.slots!.find((sl) => !sl.occ && sl.s > p.s + 40) ?? null;
         if (this.laybySlot) this.laybySlot.occ = p;
@@ -942,7 +954,11 @@ export class Driver implements PlayerCtl {
         traffic.ask(p, side > 0 ? seg.lanes - 1 : 0, true);
         if (this.sim.rng.next() < 0.02) this.hint('auto-merge', 'Your rig merges back into traffic automatically when a gap opens.');
       }
-    } else if (p.lane < seg.lanes && p.lane >= 0) this.leavingLayby = false;
+    } else if (p.lane < seg.lanes && p.lane >= 0) {
+      this.leavingLayby = false;
+      // back in the running lanes with no strip asked for: the manoeuvre is over (#61)
+      if (p.emergency && (p.pend === null || (p.pend >= 0 && p.pend < seg.lanes))) p.emergency = false;
+    }
     if (this.pstate === 'park' && p.v < 3 && this.extraGap(p) < 30) {
       this.pstate = 'parked'; s.braking = true; s.speedSet = 0;
       const lb = net.laybys.find((l) => l.seg === seg && p.s >= l.aux.s0 - 20 && p.s <= l.aux.s1 + 20);
@@ -961,7 +977,8 @@ export class Driver implements PlayerCtl {
     this.policeCool -= dt;
     // speed enforcement
     this.limit = seg.limitAt(p.s);
-    const over = seg.kind === 'motorway' && p.v > SPEEDS[this.limit] * cabSpeedOf(s.up.cab) + 24 && p.lane < seg.lanes && p.lane >= 0;
+    // an officer on duty is not warned or stopped for speed (#61)
+    const over = !this.duty && seg.kind === 'motorway' && p.v > SPEEDS[this.limit] * cabSpeedOf(s.up.cab) + 24 && p.lane < seg.lanes && p.lane >= 0;
     this.overT = over ? this.overT + dt : 0;
     this.overWarnT -= dt;
     if (over && this.overWarnT <= 0 && this.overT > 0.8) {
@@ -1082,6 +1099,11 @@ export class Sim {
   legalRoutes: Record<string, { time: number; distance: number }> = {};
   /** world time, seconds */
   clk = 0;
+  /**
+   * The road mechanics of patrol manoeuvres (#61), installed by the gameplay layer; null refuses every manoeuvre. Who
+   * may ask is the authority's to check (`src/sim/patrol.ts`).
+   */
+  patrolMoves: PatrolMoveRules | null = null;
   /** events that belong to the world rather than one driver (a lay-by refilling) */
   events: SimEvent[] = [];
   /** where job boards come from when the world has a market (the authority's freight, #57); null for the solo board */
@@ -1107,6 +1129,10 @@ export class Sim {
       bump: (rig, fee, atFault, _o, saved) => this.driverOf(rig)?.onBump(fee, atFault, saved),
     });
     this.computeCosts();
+    // the road mechanics of patrol manoeuvres (#61); who may ask is the authority's to decide
+    this.patrolMoves = new PatrolRules(this);
+    // a car against the traffic that meets a ship head on: both are stopped, and the officer hears of it
+    this.traffic.onHeadOn = (rig) => this.driverOf(rig)?.onBump(0, true, false);
   }
 
   /** the driver whose rig this is */
@@ -1161,7 +1187,8 @@ export class Sim {
     if (d.held) return;
     const v = d.veh, tr = this.traffic;
     d.held = true;
-    v.v = 0; v.pend = null;
+    // a rig off the road shows nothing: a patrol car's lights and siren go off (#61)
+    v.v = 0; v.pend = null; v.beacons = false; v.siren = false;
     tr.vs = tr.vs.filter((x) => x !== v);
     tr.players = tr.players.filter((x) => x !== v);
     v.seg.veh = v.seg.veh.filter((x) => x !== v);
