@@ -132,6 +132,8 @@ export class Driver implements PlayerCtl {
    */
   held = false;
   /** why the docks refuse this ship for now (wanted by the police, #69), in plain words; null when they do not */
+  /** the most the engine gives while the police's immobiliser has hold of it (#70); null otherwise */
+  capV: number | null = null;
   noDock: string | null = null;
   private dockTold = false;
   /** standing at the door of a dock that refuses this ship */
@@ -254,6 +256,7 @@ export class Driver implements PlayerCtl {
     if (st.braking) return 0;
     const cab = this.duty ? driveOf(this.duty.vehicle).speed : cabSpeedOf(st.up.cab);
     let vd = SPEEDS[st.speedSet] * cab;
+    if (this.capV !== null) vd = Math.min(vd, this.capV);
     // against the traffic (#61): slowly, and only with the lights on
     if (isAcross(v)) vd = v.beacons ? Math.min(vd, PATROL.contraSpeed) : 0;
     const seg = v.seg;
@@ -1055,7 +1058,12 @@ export class Driver implements PlayerCtl {
     this.hazardMsg = '';
     if (seg.kind === 'motorway' && p.state !== 'crashed') {
       const hz = inc.hazardAhead(seg, p.s);
-      if (hz?.inc.kind === 'roadworks') {
+      // a police roadblock (#70) is a lane closure like roadworks, with its own words
+      const police = (hz?.inc as { kind?: string } | undefined)?.kind === 'roadblock' ? (hz!.inc as unknown as { dir: number; sign: string }) : null;
+      if (police) {
+        if (p.lane >= 0 && p.lane < seg.lanes && inc.laneBlockedAhead(seg, p.lane, p.s, 2200)) this.hazardMsg = `🚔 Police roadblock: your lane is closed ahead — press ${police.dir < 0 ? 'A to move left' : 'D to move right'}`;
+        else this.hazardMsg = `🚔 ${police.sign}`;
+      } else if (hz?.inc.kind === 'roadworks') {
         const site = hz.inc;
         if (p.lane >= 0 && p.lane < seg.lanes && inc.laneBlockedAhead(seg, p.lane, p.s, 2200)) this.hazardMsg = `🚧 Your lane closes ahead — press ${site.dir < 0 ? 'A to move left' : 'D to move right'}`;
         else this.hazardMsg = `🚧 Roadworks — ${site.sign}`;
@@ -1095,6 +1103,7 @@ export class Driver implements PlayerCtl {
     const hz = seg.kind === 'motorway' && p.state !== 'crashed' ? this.inc.hazardAhead(seg, p.s) : null;
     if (hz && hz.d < 2200 && (!next || d > hz.d + 500)) {
       const open = Array.from({ length: seg.lanes }, (_, i) => !hz.lanes.includes(i));
+      if ((hz.inc as { kind?: string }).kind === 'roadblock') return { title: 'Police roadblock ahead', sub: (hz.inc as unknown as { sign: string }).sign, dist: hz.d, arrow: 'warn', lanes: open, aux: 0, remain: total };
       if (hz.inc.kind === 'roadworks') return { title: 'Roadworks ahead', sub: hz.inc.sign, dist: hz.d, arrow: 'warn', lanes: open, aux: 0, remain: total };
       return { title: hz.inc.kind === 'accident' ? 'Accident ahead' : 'Breakdown ahead', sub: 'Police cordon — use an open lane', dist: hz.d, arrow: 'warn', lanes: open, aux: 0, remain: total };
     }
