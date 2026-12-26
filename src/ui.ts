@@ -248,11 +248,13 @@ export class UIScene extends Phaser.Scene {
     const rz = this.add.zone(W - 264 * u, 80 * u, 250 * u, 46 * u).setOrigin(0).setInteractive();
     rz.on('pointerdown', (_p: unknown, _x: unknown, _y: unknown, ev: Phaser.Types.Input.EventData) => { ev?.stopPropagation?.(); sfx.init(); radio.start(); radio.next(); });
     R.add(rz);
+    const bar = uprightPhone(W, H) ? driveBarLayout(W, H) : null;
     // lane buttons
     this.laneBtns = [];
     const ly = H - 64 * u;
     for (const d of [-1, 1]) {
-      const b = this.btn((d < 0 ? 70 : 186) * u, ly, 100 * u, 84 * u, '', 34, () => bus.emit('lane', d));
+      const q = bar?.lanes[d < 0 ? 0 : 1];
+      const b = this.btn(q ? q.x + q.w / 2 : (d < 0 ? 70 : 186) * u, q ? q.y + q.h / 2 : ly, q ? q.w : 100 * u, q ? q.h : 84 * u, '', 34, () => bus.emit('lane', d));
       const ag = this.add.graphics();
       ag.fillStyle(0xffffff, 1);
       ag.fillTriangle(d * 20 * u, 0, -d * 12 * u, -20 * u, -d * 12 * u, 20 * u);
@@ -260,10 +262,11 @@ export class UIScene extends Phaser.Scene {
       b.c.add(ag);
       R.add(b.c); this.laneBtns.push(b);
     }
-    R.add(this.txt(128 * u, ly - 58 * u, 'CHANGE LANE  (A / D)', 11, '#bcd2ff', true, [0.5, 0.5]));
+    // an upright phone has no keys to name and no room for the caption: the patrol buttons stand there
+    if (!bar) R.add(this.txt(128 * u, ly - 58 * u, 'CHANGE LANE  (A / D)', 11, '#bcd2ff', true, [0.5, 0.5]));
     // sat-nav
-    const NR = Math.round(112 * u);
-    this.navC = { x: W - 22 * u - NR, y: H - 22 * u - NR, R: NR };
+    const NR = bar ? bar.nav.R : Math.round(112 * u);
+    this.navC = bar ? bar.nav : { x: W - 22 * u - NR, y: H - 22 * u - NR, R: NR };
     this.world.setNavRect(this.navC.x - NR, this.navC.y - NR, NR * 2);
     const key = 'navhole' + NR;
     if (!this.textures.exists(key)) {
@@ -292,11 +295,11 @@ export class UIScene extends Phaser.Scene {
     this.navTitle = btxt(this.banner.x + 92 * bu, this.banner.y + 12 * bu, 18, '#ffffff'); R.add(this.navTitle);
     this.navSub = btxt(this.banner.x + 92 * bu, this.banner.y + 38 * bu, 13, '#9fe9ff', false); R.add(this.navSub);
     this.navDist = btxt(this.banner.x + 44 * bu, this.banner.y + 90 * bu, 15, '#ffe27a', true, [0.5, 0.5]); R.add(this.navDist);
-    const bar = uprightPhone(W, H) ? driveBarLayout(W, H, this.banner.y + this.banner.h) : null;
     this.buildDriveBar(bar);
-    this.buildPatrol(ly - 72 * u, bar?.row);
+    this.buildPatrol(bar ? bar.patrolBottom : ly - 72 * u);
     // warning chip
-    this.warnBox = this.add.container(W / 2, H - 136 * u);
+    // on an upright phone the bottom is all controls: the chip goes under the sat-nav banner
+    this.warnBox = this.add.container(W / 2, bar ? this.banner.y + this.banner.h + 22 : H - 136 * u);
     const wg = this.add.graphics();
     wg.fillStyle(0x6a1820, 0.95); wg.fillRoundedRect(-200 * u, -18 * u, 400 * u, 36 * u, 18 * u);
     wg.lineStyle(2 * u, 0xff6b6b, 1); wg.strokeRoundedRect(-200 * u, -18 * u, 400 * u, 36 * u, 18 * u);
@@ -335,16 +338,16 @@ export class UIScene extends Phaser.Scene {
       const lx = bar.limit.x + bar.limit.w / 2, ly = bar.limit.y + bar.limit.h / 2, r = bar.limit.w / 2;
       this.limitG = this.add.graphics(); R.add(this.limitG);
       this.limitG.fillStyle(0xffffff, 1); this.limitG.fillCircle(lx, ly, r);
-      this.limitG.lineStyle(4, 0xd83a32, 1); this.limitG.strokeCircle(lx, ly, r - 3);
-      this.limitT = this.txt(lx, ly + 1, '5', 16, '#1a1d26', true, [0.5, 0.5]).setFontSize(16); R.add(this.limitT);
-      R.add(this.txt(lx, ly + r + 1, 'LIMIT', 9, '#bcd2ff', true, [0.5, 0]).setFontSize(9));
+      this.limitG.lineStyle(3, 0xd83a32, 1); this.limitG.strokeCircle(lx, ly, r - 2);
+      this.limitT = this.txt(lx, ly + 1, '5', 13, '#1a1d26', true, [0.5, 0.5]).setFontSize(13); R.add(this.limitT);
       const at = (q: Rect, label: string, px: number, run: () => void, fill?: number, stroke?: number) => {
         const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, px, run, fill, stroke);
         b.t.setFontSize(px); R.add(b.c); return b;
       };
       this.speedBtns = bar.speeds.map((q, i) => at(q, String(i + 1), 20, () => bus.emit('speed', i + 1)));
       this.brakeBtn = at(bar.brake, 'BRAKE', 14, () => bus.emit('brake'), 0x5a1f28, 0xff6b6b);
-      this.speedT = this.txt(bar.readout.x, bar.readout.y, '', 11, '#dfe9ff', true, [0.5, 0.5]).setFontSize(11); R.add(this.speedT);
+      const t = bar.readout;
+      this.speedT = this.txt(t.x + t.w / 2, t.y + t.h / 2, '', 9, '#dfe9ff', true, [0.5, 0.5]).setFontSize(9).setAlign('center').setLineSpacing(-1); R.add(this.speedT);
       return;
     }
     const by = H - 52 * u;
@@ -378,7 +381,7 @@ export class UIScene extends Phaser.Scene {
    * The patrol panel (#61), above the lane buttons: lights and siren toggles, the manoeuvres, and a state line. Bigger on a
    * narrow portrait screen, where the HUD scale bottoms out, so every button stays a finger's size.
    */
-  private buildPatrol(bottom: number, speedRow?: Rect) {
+  private buildPatrol(bottom: number) {
     const W = this.scale.width, H = this.scale.height, u = this.u;
     const pu = this.patrolU = W < H * 0.8 ? Math.max(u, 0.85) : u;
     const pad = 8 * pu, pw = 236 * pu, x0 = 20 * u, rowH = 46 * pu, gap = 6 * pu, headH = 26 * pu;
@@ -394,7 +397,7 @@ export class UIScene extends Phaser.Scene {
     };
     if (phone) {
       // no panel on a phone: the buttons alone, clear of the car and the road beside it, and each says its own state
-      const portrait = W < H, L = patrolPhoneLayout(W, H, { bottom: bottom - (portrait ? 14 : 0), navLeft: this.navC.x - this.navC.R, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y, speedRow });
+      const portrait = W < H, L = patrolPhoneLayout(W, H, { bottom: bottom - (portrait && !uprightPhone(W, H) ? 14 : 0), navLeft: this.navC.x - this.navC.R, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y });
       const at = (q: Rect, label: string, size: number, run: () => void) => {
         const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, size, run);
         b.t.setAlign('center').setWordWrapWidth(q.w - 8);
@@ -711,7 +714,8 @@ export class UIScene extends Phaser.Scene {
     }
     const p = w.player;
     const sp = `${Math.round(p.v * 4.5)} km/h` + (G.braking ? (w.autoHold ? ' · waiting for green' : ' · braking') : G.speedSet ? ` · cruise ${G.speedSet}` : '');
-    set('sp', sp, this.speedT);
+    // between an upright phone's controls there is only room for it on two lines (#97)
+    set('sp', uprightPhone(this.scale.width, this.scale.height) ? sp.replace(' · ', '\n') : sp, this.speedT);
     this.updatePatrol();
     // mute
     const mk = G.muted ? 'm' : 'u';
