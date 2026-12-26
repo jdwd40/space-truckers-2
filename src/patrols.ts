@@ -328,7 +328,9 @@ export class Patrols implements WorldSystem, Responders {
     for (const u of this.units) {
       // (a pursuit unit caught in a crash or stopped for good is no longer on it; one whose way leads through a station
       // is out of sight there for a moment and still on it when it comes out)
-      if (u.task === 'pursuit' && u.veh && !u.veh.dead && u.veh.state !== 'drive') u.task = 'patrol';
+      // (its ship is cleared with it: left with its siren, its haste and its old destination, it drove on to a sighting
+      // long after the pursuit)
+      if (u.task === 'pursuit' && u.veh && !u.veh.dead && u.veh.state !== 'drive') this.giveBack(u.id);
       if (u.phase !== 'road') continue;
       if (u.veh) {
         if (u.veh.dead) this.offRoad(u, now);
@@ -481,6 +483,8 @@ export class Patrols implements WorldSystem, Responders {
     this.world.traffic.reroute(v);
     return u.id;
   }
+  /** the units on a pursuit now */
+  onPursuit(): string[] { return this.units.filter((u) => u.task === 'pursuit').map((u) => u.id); }
   /** whether the unit `id` is still on the pursuit it was taken for (it may be out of sight at a station for a moment) */
   holds(id: string): boolean { const u = this.units.find((x) => x.id === id); return !!u && u.task === 'pursuit'; }
   /**

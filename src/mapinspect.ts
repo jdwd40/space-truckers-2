@@ -34,7 +34,7 @@ export function describe(info: Inspection): { title: string; sub: string; lines:
     return { title: info.name, sub: info.where ?? FACILITY_NAME[info.facility], lines: info.services };
   }
   const where = `${info.carriageway}${info.towards ? ` towards ${info.towards}` : ''}`;
-  const title = info.kind === 'roadworks' ? 'Roadworks' : info.incident === 'accident' ? 'Accident' : 'Breakdown';
+  const title = info.kind === 'roadworks' ? 'Roadworks' : info.incident === 'accident' ? 'Accident' : info.incident === 'roadblock' ? 'Police roadblock' : 'Breakdown';
   return { title, sub: where, lines: [info.status, `${info.open.length} of ${info.lanes} lanes open`] };
 }
 

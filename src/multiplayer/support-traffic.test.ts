@@ -138,6 +138,53 @@ describe('AI units on a pursuit', () => {
   }, 300_000);
 });
 
+describe('units that are no longer wanted on a pursuit', () => {
+  it('a driver who goes away keeps none: they go back to their beats at once, and are taken again when the driver is back', () => {
+    const w = world();
+    wanted(w, 4);
+    const id = P(w)!.id, drive = () => { tail(w)(); w.bob.driver.st.speedSet = 3; w.bob.driver.st.braking = false; };
+    w.net.run(20, 1 / 30, drive);
+    const had = [...w.a.support.unitsOf(id)];
+    expect(had.length).toBeGreaterThan(0);
+    w.net.disconnect('b1');
+    w.net.run(2, 1 / 30, tail(w));
+    expect(P(w)).toMatchObject({ away: true });
+    expect(w.a.support.unitsOf(id)).toEqual([]);
+    expect(units(w).filter((u) => u.task === 'pursuit')).toEqual([]);
+    for (const u of had) { const v = w.a.patrols.vehOf(u); if (v) expect(v).toMatchObject({ siren: false, haste: 1, target: null }); }
+    // gone for good (the grace period is long past): still none
+    w.net.run(60, 1 / 10, tail(w));
+    expect(units(w).filter((u) => u.task === 'pursuit')).toEqual([]);
+    // back: help comes afresh by the level
+    w.net.connect('b1', 'bob', { station: 'kestrel', rttMs: 60 });
+    w.net.run(12, 1 / 30);
+    if (P(w)?.state === 'wanted' && !P(w)!.away) expect(w.a.support.unitsOf(id).length).toBeGreaterThan(0);
+  }, 600_000);
+
+  it('a unit caught in a crash is off the pursuit with its ship cleared, and one that nothing claims goes back too', () => {
+    const w = world();
+    wanted(w, 4);
+    const id = P(w)!.id, drive = () => { tail(w)(); w.bob.driver.st.speedSet = 3; w.bob.driver.st.braking = false; };
+    w.net.run(20, 1 / 30, drive);
+    const u = w.a.support.unitsOf(id).find((x) => w.a.patrols.vehOf(x))!;
+    expect(u).toBeDefined();
+    const v = w.a.patrols.vehOf(u)!;
+    expect(v).toMatchObject({ siren: true });
+    v.state = 'crashed';
+    w.net.run(0.2, 1 / 30, drive);
+    expect(units(w).find((x) => x.id === u)!.task).toBe('patrol');
+    expect(v).toMatchObject({ siren: false, haste: 1, target: null });
+    expect(w.a.support.unitsOf(id)).not.toContain(u);
+    // a unit marked as on a pursuit that no pursuit has (as a restart could leave it): back to its beat within a tick
+    v.state = 'drive';
+    const stray = units(w).find((x) => x.task === 'patrol' && x.veh && !w.a.support.unitsOf(id).includes(x.id))!;
+    stray.task = 'pursuit'; stray.veh!.siren = true; stray.veh!.haste = 1.3;
+    w.net.run(0.1, 1 / 30, drive);
+    expect(stray.task).toBe('patrol');
+    expect(stray.veh).toMatchObject({ siren: false, haste: 1 });
+  }, 600_000);
+});
+
 describe('a roadblock in traffic', () => {
   it('keeps the closed lanes clear, lets traffic through the open one, and the road recovers once it is down', () => {
     /** the same chase with the roadblock asked for or not: civilian traffic round where it stands, stage by stage */

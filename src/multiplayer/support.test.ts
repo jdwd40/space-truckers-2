@@ -208,6 +208,40 @@ describe('a roadblock', () => {
     expect(w.B.v).toBeGreaterThan(300);
   }, 120_000);
 
+  it('gives way to an accident beside it: it is called off before it goes up, taken down at once when it stands, and both are told', () => {
+    for (const when of ['notice', 'standing'] as const) {
+      const w = world();
+      wanted(w, 4);
+      const id = P(w)!.id;
+      expect(send(w, w.ca, { k: 'support', do: 'roadblock', id })).toBe(true);
+      const b = w.a.support.roadblockOf(id)!;
+      put(w.ada.driver, w.seg, 30000, 1, 0, 0); w.ada.driver.st.braking = true;
+      put(w.bob.driver, w.seg, w.B.s, 1, 0, 0); w.bob.driver.st.braking = true;
+      if (when === 'standing') { w.net.run(SUPPORT.blockInS + 1); expect(blocksOn(w.a)).toHaveLength(2); expect(w.a.sim.net.closures()).toMatchObject([{ kind: 'incident', incident: 'roadblock', status: b.sign, closed: b.lanes, open: b.open }]); }
+      // a crash in the lane left open
+      w.ca.driver.events.length = 0; w.cb.driver.events.length = 0;
+      // (as a collision makes one: wherever it happens, with no regard for what stands near)
+      const wreck = npc(w.a.sim, b.seg, b.s0 + 100, b.open[0], 'rig', 0), scene = w.a.sim.inc as unknown as { create(k: string, seg: unknown, cas: Veh[], withPlayer: boolean): unknown; crash(v: Veh): void };
+      scene.create('accident', b.seg, [wreck], false); scene.crash(wreck);
+      w.net.run(1);
+      expect(w.a.support.roadblockOf(id)).toBeNull();
+      expect(blocksOn(w.a)).toEqual([]);
+      expect(w.a.support.stats.blocksCleared).toBe(1);
+      const said = when === 'standing' ? /roadblock on Polar Express is taken down: the road is needed for an incident/ : /roadblock on Polar Express is called off: the road is needed for an incident/;
+      expect(toasts(w.ca).some((m) => said.test(m))).toBe(true);
+      expect(toasts(w.cb).some((m) => said.test(m))).toBe(true);
+      expect(help(w.ca)).toMatchObject({ roadblock: null });
+      expect(w.cb.roadblocks).toEqual([]);
+      // the road keeps the lanes the accident leaves it: not every lane is shut
+      // and it does not come back; once the cordon is up the accident has its own lane shut and no other
+      w.net.run(SUPPORT.blockInS + 20);
+      expect(blocksOn(w.a)).toEqual([]);
+      const shut = new Set(b.seg.blocks.map((k) => k.lane));
+      expect([...shut]).toEqual([b.open[0]]);
+      expect(P(w)).toMatchObject({ state: 'wanted' });
+    }
+  }, 240_000);
+
   it('the suspect coming through it is seen there, and has to use the open lane', () => {
     const w = world();
     wanted(w, 4);
@@ -236,7 +270,7 @@ describe('a roadblock', () => {
 });
 
 describe('the immobiliser', () => {
-  it('slows the ship to a crawl after its notice, never to a halt in a lane; with a patrol car beside, the driver is stopped', () => {
+  it('slows the ship to a crawl after its notice, never to a halt in a lane; beside a patrol car it holds until the driver has pulled over, and the stop then stays open', () => {
     const w = world({ car: 'interceptor' });
     wanted(w, 3);
     const id = P(w)!.id;
@@ -263,16 +297,80 @@ describe('the immobiliser', () => {
     // never a dead halt in a running lane
     expect(least).toBeGreaterThan(SUPPORT.crawl - 10);
     expect(w.B.lane).toBe(1);
-    // crawling with the patrol car beside: stopped, through the stop it refused, and fleeing is charged once
-    expect(P(w)).toBeDefined();
-    w.net.run(SUPPORT.immobStopS, 1 / 30, () => { tail(w, w.B)(); if (!P(w)) { w.bob.driver.st.braking = true; return true; } return undefined; });
-    expect(P(w)).toBeUndefined();
+    // crawling with the patrol car beside: caught. The hold now stays past its 20 s, and the driver is told to pull over;
+    // nothing is opened on a ship still moving in a lane
+    w.cb.driver.events.length = 0;
+    w.net.run(SUPPORT.immobStopS + SUPPORT.immobS, 1 / 30, tail(w, w.B));
+    expect(P(w)).toMatchObject({ state: 'wanted', level: 3 });
+    expect(toasts(w.cb)).toContain('Engine immobiliser: pull over and stop');
+    expect(help(w.cb)).toMatchObject({ immobiliser: { caught: true, leftS: 0 }, cap: SUPPORT.crawl });
+    expect(w.bob.driver.capV).toBe(SUPPORT.crawl);
+    expect(w.B.v).toBeGreaterThan(SUPPORT.crawl - 10);
+    expect(rec(w)).toMatchObject({ state: 'refused' });
+    // on to the shoulder: still crawling on the way over, nothing left once across; at rest there, the stop opens
+    const n = w.seg.lanes;
+    let astride = 0;
+    expect(runUntil(w, 40, () => { if (!P(w)) w.bob.driver.st.braking = true; return !P(w); }, () => {
+      tail(w, w.B)();
+      if (w.B.lane < n && w.B.pend === null) w.bob.driver.laneChange(1);
+      if (w.B.lane >= n && Math.abs(w.B.lat - w.seg.laneLat(n)) > 3 && w.bob.driver.capV === 0) astride++;
+    })).toBe(true);
+    expect(astride).toBe(0);
+    expect(w.B.lane).toBe(n);
+    expect(w.B.v).toBeLessThanOrEqual(SUPPORT.restV);
+    expect(Math.abs(w.B.lat - w.seg.laneLat(n))).toBeLessThan(3);
     expect(last(w)).toMatchObject({ how: 'stopped', charge: 300 });
+    expect(last(w).p.level).toBe(3);
     expect(rec(w)).toMatchObject({ id: 1, state: 'stopped', officer: 'a1' });
-    // and its hold is gone with the pursuit
-    w.net.run(0.5);
+    // and it stays open: seconds later the driver is still stopped there, not wanted again a level up, and has paid once
+    const money = w.bob.driver.st.money;
+    w.net.run(8, 1 / 30, tail(w, w.B));
+    expect(P(w)).toBeUndefined();
+    expect(w.a.pursuits.ended()).toHaveLength(1);
+    expect(rec(w)).toMatchObject({ id: 1, state: 'stopped' });
+    expect(w.a.stops.records()).toHaveLength(1);
+    expect(w.bob.driver.st.money).toBe(money);
+    // its hold is gone with the pursuit
     expect(w.bob.driver.capV).toBeNull();
     expect(w.cb.driver.capV).toBeNull();
+  }, 240_000);
+
+  it('a caught driver who brakes in the lane instead is not stopped there by it, and one the patrol car leaves is let go', () => {
+    const w = world({ car: 'interceptor' });
+    wanted(w, 3);
+    expect(send(w, w.ca, { k: 'support', do: 'immobilise', id: P(w)!.id })).toBe(true);
+    w.net.run(SUPPORT.immobInS + 8 + SUPPORT.immobStopS, 1 / 30, tail(w, w.B));
+    expect(help(w.cb)).toMatchObject({ immobiliser: { caught: true } });
+    // at rest in a running lane, with a shoulder beside it: the immobiliser opens no stop there
+    w.bob.driver.st.braking = true;
+    w.net.run(6, 1 / 30, tail(w, w.B));
+    expect(w.B.v).toBe(0);
+    expect(w.B.lane).toBe(1);
+    expect(P(w)).toMatchObject({ state: 'wanted' });
+    expect(help(w.cb)).toMatchObject({ immobiliser: { caught: true }, cap: SUPPORT.crawl });
+    // the patrol car drives off: after a few seconds the ship is its own again
+    put(w.ada.driver, w.seg, w.B.s + 3000, 1, 0, 0); w.ada.driver.st.braking = true;
+    w.net.run(SUPPORT.immobLoseS + 1);
+    expect(P(w)).toMatchObject({ state: 'wanted' });
+    expect(help(w.cb)).toMatchObject({ immobiliser: null });
+    expect(w.bob.driver.capV).toBeNull();
+  }, 240_000);
+
+  it('going away waits nothing out: its clock stands still until the driver is back', () => {
+    const w = world({ car: 'interceptor' });
+    wanted(w, 3);
+    const id = P(w)!.id;
+    expect(send(w, w.ca, { k: 'support', do: 'immobilise', id })).toBe(true);
+    w.net.run(SUPPORT.immobInS + 2, 1 / 30, tail(w, w.B));
+    expect(w.bob.driver.capV).not.toBeNull();
+    w.net.disconnect('b1');
+    w.net.run(SUPPORT.immobS + 4);
+    expect(P(w)).toMatchObject({ away: true });
+    const cb = w.net.connect('b1', 'bob', { station: 'kestrel', rttMs: 60 });
+    w.net.run(1);
+    expect(P(w)).toMatchObject({ state: 'wanted', away: false });
+    expect(help(cb)!.immobiliser!.leftS).toBeGreaterThan(SUPPORT.immobS - 5);
+    expect(w.a.seat('b1')!.driver.capV).not.toBeNull();
   }, 240_000);
 
   it('with no patrol car beside it wears off; once for a pursuit, and not again anywhere for a while', () => {

@@ -30,7 +30,8 @@ export interface SupportView {
   /** a roadblock: the road and place, seconds until it is up (0 once it is), and seconds it then stands */
   roadblock: { road: string; x: number; y: number; inS: number; leftS: number } | null;
   /** the engine immobiliser: seconds until it takes hold (0 once it has), and seconds it then lasts */
-  immobiliser: { inS: number; leftS: number } | null;
+  /** `caught`: beside a patrol car at a crawl for long enough; it now holds, whatever `leftS` says, until the ship is at rest */
+  immobiliser: { inS: number; leftS: number; caught?: true } | null;
   /** the suspect only: the top speed the immobiliser leaves their ship now */
   cap?: number;
   /** an officer only: for each thing that can be asked for, null when it can be now, else why not in plain words */

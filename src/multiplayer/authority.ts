@@ -326,6 +326,7 @@ export class Authority {
     this.addSystem(this.pursuits);
     this.support = new Support({
       net, pursuits: this.pursuits, patrols: this.patrols,
+      casualties: () => this.sim.inc.list.filter((i) => !i.done).flatMap((i) => i.cas),
       officers: () => this.officers().map((o) => { const f = fleetVehicle(this.seats.get(o.key)?.driver.duty?.vehicle ?? ''); return { ...o, roadblock: !!f?.roadblock, immobiliser: !!f?.immobiliser }; }),
       cars: () => [...this.officers().filter((o) => o.road).map((o) => o.veh), ...this.patrols.states().map((u) => this.patrols.vehOf(u.id)).filter((v): v is Veh => !!v && !v.dead)],
       tell: (key, msg) => this.seats.get(key)?.ev.push({ kind: 'toast', msg, color: '#ffd27a', dur: 6000 }),

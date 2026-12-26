@@ -39,14 +39,16 @@ import { MERGE_ZONE, type Veh } from './traffic';
  * - `immobLevel`: the wanted level the immobiliser needs; `immobR`: how near the officer must be, on the same road;
  * - `immobInS`: the notice both get; `immobRate`: how fast the top speed falls, a second; `crawl`: what it falls to in a
  *   running lane; `immobS`: how long it lasts from taking hold;
- * - `immobStopS`: a human at a crawl with a patrol car within `PURSUIT.sightNear` this long has been stopped;
+ * - `immobStopS`: a human at a crawl with a patrol car within `PURSUIT.sightNear` this long is caught: the hold then
+ *   stays, whatever its time, until they are at rest, and only then are they stopped; `immobLoseS`: with no patrol car
+ *   that near for this long a caught ship is let go again; `restV`: at rest;
  * - `immobAgainS`: the time between two uses, for all officers and pursuits together.
  */
 export const SUPPORT = {
   units: [0, 0, 1, 2, 3, 3],
   retargetS: 3, tryS: 5, reached: 300, leadS: 10, waitAhead: 9000, waitPace: 0.55,
   blockLevel: 4, blockAhead: 3000, blockSpareS: 4, blockStep: 500, blockTries: 6, blockLen: 200, blockInS: 15, blockS: 90, blockAgainS: 120,
-  immobLevel: 3, immobR: 400, immobInS: 3, immobRate: 60, crawl: 40, immobS: 20, immobStopS: 12, immobAgainS: 180,
+  immobLevel: 3, immobR: 400, immobInS: 3, immobRate: 60, crawl: 40, immobS: 20, immobStopS: 12, immobLoseS: 5, restV: 3, immobAgainS: 180,
 } as const;
 
 /** a roadblock, as the road sees it: shaped like a roadworks site so traffic and guidance treat it as a lane closure */
@@ -54,7 +56,11 @@ export interface Roadblock {
   kind: 'roadblock'; seg: Seg; s0: number; s1: number; lanes: number[]; open: number[]; dir: -1 | 1; sign: string;
   pursuit: number; upMs: number; downMs: number; up: boolean; passed: boolean;
 }
-interface Immob { by: string; holdMs: number; endMs: number; v0: number; nearMs: number }
+interface Immob {
+  by: string; holdMs: number; endMs: number; v0: number; nearMs: number;
+  /** crawling beside a patrol car for long enough: it holds until the ship is at rest; and how long no patrol car has been near since */
+  caught: boolean; farMs: number;
+}
 interface Help {
   units: string[]; tryMs: number; sentMs: number;
   /** the units ahead of the suspect that are waiting to be caught up */
@@ -69,6 +75,8 @@ interface Help {
 export interface SupportOfficer { key: string; veh: Veh; road: boolean; roadblock: boolean; immobiliser: boolean }
 export interface SupportWorld {
   net: Network; pursuits: Pursuits; patrols: Patrols;
+  /** the ships of every accident and breakdown that is not yet cleared, from the moment it happens */
+  casualties(): Veh[];
   /** human officers on duty, and what their vehicle carries */
   officers(): SupportOfficer[];
   /** every patrol car on the road: officers' and the roster's */
@@ -78,6 +86,10 @@ export interface SupportWorld {
 }
 
 const offRunning = (v: Veh) => v.lane < 0 || v.lane >= v.seg.lanes;
+/** off the running lanes and across: in the strip, not on the way to it */
+const pulledOver = (v: Veh) => offRunning(v) && Math.abs(v.lat - v.seg.laneLat(v.lane)) < 3;
+/** whether there is somewhere beside the running lanes here to pull over to */
+const canPullOver = (v: Veh) => v.seg.kind === 'motorway' && (v.seg.admits(v.seg.lanes, 'stop') || v.seg.auxAt(v.s, 1)?.type === 'layby');
 
 export class Support implements WorldSystem {
   readonly name = 'support';
@@ -88,7 +100,7 @@ export class Support implements WorldSystem {
   private blockReadyMs = 0;
   private immobReadyMs = 0;
   /** for evidence */
-  readonly stats = { unitsTaken: 0, roadblocks: 0, immobilised: 0, refused: 0 };
+  readonly stats = { unitsTaken: 0, roadblocks: 0, immobilised: 0, refused: 0, blocksCleared: 0 };
 
   constructor(private readonly world: SupportWorld, private readonly nowMs: () => number) {}
 
@@ -105,6 +117,10 @@ export class Support implements WorldSystem {
     for (const p of this.world.pursuits.active()) if (p.state === 'wanted') on.set(p.id, p);
     // whatever belonged to a pursuit that is over goes with it, however it ended
     for (const id of [...this.help.keys()]) if (!on.has(id)) this.clear(id);
+    // a unit on a pursuit that no pursuit here has (after a restart, which keeps none of this): back to its beat
+    const claimed = new Set<string>();
+    for (const h of this.help.values()) for (const u of h.units) claimed.add(u);
+    for (const u of this.world.patrols.onPursuit()) if (!claimed.has(u)) this.world.patrols.giveBack(u);
     for (const p of on.values()) {
       const h = this.of(p.id), v = this.world.pursuits.vehicleOf(p.id);
       this.units(p, h, v, now);
@@ -120,7 +136,9 @@ export class Support implements WorldSystem {
   private units(p: Readonly<Pursuit>, h: Help, v: Veh | null, now: number): void {
     const patrols = this.world.patrols;
     for (const id of [...h.units]) if (!patrols.holds(id)) { patrols.giveBack(id); h.units = h.units.filter((x) => x !== id); h.waiting.delete(id); }
-    if (!v) return;
+    // the driver is away, for now or for good: nobody to look for, so the units go back, and are taken again by the
+    // level when the driver is back
+    if (!v) { for (const id of h.units) patrols.giveBack(id); h.units = []; h.waiting.clear(); h.goal = null; return; }
     const net = this.world.net, lead = () => net.place(v.seg, v.s + v.v * SUPPORT.leadS);
     const want = SUPPORT.units[Math.min(p.level, SUPPORT.units.length - 1)];
     // (never fewer once sent: the level only rises)
@@ -162,6 +180,16 @@ export class Support implements WorldSystem {
       this.blocksV++;
     }
     if (now >= b.downMs) { this.lift(h); return; }
+    // an accident, a breakdown or works beside it: the road needs every lane it has left and a way through for those
+    // coming to help, so it does not go up, and one that stands comes down at once
+    if (this.clash(b)) {
+      this.lift(h);
+      this.stats.blocksCleared++;
+      const msg = `The police roadblock on ${b.seg.road} is ${b.up ? 'taken down' : 'called off'}: the road is needed for an incident`;
+      if (p.target.kind === 'driver') this.world.tell(p.target.key, msg);
+      for (const o of this.world.officers()) this.world.tell(o.key, msg);
+      return;
+    }
     // the suspect comes through it: seen there, and through a closed lane is a further offence
     const was = h.was;
     if (b.up && !b.passed && v && was && v.seg === b.seg && was.seg === b.seg && was.s < b.s0 && v.s >= b.s0) {
@@ -170,6 +198,19 @@ export class Support implements WorldSystem {
       this.world.pursuits.sighted(p.id, 'roadblock', at);
       if (b.lanes.includes(v.lane) && v.v > PURSUIT.closedV) this.world.pursuits.offence(p.id, 'driving through a roadblock');
     }
+  }
+
+  /**
+   * An accident or breakdown, or another closure, within a merge's length of roadblock `b`, on its section or the ones
+   * beside it. A crash counts from the moment it happens: its cordon goes up later, and by then every lane was shut
+   */
+  private clash(b: Roadblock): boolean {
+    const lo = b.s0 - MERGE_ZONE, hi = b.s1 + MERGE_ZONE, prev = b.seg.prev;
+    const off = (seg: Seg): number | null => seg === b.seg ? 0 : seg === b.seg.next ? b.seg.len : seg === prev ? -prev.len : null;
+    for (const seg of [b.seg, b.seg.next, prev]) {
+      if (seg && seg.blocks.some((k) => k.inc !== b && k.s1 + off(seg)! > lo && k.s0 + off(seg)! < hi)) return true;
+    }
+    return this.world.casualties().some((c) => { const o = off(c.seg); return !c.dead && o !== null && c.s + o > lo && c.s - c.totLen + o < hi; });
   }
 
   private lift(h: Help): void {
@@ -184,25 +225,38 @@ export class Support implements WorldSystem {
   private immob(p: Readonly<Pursuit>, h: Help, v: Veh | null, now: number, ms: number): void {
     const i = h.immob;
     if (!i) return;
-    if (now >= i.endMs) { h.immob = null; return; }
-    if (now < i.holdMs || !v) return;
+    // (the driver is away: its clock stands still, so going away waits nothing out)
+    if (!v) { i.holdMs += ms; i.endMs += ms; return; }
+    if (!i.caught && now >= i.endMs) { h.immob = null; return; }
+    if (now < i.holdMs) return;
     if (!v.isPlayer) {
       // an AI ship gives in: it pulls over into the stop it refused
       h.immob = null;
       this.world.pursuits.halt(p.id);
       return;
     }
-    const crawling = v.v <= SUPPORT.crawl + 10 && this.world.cars().some((c) => Math.hypot(c.x - v.x, c.y - v.y) < PURSUIT.sightNear);
-    i.nearMs = crawling ? i.nearMs + ms : 0;
-    if (i.nearMs >= SUPPORT.immobStopS * 1000) { h.immob = null; this.world.pursuits.halt(p.id); }
+    const near = this.world.cars().some((c) => Math.hypot(c.x - v.x, c.y - v.y) < PURSUIT.sightNear);
+    if (!i.caught) {
+      i.nearMs = near && v.v <= SUPPORT.crawl + 10 ? i.nearMs + ms : 0;
+      if (i.nearMs < SUPPORT.immobStopS * 1000) return;
+      i.caught = true; i.farMs = 0;
+      if (p.target.kind === 'driver') this.world.tell(p.target.key, canPullOver(v) ? 'Engine immobiliser: pull over and stop' : 'Engine immobiliser: stop');
+    }
+    // caught: the hold stays for as long as a patrol car is beside them, and the stop opens once the ship is at rest,
+    // out of the running lanes wherever there is somewhere to pull over to. A stop opened on a ship still crawling in
+    // a lane was over in a tick: that is driving off
+    i.farMs = near ? 0 : i.farMs + ms;
+    if (i.farMs >= SUPPORT.immobLoseS * 1000) { h.immob = null; return; }
+    if (v.v <= SUPPORT.restV && (pulledOver(v) || !canPullOver(v))) { h.immob = null; this.world.pursuits.halt(p.id); }
   }
 
   /** the top speed the immobiliser leaves the suspect of pursuit `id` now; null when it has no hold */
   capOf(id: number): number | null {
     const i = this.help.get(id)?.immob, now = this.nowMs();
-    if (!i || now < i.holdMs || now >= i.endMs) return null;
+    if (!i || now < i.holdMs || (!i.caught && now >= i.endMs)) return null;
     const v = this.world.pursuits.vehicleOf(id);
-    if (v && offRunning(v)) return 0;
+    // (nothing once it is across in the strip: on the way over it still crawls, or it would stop astride the lane)
+    if (v && pulledOver(v)) return 0;
     return Math.max(SUPPORT.crawl, Math.round(i.v0 - SUPPORT.immobRate * (now - i.holdMs) / 1000));
   }
 
@@ -275,7 +329,7 @@ export class Support implements WorldSystem {
       if (suspect) this.world.tell(suspect, `Police roadblock ahead on ${at.seg.road} in ${SUPPORT.blockInS} s: one lane stays open`);
       return null;
     }
-    h.immob = { by: key, holdMs: now + SUPPORT.immobInS * 1000, endMs: now + (SUPPORT.immobInS + SUPPORT.immobS) * 1000, v0: Math.max(SUPPORT.crawl, v.v), nearMs: 0 };
+    h.immob = { by: key, holdMs: now + SUPPORT.immobInS * 1000, endMs: now + (SUPPORT.immobInS + SUPPORT.immobS) * 1000, v0: Math.max(SUPPORT.crawl, v.v), nearMs: 0, caught: false, farMs: 0 };
     h.immobUsed = true;
     this.immobReadyMs = now + SUPPORT.immobAgainS * 1000;
     this.stats.immobilised++;
@@ -294,7 +348,7 @@ export class Support implements WorldSystem {
     const out: SupportView = {
       units: h?.units.length ?? 0, unitsWanted: SUPPORT.units[Math.min(p.level, SUPPORT.units.length - 1)],
       roadblock: b && at ? { road: b.seg.road, x: Math.round(at.x), y: Math.round(at.y), inS: left(b.upMs), leftS: Math.min(SUPPORT.blockS, left(b.downMs)) } : null,
-      immobiliser: i ? { inS: left(i.holdMs), leftS: Math.min(SUPPORT.immobS, left(i.endMs)) } : null,
+      immobiliser: i ? { inS: left(i.holdMs), leftS: Math.min(SUPPORT.immobS, left(i.endMs)), ...(i.caught ? { caught: true as const } : {}) } : null,
     };
     if (officer) {
       const o = this.world.officers().find((x) => x.key === key) ?? null;
@@ -325,6 +379,6 @@ export class Support implements WorldSystem {
     this.blockReadyMs = 0; this.immobReadyMs = 0;
     this.blocksV++;
   }
-  /** the world has woken with its old traffic gone: units are back on their beats already */
-  wake(): void { for (const h of this.help.values()) h.units = h.units.filter((id) => this.world.patrols.holds(id)); }
+  /** the world has woken with its old traffic gone: every unit goes back, and is taken again by the level */
+  wake(): void { for (const h of this.help.values()) { for (const id of h.units) this.world.patrols.giveBack(id); h.units = []; h.waiting.clear(); h.goal = null; } }
 }

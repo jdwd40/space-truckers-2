@@ -113,7 +113,7 @@ export interface FacilityInspection { kind: 'facility'; id: string; name: string
  * a line saying so. (x, y) is its middle, for a marker; `extent` the closed stretch of each section it covers.
  */
 export interface ClosureInspection {
-  kind: 'roadworks' | 'incident'; incident?: 'breakdown' | 'accident';
+  kind: 'roadworks' | 'incident'; incident?: 'breakdown' | 'accident' | 'roadblock';
   road: string; carriageway: string; towards: string | null;
   lanes: number; closed: number[]; open: number[]; status: string;
   x: number; y: number; extent: { seg: Seg; s0: number; s1: number }[];
@@ -1135,9 +1135,9 @@ export class Network {
       const main = extent.reduce((a, b) => (b.s1 - b.s0 > a.s1 - a.s0 ? b : a)), mid = main.seg.path.at((main.s0 + main.s1) / 2);
       const roadworks = what.kind === 'roadworks';
       out.push({
-        kind: roadworks ? 'roadworks' : 'incident', ...(roadworks ? {} : { incident: what.kind === 'accident' ? 'accident' : 'breakdown' }),
+        kind: roadworks ? 'roadworks' : 'incident', ...(roadworks ? {} : { incident: what.kind === 'accident' ? 'accident' : what.kind === 'roadblock' ? 'roadblock' : 'breakdown' }),
         ...this.describeCarriageway(seg), lanes, closed, open,
-        status: roadworks && what.sign ? what.sign : closedLanesText(closed, lanes), x: mid.x, y: mid.y, extent,
+        status: (roadworks || what.kind === 'roadblock') && what.sign ? what.sign : closedLanesText(closed, lanes), x: mid.x, y: mid.y, extent,
       });
     }
     return out;
