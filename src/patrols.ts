@@ -139,6 +139,8 @@ export class Patrols implements WorldSystem, Responders {
   private readonly segIndex = new Map<Seg, number>();
   private readonly segBeats = new Map<Seg, number[]>();
   private readonly byStation = new Map<string, { arr: Seg[]; dep: Seg[]; goals: Goal[] }>();
+  /** the way from one station to the next by the posted limits, worked out once: the dock road out, the route and its kept time */
+  private readonly legs = new Map<string, { seg: Seg; route: Route; total: number } | null>();
   /** the next station on the way from one to another along beats */
   private readonly hop = new Map<string, string>();
   private readonly far = new Map<string, number>();
@@ -204,15 +206,32 @@ export class Patrols implements WorldSystem, Responders {
 
   private beatOf(a: string, b: string): number { return this.beats.findIndex((x) => (x.a === a && x.b === b) || (x.a === b && x.b === a)); }
 
-  /** the dock road out of `from` that leads soonest to `to` */
+  /** the dock road out of `from` that leads soonest to `to`: round the traffic of the moment when `live`, otherwise by the posted limits */
   private departure(from: string, to: string, live = false): Seg | null {
+    if (!live) return this.leg(from, to)?.seg ?? null;
     const goals = this.byStation.get(to)!.goals;
     let best: Seg | null = null, cost = Infinity;
     for (const seg of this.byStation.get(from)!.dep) {
-      const r = this.world.net.route(seg, DEPART_S, goals, 0, live);
+      const r = this.world.net.route(seg, DEPART_S, goals, 0, true);
       if (r && r.cost < cost) { cost = r.cost; best = seg; }
     }
     return best;
+  }
+
+  /** a quiet hour is thousands of departures: each pair of stations is routed once */
+  private leg(from: string, to: string) {
+    const key = `${from}>${to}`;
+    let leg = this.legs.get(key);
+    if (leg !== undefined) return leg;
+    const net = this.world.net, goals = this.byStation.get(to)!.goals;
+    leg = null;
+    for (const seg of this.byStation.get(from)!.dep) {
+      const route = net.route(seg, DEPART_S, goals);
+      if (route && (!leg || route.cost < leg.route.cost)) leg = { seg, route, total: 0 };
+    }
+    if (leg) leg.total = Math.ceil(stretches(net, leg.seg, DEPART_S, leg.route).reduce((n, p) => n + p.ms + p.pen, 0) / PATROL_AI.keptPace);
+    this.legs.set(key, leg);
+    return leg;
   }
 
   /**
@@ -657,6 +676,9 @@ export class Patrols implements WorldSystem, Responders {
     const k = u.place!;
     if (u.plan?.place === k) return u.plan;
     const net = this.world.net, seg = net.segs[k.seg];
+    // straight out of a station: the way is the one worked out for that pair
+    const leg = k.s === DEPART_S && k.side === 0 && seg.depStation?.id === u.at ? this.leg(u.at, u.to) : null;
+    if (leg && leg.seg === seg) return (u.plan = { place: k, route: leg.route, total: leg.total });
     const route = net.route(seg, k.s, this.byStation.get(u.to)!.goals, k.side);
     if (!route) return null;
     const total = Math.ceil(stretches(net, seg, k.s, route).reduce((n, p) => n + p.ms + p.pen, 0) / PATROL_AI.keptPace);
