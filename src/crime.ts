@@ -251,6 +251,16 @@ export class Crime implements WorldSystem {
     for (const r of this.hauls.values()) if (r.identity.key === key) r.identity.known = false;
     this.kept.delete(key);
   }
+  /**
+   * An arrest has taken what a ship, or the identity kept under a key, carried beyond its papers (#68): it is an honest
+   * ship from here on, with the same driver. Its declared freight is not touched.
+   */
+  confiscate(what: Veh | string): void {
+    const ids = typeof what === 'string'
+      ? [...this.ids.values(), ...[...this.hauls.values()].map((r) => r.identity), ...this.kept.values()].filter((id) => id.key === what)
+      : [this.ids.get(what)];
+    for (const id of ids) if (id) { id.guilty = false; id.hidden = null; id.value = 0; delete id.short; }
+  }
   /** the identity of an engaged ship that is off the road, by its key */
   keptIdentity(key: string): Readonly<Identity> | null { return this.kept.get(key) ?? null; }
   /** give a ship put back on the road the identity kept under `key`; it is engaged still, and kept alive */

@@ -11,17 +11,18 @@
  * appears only as a rig on the road with a public name (`RigRec`).
  */
 import { Sim, STEP, DEADLINE, CORRIDOR_DEADLINE, newDriverState, type Driver, type DriverState, type SimEvent } from '../sim/sim';
-import { CHECKPOINT_VERSION, type Checkpoint, type Outcome, type SeatState, type WorldState, type WorldSystem } from './lifecycle';
+import { CHECKPOINT_VERSION, type ArrestCase, type Checkpoint, type EndedStop, type Outcome, type SeatState, type WorldState, type WorldSystem } from './lifecycle';
 import { ColonyEconomy, type Economy } from '../economy';
 import { Freight, FREIGHT, type Contract } from '../freight';
 import { COLONIES } from '../colonies';
 import { marketWire, type Landed, type MarketWire } from '../market';
 import { HAUL, Hauliers } from '../hauliers';
 import { Patrols, type Officer } from '../patrols';
-import { rankOf, type Job } from '../sim/rules';
+import { money, rankOf, type Job } from '../sim/rules';
+import { ARREST } from '../arrest';
 import { Crime } from '../crime';
 import { Intel } from '../intel';
-import { STOP, Stops, type StopRecord } from '../stops';
+import { STOP, stopKey, Stops, type StopRecord } from '../stops';
 import { Inspect, type Aboard } from '../inspect';
 import { CAMERA } from '../sim/sightings';
 import { SPEEDS } from '../speeds';
@@ -121,6 +122,8 @@ export class Seat {
   /** the last speed camera fine (see `SeatState.camera`), and those of this tick not yet settled */
   camera: { id: string; odo: number } | null = null;
   cameraFines: { id: string; speed: number; limit: number }[] = [];
+  /** see `SeatState.ended` and `SeatState.cases` (#68) */
+  ended: EndedStop[] = []; cases: ArrestCase[] = [];
   /** the officer career's standing, as the server last told it (#60) */
   officer: OfficerStanding = { rank: 0, reputation: 0 };
   /** distance driven, and the count of times the authority moved the rig outright */
@@ -228,7 +231,8 @@ export class Authority {
     this.sim.policeStops = false;
     this.stops = new Stops({
       net, traffic: this.sim.traffic, crime: this.crime, officers: () => this.officers(),
-      drivers: () => [...this.seats.values()].map((s) => ({ key: s.key, veh: s.driver.veh, road: !s.driver.held && s.driver.st.mode === 'drive' && s.driver.pstate !== 'docked', officer: !!s.driver.duty })),
+      drivers: () => [...this.seats.values()].map((s) => ({ key: s.key, veh: s.driver.veh, road: !s.driver.held && s.driver.st.mode === 'drive' && s.driver.pstate !== 'docked', officer: !!s.driver.duty, docking: s.driver.pstate === 'docking' || s.driver.pstate === 'docked' })),
+      dockS: this.sim.dockS, ended: (r, v) => this.stopEnded(r, v), left: (r) => this.driverLeft(r),
       holdsSlot: (key) => this.holdsSlot(key),
       onDuty: (key) => !!this.seats.get(key)?.driver.duty,
       evidence: (key, ship) => ({
@@ -472,14 +476,16 @@ export class Authority {
       }
       return;
     }
-    const clear = (seg: Seg, s: number, lane: number) => !seg.veh.some((o) => o !== p && !o.dead && o.lane === lane && s > o.s - o.totLen - 40 && s - p.totLen < o.s + 40);
-    if (clear(p.seg, p.s, p.lane)) return;
+    const clear = (seg: Seg, s: number, lane: number, room = 40) => !seg.veh.some((o) => o !== p && !o.dead && o.lane === lane && s > o.s - o.totLen - room && s - p.totLen < o.s + room);
+    // (the two parties to a traffic stop stand close: each comes back to the very place, not out into the running lanes)
+    if (clear(p.seg, p.s, p.lane, this.stops.openFor(seat.key) ? 1 : 40)) return;
     for (let ahead = 0; ahead <= 6; ahead++) for (let lane = p.seg.lanes - 1; lane >= 0; lane--) {
       const s = Math.min(p.seg.len - 5, p.s + ahead * 60);
       if (!clear(p.seg, s, lane)) continue;
       p.s = s; p.lane = lane; p.lat = p.seg.laneLat(lane); p.pend = null;
       p.prevSeg = p.seg; p.prevS = s; p.enterS = s; p.resetTrail();
       seat.epoch++;
+      this.stops.moved(seat.key);
       return;
     }
   }
@@ -666,10 +672,10 @@ export class Authority {
   }
 
   /** a contract ended without delivery: an outcome for the host to commit, by the contract id, once */
-  private endContract(seat: Seat, contractId: string, to: 'cancelled' | 'failed', reason: string) {
+  private endContract(seat: Seat, contractId: string, to: 'cancelled' | 'failed', reason: string, arrest: { fine?: number; legit?: number } = {}) {
     seat.contractId = null; seat.rev++;
     const standing = this.stand(seat, contractId, to);
-    this.outcomes.push({ t: 'contract', key: seat.key, eventId: `contract:${contractId}:${to}`, tick: this.tick, contractId, to, reason, ...standing });
+    this.outcomes.push({ t: 'contract', key: seat.key, eventId: `contract:${contractId}:${to}`, tick: this.tick, contractId, to, reason, ...standing, ...arrest });
   }
 
   // ------------------------------------------------------------------ illegal work (#63)
@@ -694,18 +700,110 @@ export class Authority {
 
   /**
    * Take an illegal load off `key`'s rig (#63): the contract fails unpaid, standing is lost and the driver carries on
-   * empty. The police work that leads here, the fine and the return to the depot are later issues' (#65 onwards). The
-   * load taken, or null, changing nothing, if there is no illegal load aboard: it was legal, not yet loaded, delivered
+   * empty. With an arrest (#68) the fine and the loss of legitimate reputation are part of the same outcome. The load
+   * taken, or null, changing nothing, if there is no illegal load aboard: it was legal, not yet loaded, delivered
    * first, or already confiscated.
    */
-  confiscate(key: string): { contractId: string; load: Load } | null {
+  confiscate(key: string, arrest = false): { contractId: string; load: Load; fine: number } | null {
     const seat = this.seats.get(key), id = seat?.contractId, c = id ? this.freight.contract(id) : null;
     if (!seat || !id || !c?.illicit || c.status !== 'loaded') return null;
     this.freight.fail(id, 'confiscated', this.worldMs());
-    this.endContract(seat, id, 'failed', 'confiscated');
+    const st = seat.driver.st, fine = arrest ? Math.min(Math.floor(c.pay * ARREST.fineShare), Math.max(0, Math.floor(st.money))) : 0;
+    st.money -= fine; st.fines += fine; seat.moneySeen -= fine;
+    this.endContract(seat, id, 'failed', 'confiscated', arrest ? { ...(fine && { fine }), legit: -ARREST.legit } : {});
     seat.driver.dropJob('The load has been confiscated. The contract has failed and pays nothing.', '#ffb4b4');
     this.collect(seat);
-    return { contractId: id, load: { ...c.illicit.truth } };
+    return { contractId: id, load: { ...c.illicit.truth }, fine };
+  }
+
+  // ------------------------------------------------------------------ how a stop ends (#68)
+
+  /**
+   * The officer of `r` arrests its driver, and the stop is over. It is judged on what finished checks have found and on
+   * nothing else: with no such finding it is a wrongful arrest and the driver goes free, guilty or not, and neither
+   * party is told anything that would differ between the two.
+   */
+  private arrest(r: StopRecord): void {
+    const officer = this.seats.get(r.officer)!, key = r.target.kind === 'driver' ? r.target.key : null, id = stopKey(r);
+    const base = { id, atMs: this.worldMs(), by: r.officer, attended: this.inspect.attended(r.id) };
+    if (!this.inspect.groundsOf(r.id).length) {
+      this.stops.finish(r.id, 'released', 'wrongful arrest: no evidence was found');
+      officer.officer = { ...officer.officer, reputation: officer.officer.reputation - ARREST.wrongful };
+      this.keepCase(officer, { ...base, kind: 'wrongful', contractId: null }, key, -ARREST.wrongful);
+      officer.driver.toast('Wrongful arrest: there was no evidence. The driver is free, and it goes on your record', '#ffb4b4', 6000);
+      if (key) this.seats.get(key)?.driver.toast('Wrongful arrest: there was no evidence. You are free to go', '#9fe9ff', 6000);
+      return;
+    }
+    const ship = this.stops.shipOf(r.id), driver = key ? this.seats.get(key)! : null, from = driver?.driver.st.job?.from;
+    this.stops.finish(r.id, 'arrested', 'the load has been confiscated');
+    let contractId: string | null = null;
+    if (driver) {
+      const taken = this.confiscate(driver.key, true);
+      // (the load is held to its driver while they are stopped, so it is always there)
+      if (!taken) return;
+      contractId = taken.contractId;
+      const d = driver.driver, depot = this.sim.net.byId[from!];
+      d.putAtDock(depot);
+      if (!d.held) this.clearOfRigs(d.veh, depot.dep);
+      driver.epoch++; driver.rev++;
+      d.toast(`Arrested: fined ${money(taken.fine)} and returned to ${depot.name}. You are free to take new work`, '#ffb4b4', 7000);
+      this.collect(driver);
+    } else if (ship) this.crime.confiscate(ship);
+    this.keepCase(officer, { ...base, kind: 'capture', contractId }, key);
+    officer.driver.toast('Arrest made: the load has been confiscated', '#7ff0c0', 5000);
+  }
+  /** one case per stop: in the officer's seat for the duty statement (#72), and an outcome committed with it */
+  private keepCase(officer: Seat, arrest: ArrestCase, subject: string | null, reputation?: number): void {
+    officer.cases = [...officer.cases, arrest].slice(-ARREST.casesKept); officer.rev++;
+    this.outcomes.push({ t: 'arrest', key: officer.key, eventId: arrest.id, tick: this.tick, arrest, subject, ...(reputation && { reputation }) });
+  }
+
+  /**
+   * A stopped driver has left for good, or their grace period has run out. That is no way out of an arrest: with
+   * evidence already found it is made in their absence. True when dealt with, or while a crash has first to be cleared.
+   */
+  private driverLeft(r: StopRecord): boolean {
+    if (r.state !== 'stopped' || !this.inspect.groundsOf(r.id).length) return false;
+    if (this.stops.vehicle(r.id)?.state !== 'crashed') this.arrest(r);
+    return true;
+  }
+
+  /**
+   * A stop is over. Both seats keep that it is, so a restart from an older save cannot end it twice; and whoever was let
+   * go has the time they were kept standing added to their delivery clock, whatever they carry.
+   */
+  private stopEnded(r: StopRecord, v: Veh | null): void {
+    const id = stopKey(r), free = r.state === 'released' || r.state === 'cancelled', held = Math.round(r.heldMs / 1000);
+    const first = (key: string): Seat | null => {
+      const seat = this.seats.get(key);
+      if (!seat || seat.ended.some((e) => e.id === id)) return null;
+      seat.ended = [{ id, state: r.state, why: r.why }, ...seat.ended].slice(0, ARREST.endedKept); seat.rev++;
+      return seat;
+    };
+    first(r.officer);
+    if (r.target.kind === 'driver') {
+      const seat = first(r.target.key), job = seat?.driver.st.job;
+      if (!seat || !job || !free || !held) return;
+      job.target += held;
+      seat.driver.toast(`${held} s held by the police: added to your delivery time`, '#9fe9ff', 4500);
+    } else if (free && held && v) {
+      const h = this.hauliers.states().find((s) => this.hauliers.vehOf(s.id) === v);
+      if (h?.contractId) this.freight.extend(h.contractId, held);
+    }
+  }
+  /** after a restart: what the seats know of stops that ended since the world was saved */
+  private reconcileStops(): void {
+    this.stops.reconcile((r) => {
+      const id = stopKey(r);
+      for (const seat of this.seats.values()) {
+        const e = seat.ended.find((x) => x.id === id);
+        if (!e) continue;
+        // an AI driver's load that was taken stays taken
+        if (e.state === 'arrested' && r.target.kind === 'ai' && r.target.key) this.crime.confiscate(r.target.key);
+        return e;
+      }
+      return null;
+    });
   }
 
   /** whether this tick sends snapshots */
@@ -823,6 +921,11 @@ export class Authority {
       case 'stopEnd': why = this.patrolBlocker(seat) ?? this.stops.end(seat.key); break;
       case 'check': why = this.patrolBlocker(seat) ?? this.inspect.start(seat.key, a.check); break;
       case 'handOver': why = this.patrolBlocker(seat) ?? this.inspect.handOver(seat.key, a.on); break;
+      case 'arrest': {
+        const r = this.patrolBlocker(seat) ?? this.inspect.arrestable(seat.key);
+        if (typeof r === 'string') why = r; else this.arrest(r);
+        break;
+      }
       case 'takeOver': {
         const r = this.patrolBlocker(seat) ?? this.inspect.takeOver(seat.key, a.ship);
         if (typeof r === 'string') { why = r; break; }
@@ -1021,6 +1124,7 @@ export class Authority {
       waypoint: d.waypoint ? [d.waypoint.x, d.waypoint.y] : null,
       odo: seat.odo, epoch: seat.epoch, underworld: seat.standing,
       duty: d.duty ? { ...d.duty } : null, hqDone: d.hqDone, camera: seat.camera && { ...seat.camera },
+      ended: seat.ended.map((e) => ({ ...e })), cases: seat.cases.map((c) => ({ ...c, attended: [...c.attended] })),
     };
   }
 
@@ -1084,6 +1188,8 @@ export class Authority {
       seat.rev = ss.rev + 1; seat.contractId = st.job ? ss.contractId : null; seat.moneySeen = st.money;
       seat.camera = ss.camera ? { id: String(ss.camera.id), odo: Number(ss.camera.odo) } : null;
       seat.odo = ss.odo; seat.epoch = ss.epoch + 1;
+      seat.ended = Array.isArray(ss.ended) ? ss.ended.map((e) => ({ ...e })) : [];
+      seat.cases = Array.isArray(ss.cases) ? ss.cases.map((c) => ({ ...c, attended: [...c.attended] })) : [];
       seat.standing = typeof ss.underworld === 'number' ? standingOf(ss.underworld) : null;
       seat.graceUntil = ss.connected ? this.tick + this.graceTicks : ss.graceUntil !== null && ss.graceUntil > this.tick ? ss.graceUntil : null;
       d.hqDesk = true;
@@ -1123,6 +1229,7 @@ export class Authority {
     }
     for (const sys of this.systems) if (sys.restore && cp.systems[sys.name] !== undefined) sys.restore(cp.systems[sys.name]);
     this.reconcileFreight(settled);
+    this.reconcileStops();
     this.trafficStale = true;
   }
 

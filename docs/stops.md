@@ -22,26 +22,28 @@ A human driver keeps the controls throughout. While ordered they may change lane
 - alongside the named place, then past it still in the running lanes, or on the shoulder faster than 60: **refused**, "drove past the stopping place";
 - the clock runs out: **refused**, "did not stop in time";
 - told to follow: once the patrol car has been in front and within 2500, a driver who for 25 s turns off its road, drives on more than 600 past it, or drops back under speed 100 while it goes on: **refused**, "did not follow the patrol car". A patrol car that never gets in front, or pulls away from a driver doing their best, causes no refusal;
-- stopped, then drives off: **refused**, "drove off".
+- stopped, then drives off, or creeps more than 150 away: **refused**, "drove off".
 
 The clock is `1.5 s to react + distance to the place at 70% of the present speed + speed / braking (45, or 30 with trailers) + 12 s`. It stands still, and the driver is told why, while there is no safe chance to obey: no safe place in reach, on a slip road, crawling in a queue, held under the assumed pace by traffic within 250 ahead, stopped by a crash or breakdown, or somebody away. Slow traffic stops the clock only: a place passed beside a clear shoulder is still passed. A place that becomes blocked is replaced by the next one with a new clock. Nobody is recorded as refusing while the clock stands still.
 
 An AI driver answers after the delay of its temper (`crime.decide`), the same for a guilty and an innocent driver of that temper. It then either pulls over (shoulder, lay-by or behind the patrol car) or drives on: **refused**, "ignored the order". Until that moment nothing sent differs by guilt. A ship that refused stays engaged for three minutes for a pursuit (#69) to take up, then is forgotten. A vehicle with no identity (a bus) always stops.
 
-Refusal only records `refused`. Fines, searches and pursuit are #67 to #69.
+Refusal only records `refused`. Pursuit is #69.
 
 ## Ending
 
 - The officer ends it (`stopEnd`), or goes off duty: **cancelled** before the vehicle stopped, **released** after.
+- The officer arrests the driver: **arrested**, or **released** if there was no evidence ([arrests.md](arrests.md)).
+- The vehicle comes to a dock before it has stopped: **cancelled**. A rig on its docking approach cannot be ordered to stop.
 - The officer stays more than 1500 from the vehicle, or off the road, for 3 minutes: **released** (or **cancelled**), "the officer did not come". This clock runs whatever else waits.
-- The driver or the officer disconnects: the stop waits through the grace period and both get it back on reconnecting. If either is gone for good it is **cancelled**. Leaving is never compliance, refusal or escape.
+- The driver or the officer disconnects: the stop waits through the grace period and both get it back on reconnecting. If either is gone for good it is **cancelled**, unless evidence against the driver was already found ([arrests.md](arrests.md)). Leaving is never compliance, refusal or escape.
 - The world sleeps or the server restarts: a human driver's stop is kept, waiting. An AI ship's stop is cancelled, as the old traffic is gone.
 
 In multiplayer only an officer's order stops a human driver: AI police no longer pull drivers over for speeding or red lights (`sim.policeStops`), and AI patrol units stop AI ships only. They leave alone a ship an officer has engaged.
 
 ## The record
 
-One `StopRecord` per stop, with one id from order to end: officer, target (driver key, or ship and crime key), plate if the officer had looked it up, direction, place, state, reason, times ordered, decided, stopped and ended, `heldMs` (time under the order, for #68 to add to an innocent driver's deadline), where it came to rest, and the evidence at the moment of the order: the officer's lookups of that vehicle and whole copies of their pinned sightings. `stops.record(id)`, `stops.openFor(key)`, `stops.lastFor(key)`, `stops.records()`. The last 50 ended stops are kept, and the last 200 refusals apart from them, so cancelled orders cannot push a refusal out; an officer's orders come at least 3 s apart. They are saved in the checkpoint as `stops`. A save without it starts with none. No database change.
+One `StopRecord` per stop, with one id from order to end: officer, target (driver key, or ship and crime key), plate if the officer had looked it up, direction, place, state, reason, times ordered, decided, stopped and ended, `heldMs` (time kept standing, from coming to rest, added to the deadline of a driver who is let go), where it came to rest, and the evidence at the moment of the order: the officer's lookups of that vehicle and whole copies of their pinned sightings. `stops.record(id)`, `stops.openFor(key)`, `stops.lastFor(key)`, `stops.records()`. The last 50 ended stops are kept, and the last 200 refusals apart from them, so cancelled orders cannot push a refusal out; an officer's orders come at least 3 s apart. They are saved in the checkpoint as `stops`. A save without it starts with none. No database change.
 
 ## On the wire
 

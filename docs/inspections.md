@@ -29,7 +29,7 @@ Time spent on checks counts as time held (`StopRecord.heldMs`). An officer who s
 
 ## The load stays as it is
 
-From the order to stop until the stop ends, a driver cannot give their job up (`cancel` is refused, with the reason) and the contract does not time out. Otherwise the load would be gone before the cargo check, or before an arrest (#68). A driver who has refused the order is no longer under a stop; pursuits are #69.
+From the order to stop until the stop ends, a driver cannot give their job up (`cancel` is refused, with the reason) and the contract does not time out. Otherwise the load would be gone before the cargo check, or before an arrest (#68). A driver who has refused the order is no longer under a stop; pursuits are #69. How a stop ends is in [arrests.md](arrests.md).
 
 ## Handing over
 

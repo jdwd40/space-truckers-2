@@ -50,7 +50,7 @@ Underworld standing is a balance of the trucker career (`underworld_reputation`)
 
 ## Confiscation
 
-`Authority.confiscate(key)` takes an illegal load off a driver's rig. The contract fails unpaid with reason `confiscated`, standing falls, and the driver carries on empty. It returns what was taken, or null if there is nothing to take: a legal load, one not yet collected, or one already delivered or confiscated. Whichever of delivery and confiscation the server handles first stands. Nothing calls it yet: arrests, fines and the return to the depot belong to the police issues.
+`Authority.confiscate(key)` takes an illegal load off a driver's rig. The contract fails unpaid with reason `confiscated`, standing falls, and the driver carries on empty. It returns what was taken, or null if there is nothing to take: a legal load, one not yet collected, or one already delivered or confiscated. Whichever of delivery and confiscation the server handles first stands. An arrest on evidence calls it, and adds the fine, the loss of legitimate reputation and the return to the depot ([arrests.md](arrests.md)).
 
 ## Who is told what
 

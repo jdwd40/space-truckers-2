@@ -132,6 +132,14 @@ export class Inspect implements WorldSystem {
     return { from };
   }
 
+  /** the stop `key` may end with an arrest (#68), standing at the vehicle; or why not. It says nothing about the evidence */
+  arrestable(key: string): StopRecord | string {
+    const at = this.mine(key);
+    return typeof at === 'string' ? at : this.apart(at.r, at.v) ?? (at.v.state === 'crashed' ? 'wait until the crash has been cleared' : at.r);
+  }
+  /** everyone who finished a check at a stop, in the order of their first */
+  attended(stop: number): string[] { return [...new Set(this.list.get(stop)?.done.map((d) => d.by) ?? [])]; }
+
   private free(i: Inspection): boolean { return i.handingOver || i.awayMs >= INSPECT.awayS * 1000; }
   /** a stop `key` is parked beside and may take over now */
   offeredTo(key: string): TakeOver | null {

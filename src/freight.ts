@@ -412,6 +412,9 @@ export class Freight implements WorldSystem {
     return null;
   }
 
+  /** the holder was held up through no fault of their own (#68): the contract's clock has that much more */
+  extend(id: string, seconds: number): void { const c = this.contracts.get(id); if (c) c.target += seconds; }
+
   private giveBack(c: Contract) {
     if (!c.backed) return;
     this.economy.release(c.from, c.commodity, c.qty);

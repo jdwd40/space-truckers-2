@@ -106,7 +106,9 @@ export type Action =
   /** officer-only (#67): offer the officer's stop to whichever officer comes for it, or withdraw the offer */
   | { k: 'handOver'; on: boolean }
   /** officer-only (#67): take over the stop of ship `ship`, offered or left by the officer who had it */
-  | { k: 'takeOver'; ship: number };
+  | { k: 'takeOver'; ship: number }
+  /** officer-only (#68): arrest the driver of the officer's own stopped vehicle, on what the inspection has found. Without that it is a wrongful arrest */
+  | { k: 'arrest' };
 
 /**
  * `in`: one control. `seq` numbers a connection's inputs from 1 upwards; `tick` is the authority tick the client's
@@ -191,6 +193,7 @@ function parseAction(a: unknown): Action | string {
     case 'check': return extra(['check']) ?? (typeof a.check === 'string' && (CHECKS as readonly string[]).includes(a.check) ? { k: 'check', check: a.check as CheckKind } : `check must be one of ${CHECKS.join(', ')}`);
     case 'handOver': return extra(['on']) ?? (typeof a.on === 'boolean' ? { k: 'handOver', on: a.on } : 'handOver on must be true or false');
     case 'takeOver': return extra(['ship']) ?? (isInt(a.ship, 1, LIMITS.maxSeq) ? { k: 'takeOver', ship: a.ship } : 'takeOver needs a ship id');
+    case 'arrest': return extra([]) ?? { k: 'arrest' };
     default: return `unknown control ${String(a.k).slice(0, 20)}`;
   }
 }
