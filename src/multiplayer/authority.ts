@@ -22,6 +22,7 @@ import { rankOf, type Job } from '../sim/rules';
 import { Crime } from '../crime';
 import { Intel } from '../intel';
 import { STOP, Stops } from '../stops';
+import { Dispatch } from '../dispatch';
 import { CAMERA } from '../sim/sightings';
 import { SPEEDS } from '../speeds';
 import { contactsFor, Underworld, type Load, type ShadyViewer } from '../underworld';
@@ -113,6 +114,8 @@ export class Seat {
   intelV = 0; intelSig = '';
   /** the traffic stop this connection was last shown (#66), and the tick until which it is still shown once ended */
   stopId = 0; stopUntil = 0;
+  /** the dispatch calls this connection was last sent (#71), as text: sent again only when it differs */
+  dispatchSig = '';
   /** the last speed camera fine (see `SeatState.camera`), and those of this tick not yet settled */
   camera: { id: string; odo: number } | null = null;
   cameraFines: { id: string; speed: number; limit: number }[] = [];
@@ -180,6 +183,8 @@ export class Authority {
   readonly intel: Intel;
   /** traffic stops (#66): kept as `stops` */
   readonly stops: Stops;
+  /** dispatch calls (#71): kept as `dispatch` */
+  readonly dispatch: Dispatch;
 
   readonly seed: number;
 
@@ -230,6 +235,14 @@ export class Authority {
       }),
     }, () => this.worldMs());
     this.addSystem(this.stops);
+    this.dispatch = new Dispatch({
+      net, traffic: this.sim.traffic, inc: this.sim.inc, works: this.sim.works,
+      officers: () => this.officers().map((o) => { const s = this.seats.get(o.key)!; return { ...o, name: s.name, connected: s.connected }; }),
+      unitOf: (v) => this.patrols.unitOf(v)?.id ?? null,
+      served: (key, s) => this.seats.get(key)?.ev.push({ kind: 'service', call: s.id, type: s.type, tookS: s.tookS }),
+      tell: (key, msg) => this.seats.get(key)?.ev.push({ kind: 'toast', msg, color: '#ffd27a', dur: 4500 }),
+    }, () => this.worldMs());
+    this.addSystem(this.dispatch);
     if (opts.populate !== false) this.sim.populate();
     // every job board a driver sees here is the market's: real spare stock to real room, quoted at the stocks of the day
     this.sim.jobs = (d, st) => this.freight.board(st.id, {
@@ -283,7 +296,7 @@ export class Authority {
     seat.standing ??= standingOf(profile.underworld);
     seat.standingSent = null;
     seat.connected = true; seat.ready = false; seat.graceUntil = null; seat.rev++;
-    seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = ''; seat.marketV = 0; seat.intelV = 0; seat.intelSig = '';
+    seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = ''; seat.marketV = 0; seat.intelV = 0; seat.intelSig = ''; seat.dispatchSig = '';
     seat.tokens = LIMITS.inputBurst; seat.refusals = 0;
     // a board still open is shown again to the new connection; so is the HQ desk the rig is standing at
     if (seat.driver.st.mode === 'board' && seat.driver.station && !seat.ev.some((e) => e.kind === 'board')) {
@@ -408,6 +421,7 @@ export class Authority {
     this.hauliers.wake();
     this.patrols.wake();
     this.stops.wake();
+    this.dispatch.wake();
     this.sim.populate();
   }
 
@@ -803,6 +817,7 @@ export class Authority {
         if (!why) seat.ev.push({ kind: 'lookup', ship: a.ship, reg: this.intel.lookup(seat.key, p, a.ship) });
         break;
       }
+      case 'call': why = this.patrolBlocker(seat) ?? (a.do === 'accept' ? this.dispatch.accept(seat.key, a.id!) : a.do === 'handback' ? this.dispatch.handBack(seat.key) : this.dispatch.assist(seat.key)); break;
       case 'stop': why = this.patrolBlocker(seat) ?? this.stops.order(seat.key, a.ship, a.dir, a.place); break;
       case 'stopEnd': why = this.patrolBlocker(seat) ?? this.stops.end(seat.key); break;
       case 'stopPlaces': {
@@ -1202,6 +1217,10 @@ export class Authority {
       if (last && this.tick < seat.stopUntil) rec.stop = this.stops.viewFor(seat.key, last)!;
       else { seat.stopId = 0; seat.stopUntil = 0; }
     }
+    if (d.duty) {
+      const view = this.dispatch.viewFor(seat.key), sig = JSON.stringify(view);
+      if (sig !== seat.dispatchSig) { seat.dispatchSig = sig; rec.dispatch = view; }
+    } else if (seat.dispatchSig) { seat.dispatchSig = ''; rec.dispatch = null; }
     if (!d.duty) { seat.intelV = 0; seat.intelSig = ''; }
     else if (seat.intelV !== this.intel.v) {
       seat.intelV = this.intel.v;

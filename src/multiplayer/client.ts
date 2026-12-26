@@ -25,7 +25,7 @@ import type { Incident, Block } from '../incidents';
 import { lingerSeconds } from './interest';
 import type { BoardGate } from '../boardgate';
 import type { MarketWire } from '../market';
-import type { IntelRec, StopView, UnderworldRec } from './protocol';
+import type { DispatchRec, IntelRec, StopView, UnderworldRec } from './protocol';
 import { refusedJob } from '../boardgate';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
@@ -118,6 +118,8 @@ export class NetClient {
   intel: IntelRec | null = null;
   /** the traffic stop this driver is party to (#66), as the authority last reported it; null with none */
   stop: StopView | null = null;
+  /** the dispatch calls this officer is shown, and their own (#71), as the authority last reported them; null off duty */
+  dispatch: DispatchRec | null = null;
   private stopShoulder = false;
   /** what decides whether a job board that waited its turn still opens */
   boardGate(): BoardGate { return { mode: this.driver.st.mode, authorityMode: this.authorityMode, choosing: this.choosing() }; }
@@ -304,7 +306,7 @@ export class NetClient {
           // giving a job up (#104)
           if (was?.a.k === 'cancel') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
           // a patrol control the authority refused (#61, backup #62): say why; the lights and siren keep showing its state
-          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move' || was?.a.k === 'backup' || was?.a.k === 'lookup' || was?.a.k === 'pin' || was?.a.k === 'dismiss' || was?.a.k === 'stop' || was?.a.k === 'stopEnd' || was?.a.k === 'stopPlaces') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
+          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move' || was?.a.k === 'backup' || was?.a.k === 'lookup' || was?.a.k === 'pin' || was?.a.k === 'dismiss' || was?.a.k === 'stop' || was?.a.k === 'stopEnd' || was?.a.k === 'stopPlaces' || was?.a.k === 'call') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
           // a shift the desk would not start or end: say why, and show the desk again (#60)
           if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
             this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
@@ -418,6 +420,7 @@ export class NetClient {
     if (ordered || this.stopShoulder) d.veh.goShoulder = ordered;
     this.stopShoulder = ordered;
     this.stop = stop;
+    if (me.dispatch !== undefined) this.dispatch = me.dispatch;
     // a shift started or ended at HQ: the same ship, now the patrol car or the truck again (#60)
     if ((me.duty ?? null) !== (d.duty?.vehicle ?? null)) {
       d.duty = me.duty ? { vehicle: me.duty, truckFuel: 0 } : null;
@@ -613,7 +616,7 @@ export class NetClient {
         inc = {
           id: r.id, kind: r.kind, seg: this.segs[r.seg], cas: [], lanes: [], shoulder: false, phase: 'stopping', t: 0, stopT: 0,
           front: 0, rear: 0, policeAt: 0, towAt: 0, police: null, tow: null, policeHere: false, towHere: false,
-          repairT: 0, repairDur: 0, clearT: 0, withPlayer: false, blocks: [], done: false, waited: 0, waitFor: null,
+          repairT: 0, repairDur: 0, clearT: 0, withPlayer: false, blocks: [], done: false, waited: 0, waitFor: null, officer: null,
         };
         this.incs.set(r.id, inc); list.push(inc);
       }

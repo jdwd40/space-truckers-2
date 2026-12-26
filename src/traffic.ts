@@ -1133,6 +1133,8 @@ export class Traffic {
   private trapped(v: Veh): boolean {
     return !v.isPlayer && v.v < 10 && v.lane >= 0 && v.lane < v.seg.lanes && this.laneClosed(v.seg, v.lane, v.s, 200);
   }
+  /** an officer is waving the queue through at the closure `v` stands at (#71) */
+  private waved(v: Veh): boolean { return v.seg.blocksAhead(v.s, 200).some((b) => b.wave && b.lane === v.lane && b.s1 > v.s - 60 && b.s0 - v.s < 200); }
   safe(v: Veh, tgt: number): boolean {
     const seg = v.seg;
     // a merge lane only leads into the edge lane: if that lane is coned off further ahead, merge anyway and move over after
@@ -1203,7 +1205,7 @@ export class Traffic {
       v.pendT -= dt;
       // stuck at the cones with the lane beside it stopped too: edge in on the smallest of gaps, or the ships behind
       // that are waiting on its indicator never move either
-      if (!v.isPlayer && v.pendWait > 3 && this.trapped(v)) v.squeeze = true;
+      if (!v.isPlayer && v.pendWait > (this.waved(v) ? 0.5 : 3) && this.trapped(v)) v.squeeze = true;
       if (v.pendT <= 0) {
         if (this.safe(v, v.pend)) {
           v.lane = v.pend; v.pend = null; v.lcCool = (v.reckless ? 1.0 : 2.5) + this.rng.next() * 2; v.lastLC = this.clock; v.squeeze = false;
