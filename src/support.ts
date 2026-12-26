@@ -16,6 +16,7 @@
  */
 import type { WorldSystem } from './multiplayer/lifecycle';
 import type { Network, Seg } from './network';
+import { PARKING } from './parking';
 import type { Patrols } from './patrols';
 import { PURSUIT, type Pursuit, type Pursuits } from './pursuit';
 import { openLanes } from './roadworks';
@@ -41,14 +42,15 @@ import { MERGE_ZONE, type Veh } from './traffic';
  *   running lane; `immobS`: how long it lasts from taking hold;
  * - `immobStopS`: a human at a crawl with a patrol car within `PURSUIT.sightNear` this long is caught: the hold then
  *   stays, whatever its time, until they are at rest, and only then are they stopped; `immobLoseS`: with no patrol car
- *   that near for this long a caught ship is let go again; `restV`: at rest;
+ *   that near for this long a caught ship is let go again; `restV`: at rest; `immobForceS`: a caught ship still moving
+ *   after this long is brought in: steered to the nearside edge at the crawl and stopped there, whatever its driver does;
  * - `immobAgainS`: the time between two uses, for all officers and pursuits together.
  */
 export const SUPPORT = {
   units: [0, 0, 1, 2, 3, 3],
   retargetS: 3, tryS: 5, reached: 300, leadS: 10, waitAhead: 9000, waitPace: 0.55,
   blockLevel: 4, blockAhead: 3000, blockSpareS: 4, blockStep: 500, blockTries: 6, blockLen: 200, blockInS: 15, blockS: 90, blockAgainS: 120,
-  immobLevel: 3, immobR: 400, immobInS: 3, immobRate: 60, crawl: 40, immobS: 20, immobStopS: 12, immobLoseS: 5, restV: 3, immobAgainS: 180,
+  immobLevel: 3, immobR: 400, immobInS: 3, immobRate: 60, crawl: 40, immobS: 20, immobStopS: 12, immobLoseS: 5, restV: 3, immobForceS: 30, immobAgainS: 180,
 } as const;
 
 /** a roadblock, as the road sees it: shaped like a roadworks site so traffic and guidance treat it as a lane closure */
@@ -60,6 +62,8 @@ interface Immob {
   by: string; holdMs: number; endMs: number; v0: number; nearMs: number;
   /** crawling beside a patrol car for long enough: it holds until the ship is at rest; and how long no patrol car has been near since */
   caught: boolean; farMs: number;
+  /** how long it has been caught and still moving; and, once that is too long, when it was last steered towards the edge */
+  crawlMs: number; steerMs: number;
 }
 interface Help {
   units: string[]; tryMs: number; sentMs: number;
@@ -83,11 +87,20 @@ export interface SupportWorld {
   cars(): Veh[];
   /** tell a human suspect or an officer something, once */
   tell(key: string, msg: string): void;
+  /** move a human suspect's ship one lane towards the nearside edge, as their own lane change would */
+  steerIn(key: string): void;
+  /** cut a human suspect's engine: the brake on and no speed set, so that driving on again is something they choose */
+  standStill(key: string): void;
 }
 
 const offRunning = (v: Veh) => v.lane < 0 || v.lane >= v.seg.lanes;
-/** off the running lanes and across: in the strip, not on the way to it */
-const pulledOver = (v: Veh) => offRunning(v) && Math.abs(v.lat - v.seg.laneLat(v.lane)) < 3;
+/**
+ * Off the running lanes and across with its whole body, standing straight: in the strip, not on the way to it, no
+ * trailer left in the lane, and the tail has followed the nose (a brake put on before that rolls the ship on, #126).
+ */
+const pulledOver = (v: Veh) => offRunning(v) && Math.abs(v.lat - v.seg.laneLat(v.lane)) < 3 && bodyOff(v) && !v.swing.length;
+/** all of the ship, trailers included, stands in the strip: the same test as `Traffic.bodyOff` (#126) */
+const bodyOff = (v: Veh) => { const [a, b] = v.bodyLat(); return a > v.seg.laneLat(v.seg.lanes) - PARKING.clear || b < v.seg.laneLat(-1) + PARKING.clear; };
 /** whether there is somewhere beside the running lanes here to pull over to */
 const canPullOver = (v: Veh) => v.seg.kind === 'motorway' && (v.seg.admits(v.seg.lanes, 'stop') || v.seg.auxAt(v.s, 1)?.type === 'layby');
 
@@ -239,7 +252,7 @@ export class Support implements WorldSystem {
     if (!i.caught) {
       i.nearMs = near && v.v <= SUPPORT.crawl + 10 ? i.nearMs + ms : 0;
       if (i.nearMs < SUPPORT.immobStopS * 1000) return;
-      i.caught = true; i.farMs = 0;
+      i.caught = true; i.farMs = 0; i.crawlMs = 0; i.steerMs = 0;
       if (p.target.kind === 'driver') this.world.tell(p.target.key, canPullOver(v) ? 'Engine immobiliser: pull over and stop' : 'Engine immobiliser: stop');
     }
     // caught: the hold stays for as long as a patrol car is beside them, and the stop opens once the ship is at rest,
@@ -247,7 +260,20 @@ export class Support implements WorldSystem {
     // a lane was over in a tick: that is driving off
     i.farMs = near ? 0 : i.farMs + ms;
     if (i.farMs >= SUPPORT.immobLoseS * 1000) { h.immob = null; return; }
-    if (v.v <= SUPPORT.restV && (pulledOver(v) || !canPullOver(v))) { h.immob = null; this.world.pursuits.halt(p.id); }
+    if (v.v <= SUPPORT.restV && (pulledOver(v) || !canPullOver(v))) {
+      // (a ship that was brought in has its engine cut, or with a speed still set it would roll out of the stop at once)
+      if (i.steerMs && p.target.kind === 'driver') this.world.standStill(p.target.key);
+      h.immob = null; this.world.pursuits.halt(p.id); return;
+    }
+    // a driver who just drives on does not crawl in the lane for ever: after a while the ship is brought in, a lane a
+    // second towards the nearside edge and on to the shoulder or lay-by where there is one, and it stops there
+    i.crawlMs += ms;
+    if (i.crawlMs < SUPPORT.immobForceS * 1000 || p.target.kind !== 'driver') return;
+    if (!i.steerMs) this.world.tell(p.target.key, 'Engine immobiliser: your ship is being brought to rest');
+    if (i.steerMs && now - i.steerMs < 1000) return;
+    i.steerMs = now;
+    const n = v.seg.lanes;
+    if (v.pend === null && v.seg.kind === 'motorway' && v.lane >= 0 && (v.lane < n - 1 || (v.lane === n - 1 && canPullOver(v)))) this.world.steerIn(p.target.key);
   }
 
   /** whether the immobiliser has caught the suspect of pursuit `id`: it holds until their ship is at rest */
@@ -331,7 +357,7 @@ export class Support implements WorldSystem {
       if (suspect) this.world.tell(suspect, `Police roadblock ahead on ${at.seg.road} in ${SUPPORT.blockInS} s: one lane stays open`);
       return null;
     }
-    h.immob = { by: key, holdMs: now + SUPPORT.immobInS * 1000, endMs: now + (SUPPORT.immobInS + SUPPORT.immobS) * 1000, v0: Math.max(SUPPORT.crawl, v.v), nearMs: 0, caught: false, farMs: 0 };
+    h.immob = { by: key, holdMs: now + SUPPORT.immobInS * 1000, endMs: now + (SUPPORT.immobInS + SUPPORT.immobS) * 1000, v0: Math.max(SUPPORT.crawl, v.v), nearMs: 0, caught: false, farMs: 0, crawlMs: 0, steerMs: 0 };
     h.immobUsed = true;
     this.immobReadyMs = now + SUPPORT.immobAgainS * 1000;
     this.stats.immobilised++;
