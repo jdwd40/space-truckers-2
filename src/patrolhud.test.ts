@@ -9,13 +9,16 @@ vi.mock('phaser', () => ({
 }));
 
 import { WorldScene } from './world';
+import { driveBarLayout, uprightPhone } from './drivebar';
 import { G } from './state';
 import { PATROL_MOVES } from './sim/patrol';
-import { MOVE_KEY, MOVE_LABEL, PATROL_HELP, TOGGLE_WAIT_MS, TOUCH_MIN, moveDimmed, patrolCompact, patrolKey, patrolPhoneLayout, patrolStatus, rigArea, type Rect } from './patrolhud';
+import type { BackupRec, BackupState } from './sim/backup';
+import { MOVE_KEY, MOVE_LABEL, PATROL_HELP, TOGGLE_WAIT_MS, askBackup, backupFace, TOUCH_MIN, moveDimmed, patrolCompact, patrolKey, patrolPhoneLayout, patrolStatus, rigArea, type Rect } from './patrolhud';
 import { Authority } from './multiplayer/authority';
 import { LocalNet } from './multiplayer/link';
 
 const off = { beacons: false, siren: false }, lit = { beacons: true, siren: false };
+const rec = (state: BackupState): BackupRec => ({ state, unit: 0, name: 'Unit 3', eta: 40, why: '' });
 
 describe('patrol keys and labels', () => {
   it('maps L, H and 6 to 0, leaves the speed and driving keys alone, and names every manoeuvre', () => {
@@ -23,6 +26,8 @@ describe('patrol keys and labels', () => {
     expect(patrolKey('l', lit, null, 0)).toEqual({ k: 'lights', on: false });
     expect(patrolKey('h', lit, null, 0)).toEqual({ k: 'siren', on: true });
     expect(PATROL_MOVES.map((m) => patrolKey(MOVE_KEY[m], lit, null, 0))).toEqual(PATROL_MOVES.map((m) => ({ k: 'move', m })));
+    expect(patrolKey('k', off, null, 0)).toEqual({ k: 'backup', on: true });
+    expect(patrolKey('K', { ...off, backup: rec('assigned') }, null, 0)).toEqual({ k: 'backup', on: false });
     for (const k of ['1', '5', 'a', 'd', 'w', 's', 'b', ' ', 'm', 'e', 'r', 'q', 'n', 'v', 'p']) expect(patrolKey(k, lit, null, 0)).toBeNull();
     expect(new Set(Object.values(MOVE_KEY)).size).toBe(PATROL_MOVES.length);
     for (const m of PATROL_MOVES) { expect(MOVE_LABEL[m]).toBeTruthy(); expect(PATROL_HELP).toContain(`${MOVE_KEY[m]} `); }
@@ -48,6 +53,17 @@ describe('patrol keys and labels', () => {
   });
 });
 
+describe('the backup button', () => {
+  it('asks once until the authority answers, and then offers to cancel or release', () => {
+    const wait = { k: 'backup' as const, was: false, at: 1000 };
+    expect(askBackup(null, wait, 1500)).toBeNull();
+    expect(askBackup(rec('pending'), wait, 1500)).toEqual({ k: 'backup', on: false });
+    expect(askBackup(null, wait, 1000 + TOGGLE_WAIT_MS)).toEqual({ k: 'backup', on: true });
+    expect(['pending', 'assigned', 'arrived', 'unavailable'].map((s) => backupFace(rec(s as BackupState)))).toEqual(['CANCEL\nBACKUP', 'CANCEL\nBACKUP', 'RELEASE\nUNIT', 'CANCEL\nBACKUP']);
+    expect(backupFace(null)).toBe('BACKUP\nASK');
+  });
+});
+
 describe('the patrol controls on a phone', () => {
   const hit = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
   /** the rest of the HUD as ui.ts lays it out at this size */
@@ -57,14 +73,24 @@ describe('the patrol controls on a phone', () => {
     const banner = portrait ? { x: (W - 330 * bu) / 2, y: 232 * u, w: 330 * bu, h: 118 * bu } : { x: W - 344 * u, y: nav.y - 12 * u - 118 * u, w: 330 * u, h: 118 * u };
     const controls: Rect[] = [nav, { x: 0, y: H - 128 * u, w: W, h: 128 * u }];
     const cards: Rect[] = [banner, { x: 14 * u, y: 14 * u, w: 300 * u, h: 156 * u }, { x: W - 360 * u - 26 * u, y: 14 * u, w: 372 * u, h: 112 * u }];
-    const bottom = H - 136 * u - (W < H ? 14 : 0);
-    return { controls, cards, L: patrolPhoneLayout(W, H, { bottom, navLeft: nav.x, top: W < H ? banner.y + banner.h : 170 * u, banner: banner.y }) };
+    let bottom = H - 136 * u - (W < H ? 14 : 0), navLeft = nav.x;
+    // upright, the bottom of the screen is the driving controls of #97, and the patrol buttons stand on them
+    if (uprightPhone(W, H)) {
+      const bar = driveBarLayout(W, H), { x, y, R } = bar.nav;
+      controls.splice(0, controls.length, ...bar.speeds, bar.brake, ...bar.lanes, bar.limit, bar.readout, { x: x - R, y: y - R, w: 2 * R, h: 2 * R });
+      bottom = bar.patrolBottom; navLeft = x - R;
+    }
+    return { controls, cards, L: patrolPhoneLayout(W, H, { bottom, navLeft, top: W < H ? banner.y + banner.h : 170 * u, banner: banner.y }) };
   };
   const sizes: [number, number][] = [[320, 568], [568, 320], [600, 400], [360, 640], [390, 844], [430, 932], [667, 375], [844, 390], [932, 430]];
 
   it.each(sizes)('at %i by %i: clear of the car, the accident view and the other controls, and a finger wide', (W, H) => {
     expect(patrolCompact(W, H)).toBe(true);
-    const { L, controls, cards } = hud(W, H), tiny = Math.min(W, H) <= 320, always = [L.lights, L.siren, L.more], all = [...always, ...L.moves];
+    const { L, controls, cards } = hud(W, H), tiny = Math.min(W, H) <= 320, always = [L.lights, L.siren, L.more, L.backup], all = [...always, ...L.moves];
+    // the backup status line: on screen, and clear of the car, the cards, the controls and every button that stays
+    const s = L.status;
+    expect(s.x >= 0 && s.y >= 0 && s.x + s.w <= W && s.y + s.h <= H).toBe(true);
+    for (const o of [...controls, ...cards, ...always, rigArea(W, H, false), rigArea(W, H, true)]) expect(hit(s, o), JSON.stringify([s, o])).toBe(false);
     expect(L.moves.length).toBe(PATROL_MOVES.length);
     for (const b of all) {
       expect(Math.min(b.w, b.h)).toBeGreaterThanOrEqual(TOUCH_MIN);

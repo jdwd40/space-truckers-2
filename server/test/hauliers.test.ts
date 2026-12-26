@@ -17,8 +17,14 @@ interface Fleet { fleet: { id: string; phase: string; to: string | null; contrac
 interface Books { contracts: { id: string; holder: string; status: string; to: string; commodity: string; qty: number }[] }
 const systems = (e: Engine) => (e.worldState() as unknown as { systems: Record<string, unknown> }).systems;
 const fleet = (e: Engine) => (systems(e).hauliers as Fleet).fleet;
-/** all that is kept but where a ship is: a resumed engine has put each trip back on the road at the point it had reached */
-const kept = (e: Engine) => ({ ...systems(e), hauliers: fleet(e).map((h) => ({ ...h, place: null })) });
+/**
+ * all that is kept but where a ship is: a resumed engine has put each trip back on the road at the point it had reached,
+ * and each AI patrol unit (#62) likewise
+ */
+const kept = (e: Engine) => {
+  const s = systems(e), patrols = s.patrols as { units: { place: unknown }[] };
+  return { ...s, hauliers: fleet(e).map((h) => ({ ...h, place: null })), patrols: { ...patrols, units: patrols.units.map((u) => ({ ...u, place: null })) } };
+};
 const books = (e: Engine) => (systems(e).freight as Books).contracts;
 
 describe("AI hauliers in the kept world", () => {

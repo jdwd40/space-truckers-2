@@ -28,7 +28,7 @@ import type { MarketWire } from '../market';
 import type { UnderworldRec } from './protocol';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
-  type Action, type ClientMsg, type EvWire, type IncRec, type MetaTuple, type SelfRec, type ServerMsg, type Snap, type Welcome,
+  type Action, type BackupRec, type ClientMsg, type EvWire, type IncRec, type MetaTuple, type SelfRec, type ServerMsg, type Snap, type Welcome,
 } from './protocol';
 
 export interface Transport { send(msg: ClientMsg): void }
@@ -79,6 +79,8 @@ export class NetClient {
   rttMean = 0.1;
   private rttSamples: number[] = [];
   closed: string | null = null;
+  /** the backup this officer has asked for (#62), as the authority last reported it; null with no call open */
+  backup: BackupRec | null = null;
   readonly stats: ClientStats = { snaps: 0, bytes: 0, maxSnapBytes: 0, err: [], corrections: 0, overrules: 0, hard: 0, resets: {}, refused: 0, refusedCodes: {} };
   /** other drivers' rigs and ships, by the authority's vehicle id */
   readonly ghosts = new Map<number, Ghost>();
@@ -291,8 +293,8 @@ export class NetClient {
           // only while the authority still has the rig at a board: a choice refused because an earlier one went through
           // (a late board clicked while already driving) must never bring the board back over the road (#57)
           if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard && this.authorityMode === 'board' && !this.choosing()) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
-          // a patrol control the authority refused (#61): say why; the lights and siren keep showing its state
-          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
+          // a patrol control the authority refused (#61, backup #62): say why; the lights and siren keep showing its state
+          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move' || was?.a.k === 'backup') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
           // a shift the desk would not start or end: say why, and show the desk again (#60)
           if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
             this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
@@ -398,6 +400,7 @@ export class NetClient {
     d.nav = me.nav as Driver['nav']; d.hazardMsg = me.hazardMsg; d.limit = me.limit; d.remain = me.remain;
     d.redAhead = me.redAhead; d.autoHold = me.autoHold; d.routeDiverted = me.routeDiverted; d.quote = me.quote as RepairQuote | null;
     d.bayDone = me.bayDone; d.hqDone = me.hqDone;
+    this.backup = me.backup ?? null;
     // a shift started or ended at HQ: the same ship, now the patrol car or the truck again (#60)
     if ((me.duty ?? null) !== (d.duty?.vehicle ?? null)) {
       d.duty = me.duty ? { vehicle: me.duty, truckFuel: 0 } : null;
