@@ -82,6 +82,8 @@ export interface Identity {
   value: number;
   /** an officer has engaged this ship (#66): it is kept alive and saved */
   known: boolean;
+  /** the name an engaged identity is kept under: random, never used twice, and not the ship's number (which starts again with the server). Null until engaged */
+  key: string | null;
 }
 
 /** what a driver ordered to stop is up against, as the stop system sees it */
@@ -173,8 +175,8 @@ export class Crime implements WorldSystem {
   private ids = new Map<Veh, Identity>();
   /** hauliers, by name: the driver keeps a personality for good and an identity for each load */
   private hauls = new Map<string, { contractId: string | null; identity: Identity }>();
-  /** ships an officer engaged that are off the road now, by ship id: for the stop system to take up again */
-  private kept = new Map<number, Identity>();
+  /** ships an officer engaged that are off the road now, by the identity's key: for the stop system to take up again */
+  private kept = new Map<string, Identity>();
   private fresh: Veh[] = [];
   /** the sectors each identity has been counted in, for the number of different ships in a window */
   private seen = new WeakMap<Identity, number>();
@@ -211,7 +213,7 @@ export class Crime implements WorldSystem {
     this.retarget();
     const { traffic } = world, add = traffic.onAdd, remove = traffic.onRemove;
     traffic.onAdd = (v) => { add(v); if (eligibleType(v.type) && !v.isPlayer) this.fresh.push(v); };
-    traffic.onRemove = (v) => { remove(v); const id = this.ids.get(v); if (id) { this.ids.delete(v); if (id.known && !this.haulOf(v)) this.kept.set(v.id, strip(id)); } };
+    traffic.onRemove = (v) => { remove(v); this.gone(v); };
   }
 
   // ---------- what the stop system uses ----------
@@ -221,34 +223,60 @@ export class Crime implements WorldSystem {
   /** whether the driver of `v` obeys an order to stop; null for a ship with no identity (police, passengers, players) */
   decide(v: Veh, risk: Risk): Decision | null { const id = this.identityOf(v); return id ? decide(id, risk) : null; }
   /**
-   * An officer has engaged `v`: it is kept alive out of view and its identity is written to the save. Returns false
-   * for a ship with no identity. `forget` lets it go again.
+   * An officer has engaged `v`: it is kept alive out of view and its identity is written to the save. Returns the key
+   * the identity is kept under, for the stop record; null for a ship with no identity. `forget` lets it go again.
    */
-  know(v: Veh): boolean {
-    const id = this.identityOf(v);
-    if (!id) return false;
-    (id as Identity).known = true;
-    if (!this.world.traffic.durableOf(v)) { this.world.traffic.pin(v, 'case'); this.pinned.add(v); }
-    return true;
+  know(v: Veh): string | null {
+    const id = this.ids.get(v) ?? (this.admit(), this.ids.get(v));
+    if (!id) return null;
+    id.known = true;
+    id.key ??= this.newKey();
+    this.pin(v);
+    return id.key;
   }
-  forget(v: Veh): void {
-    const id = this.ids.get(v);
-    if (id) id.known = false;
-    if (this.pinned.delete(v) && v.durable === 'case') this.world.traffic.unpin(v);
-    this.kept.delete(v.id);
+  /**
+   * Let an engaged identity go, by its ship or its key, wherever it is: on the road, off it (a ship removed while
+   * nobody was about, or before a restart) or a haulier between ships. An ordinary ship is traffic again; a haulier
+   * draws anew with its next load; an identity kept off the road is dropped.
+   */
+  forget(what: Veh | string): void {
+    const key = typeof what === 'string' ? what : this.ids.get(what)?.key ?? null;
+    for (const [v, id] of this.ids) if (v === what || (key !== null && id.key === key)) {
+      id.known = false;
+      if (this.pinned.delete(v) && v.durable === 'case') this.world.traffic.unpin(v);
+    }
+    if (key === null) return;
+    for (const r of this.hauls.values()) if (r.identity.key === key) r.identity.known = false;
+    this.kept.delete(key);
   }
-  /** the identity of an engaged ship that is off the road (after a restart, say), by the id it had */
-  keptIdentity(shipId: number): Readonly<Identity> | null { return this.kept.get(shipId) ?? null; }
-  /** give a ship put back on the road the identity it had under `shipId` */
-  adopt(v: Veh, shipId: number): boolean {
-    const id = this.kept.get(shipId);
+  /** the identity of an engaged ship that is off the road, by its key */
+  keptIdentity(key: string): Readonly<Identity> | null { return this.kept.get(key) ?? null; }
+  /** give a ship put back on the road the identity kept under `key`; it is engaged still, and kept alive */
+  adopt(v: Veh, key: string): boolean {
+    const id = this.kept.get(key);
     if (!id) return false;
-    this.kept.delete(shipId);
+    this.kept.delete(key);
     this.fresh = this.fresh.filter((x) => x !== v);
     this.ids.set(v, { ...id });
+    this.pin(v);
     return true;
   }
   private pinned = new Set<Veh>();
+  private pin(v: Veh): void { if (!this.world.traffic.durableOf(v)) { this.world.traffic.pin(v, 'case'); this.pinned.add(v); } }
+  private newKey(): string { return [0, 1, 2].map(() => (this.entropy() >>> 0).toString(16).padStart(8, '0')).join(''); }
+
+  /** a ship has left the road: an engaged one's identity is kept, the rest is dropped. A haulier's is its driver's */
+  private gone(v: Veh): void {
+    const id = this.ids.get(v);
+    if (!id) return;
+    this.ids.delete(v); this.pinned.delete(v);
+    if (id.known && id.key && ![...this.hauls.values()].some((r) => r.identity === id)) this.kept.set(id.key, strip(id));
+  }
+  /** the world has woken with its old traffic gone (`Authority.wake` removes it without telling anybody) */
+  wake(): void {
+    for (const v of [...this.ids.keys()]) if (v.dead) this.gone(v);
+    this.fresh = this.fresh.filter((v) => !v.dead);
+  }
 
   // ---------- the share ----------
 
@@ -311,7 +339,7 @@ export class Crime implements WorldSystem {
     }
     // the counts move at once, so that a convoy created together is steered ship by ship
     this.now[sector].elig++; if (guilty) this.now[sector].guilty++;
-    return { guilty, personality: p, nerve, manifest, hidden, value, known: false };
+    return { guilty, personality: p, nerve, manifest, hidden, value, known: false, key: null };
   }
 
   private haulOf(v: Veh): string | null {
@@ -341,7 +369,17 @@ export class Crime implements WorldSystem {
       const st = this.world.net.stations.find((s) => s.id === h.at);
       const identity = this.draw(type, st ? this.sectorAt(st.x, st.y) : 0, undefined, rec?.identity.personality);
       if (rec) identity.nerve = rec.identity.nerve;
-      if (h.contractId === null) { identity.guilty = false; identity.hidden = null; identity.value = 0; identity.manifest = { label: 'Empty', qty: 0 }; }
+      // its papers are its contract's, and true: a criminal haulier carries something more beside its freight
+      const c = h.contractId === null ? null : this.world.hauliers.freight.contract(h.contractId);
+      if (!c) { identity.guilty = false; identity.hidden = null; identity.value = 0; identity.manifest = { label: 'Empty', qty: 0 }; }
+      else {
+        identity.manifest = { label: cargoLabel(c.commodity, c.qty), qty: c.qty };
+        if (identity.guilty) {
+          const n = 1 + Math.floor(this.unit() * 4), what = UNDERWORLD.contraband[Math.floor(this.unit() * UNDERWORLD.contraband.length)];
+          identity.hidden = { label: `${what} ×${n}`, qty: n };
+          identity.value = n * Math.round(350 + 500 * this.unit());
+        }
+      }
       rec = { contractId: h.contractId, identity };
       this.hauls.set(name, rec);
     }
@@ -420,8 +458,9 @@ export class Crime implements WorldSystem {
   // ---------- kept ----------
 
   checkpoint(): CrimeCheckpoint {
-    const known: SavedIdentity[] = [...this.kept].map(([id, identity]) => ({ id: String(id), identity }));
-    for (const [v, id] of this.ids) if (id.known && !v.dead && !this.haulOf(v)) known.push({ id: String(v.id), identity: strip(id) });
+    const known: SavedIdentity[] = [...this.kept].map(([id, identity]) => ({ id, identity }));
+    const hauls = new Set([...this.hauls.values()].map((r) => r.identity));
+    for (const [v, id] of this.ids) if (id.known && id.key && !v.dead && !hauls.has(id)) known.push({ id: id.key, identity: strip(id) });
     return {
       v: CRIME_VERSION, presence: [...this.presence], busy: [...this.busy], roads: [...this.roadPresence],
       hauliers: [...this.hauls].map(([id, r]) => ({ id, contractId: r.contractId, identity: strip(r.identity) })), known,
@@ -437,14 +476,14 @@ export class Crime implements WorldSystem {
     if (Array.isArray(d.busy) && d.busy.length === n) this.busy = d.busy.map(Number);
     if (Array.isArray(d.roads) && d.roads.length === this.roadPresence.length) this.roadPresence = d.roads.map(Number);
     for (const h of d.hauliers ?? []) if (valid(h.identity)) this.hauls.set(h.id, { contractId: h.contractId ?? null, identity: { ...h.identity } });
-    for (const k of d.known ?? []) if (valid(k.identity)) this.kept.set(Number(k.id), { ...k.identity });
+    for (const k of d.known ?? []) if (valid(k.identity) && k.identity.key === k.id) this.kept.set(k.id, { ...k.identity });
     // the ships on the road were made anew: those that are hauliers take their kept identities back
     for (const [v] of this.ids) { const name = this.haulOf(v); if (name && this.hauls.has(name)) this.ids.set(v, this.hauls.get(name)!.identity); }
     this.retarget();
   }
 }
 
-const strip = (id: Identity): Identity => ({ guilty: id.guilty, personality: id.personality, nerve: id.nerve, manifest: { ...id.manifest }, hidden: id.hidden ? { ...id.hidden } : null, value: id.value, known: id.known });
+const strip = (id: Identity): Identity => ({ guilty: id.guilty, personality: id.personality, nerve: id.nerve, manifest: { ...id.manifest }, hidden: id.hidden ? { ...id.hidden } : null, value: id.value, known: id.known, key: id.key ?? null });
 const valid = (x: unknown): x is Identity => {
   const i = x as Identity;
   return !!i && typeof i.guilty === 'boolean' && PERSONALITIES.includes(i.personality) && typeof i.nerve === 'number' && !!i.manifest && typeof i.value === 'number';
