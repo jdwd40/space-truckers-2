@@ -9,10 +9,10 @@ An officer on duty, on the road with the lights on, can order one vehicle at a t
 Three directions:
 
 - **nearest**: the next safe place ahead.
-- **place**: one of up to three safe places the server offers (ask with `stopPlaces`): the next two clear stretches of hard shoulder and the next lay-by with a free space.
+- **place**: one of up to three safe places the server offers (ask with `stopPlaces`): the next two clear stretches of hard shoulder and the next lay-by with a free space. The number in the order names a place in the list the officer was last sent for that ship, so a tap means the place that was shown: if that place is behind the ship or blocked by then the order is refused ("that stopping place cannot be used any more"), and with no list sent for that ship the officer is told to ask again.
 - **follow**: follow the patrol car and stop behind it when it stops off the running lanes.
 
-A safe place is a 500-long stretch of hard shoulder with nothing standing on it, no slip road, merge or lay-by beside it and no roadworks or wreck within 300, or a lay-by with a free space. Places start beyond the vehicle's braking room, so a loaded rig is never sent to a place it cannot reach.
+A safe place is a 500-long stretch of hard shoulder with nothing standing on it, no slip road, merge or lay-by beside it and no roadworks or wreck within 300, or a lay-by with a free space. Places start beyond the vehicle's braking room, so a loaded rig is never sent to a place it cannot reach. A patrol car standing on the shoulder is not in the way, whether the officer's own or a unit that came to help: a driver may stop right behind or in front of it, and a place stays the place with a patrol car parked in it. A police car that has crashed or broken down is in the way like any other ship.
 
 ## What the driver does
 
