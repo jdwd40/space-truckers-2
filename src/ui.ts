@@ -10,7 +10,7 @@ import type { OfficerInspection } from './sim/inspection';
 import { LOOKUP, type Registration } from './sim/sightings';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
 import Phaser from 'phaser';
-import { DUTY_KEY, dutyCard, dutyCardBox, dutyLayout, dutySheet, deskButtons, type SheetButton } from './dutyview';
+import { DUTY_KEY, dutyCard, dutyCardBox, dutyLayout, dutySheet, deskButtons, overCard, OVER_MS, type SheetButton } from './dutyview';
 import { CAREER_KEY, careerBlocks, careerLayout, paginate, type CareerButton, type Tone } from './careerview';
 import type { DutyStatement } from './sim/duty';
 import { boardStillWanted } from './boardgate';
@@ -88,6 +88,10 @@ export class UIScene extends Phaser.Scene {
   private promoSeen = '';
   /** the shift last seen under way, and one that has ended and whose statement has not been shown yet */
   private shiftSeen: number | null = null; private shiftOver = false;
+  /** a shift just ended, told on the job card: since when (browser time) */
+  private over: { at: number } | null = null;
+  /** the job card is showing duty pay, or that a shift is over */
+  private cardOnDuty = false;
   navC = { x: 0, y: 0, R: 100 };
   banner = { x: 0, y: 0, w: 0, h: 0 };
   /** the sat-nav banner's own scale: larger than the rest of the HUD on a narrow portrait screen, where it would be unreadable (#54) */
@@ -140,7 +144,8 @@ export class UIScene extends Phaser.Scene {
   }
 
   private onKey(e: KeyboardEvent) {
-    if (this.sheet) { this.sheetKey(e.key.toLowerCase()); return; }
+    // (on the road the statement takes only its closing keys: the rest still drive)
+    if (this.sheet && this.sheetKey(e.key.toLowerCase())) return;
     if (this.career) { this.careerKey(e.key.toLowerCase()); return; }
     if (this.hqDesk) {
       const d = this.hqDesk, k = e.key.toLowerCase();
@@ -163,6 +168,7 @@ export class UIScene extends Phaser.Scene {
       return;
     }
     const k = e.key.toLowerCase();
+    if (k === DUTY_KEY && this.over) { this.openSheet(); return; }
     // the sector map takes the keys while it is open: M, Esc or P close it, everything else waits
     if (this.world.sectorOpen) {
       if (k === 'm' || k === 'escape' || k === 'p') this.world.closeSectorMap();
@@ -186,7 +192,7 @@ export class UIScene extends Phaser.Scene {
     if (k === 'escape' && (this.shipOpen || this.checksOpen)) { this.shipOpen = this.checksOpen = false; return; }
     if (k === 'escape' || k === 'p') { this.togglePause(); return; }
     if (this.board) { this.boardKey(k); return; }
-    if (this.modal) {
+    if (this.modal && !this.sheet) {
       if ((e.key === 'Enter' || e.key === ' ') && G.mode === 'title') this.startGame();
       return;
     }
@@ -265,7 +271,8 @@ export class UIScene extends Phaser.Scene {
   // ------------------------------------------------------------------ duty pay (#72)
   /** the job card's place while on duty: the shift's pay, and whether time is counting */
   private drawDutyCard() {
-    const u = this.u, short = patrolCompact(this.scale.width, this.scale.height), box = dutyCardBox(this.scale.width, u, short), card = dutyCard(this.world.statement, short, box.narrow);
+    const u = this.u, short = patrolCompact(this.scale.width, this.scale.height), box = dutyCardBox(this.scale.width, u, short), s = this.world.statement, card = this.over && s ? overCard(s, short, box.narrow) : dutyCard(s, short, box.narrow);
+    this.cardOnDuty = true;
     const key = `duty:${card.title}:${card.sub}`;
     if (this.last.job === key) return;
     this.last.job = key;
@@ -288,16 +295,25 @@ export class UIScene extends Phaser.Scene {
     this.jobT.setPosition(30 * u, 104 * u).setFontSize(Math.round(17 * u)).setScale(1);
     this.jobSub.setPosition(30 * u, 128 * u).setFontSize(Math.round(14 * u)).setLineSpacing(4 * u).setColor('#bcd2ff').setScale(1);
   }
-  /** a shift that ends while it is being watched shows its statement, as soon as nothing else is asking */
+  /** parked at Police HQ */
+  private parkedAtDesk(): boolean { return this.world.pstate === 'hq'; }
+  /**
+   * A shift that ends while it is being watched: the truck leaves HQ at once, so the job card says so and offers the
+   * statement. It opens by itself only over the HQ desk, where the truck is parked.
+   */
   private watchShift() {
     const w = this.world, s = w.statement;
-    if (!w.duty && this.last.job?.startsWith('duty:')) { this.last.job = ''; this.giveZ.input!.enabled = false; this.restoreJobCard(); }
-    if (s && s.endedMs === null) this.shiftSeen = s.startedMs;
-    else if (s && s.startedMs === this.shiftSeen) { this.shiftSeen = null; this.shiftOver = true; }
+    if (s && s.endedMs === null) { this.shiftSeen = s.startedMs; this.over = null; }
+    // (the statement can say the shift is over before the page hears that the duty and the parking are)
+    else if (s && s.startedMs === this.shiftSeen) { this.shiftSeen = null; this.shiftOver = true; this.over = { at: performance.now() }; this.last.job = ''; }
+    if (this.over && (G.job || performance.now() - this.over.at > OVER_MS)) this.over = null;
+    if (!this.over) this.shiftOver = false;
+    if (!w.duty && !this.over && this.cardOnDuty) { this.cardOnDuty = false; this.last.job = ''; this.giveZ.input!.enabled = false; this.restoreJobCard(); }
     const open = this.sheet;
     // one opened on the running shift follows it
     if (open && !open.list && s && open.seen !== JSON.stringify(s)) this.drawSheet();
-    if (this.shiftOver && s && !this.quoteOpen && !w.sectorOpen && !G.paused && (!this.modal || this.hqDesk)) { this.shiftOver = false; this.openSheet(); }
+    // the desk on screen is the proof of a parked truck: it is closed by the answer that ends a shift
+    if (this.shiftOver && s && this.hqDesk && !this.quoteOpen && !w.sectorOpen && !G.paused) { this.shiftOver = false; this.openSheet(); }
   }
   /** the statement of the shift under way or just over; given `list`, the HQ desk's past shifts instead */
   openSheet(list: DutyStatement[] | null = null) {
@@ -306,6 +322,7 @@ export class UIScene extends Phaser.Scene {
     sfx.click();
     this.closeGiveUp();
     this.sheet = { list, at: 0, page: 0, desk, seen: '' };
+    if (!list) this.over = null;
     this.hqDesk = null;
     this.drawSheet();
   }
@@ -313,12 +330,18 @@ export class UIScene extends Phaser.Scene {
     const open = this.sheet!, s = open.list ? open.list[open.at] : this.world.statement!;
     const c = this.dim();
     this.sheet = open; // (dim closed the statement drawn before)
+    // on the road nothing behind it is shut off: what can still be seen can still be pressed
+    const moving = !this.parkedAtDesk() && !open.desk;
+    if (moving) (c.list[0] as Phaser.GameObjects.Graphics).disableInteractive().setAlpha(0.5);
     open.seen = open.list ? '' : JSON.stringify(s);
     const sheet = dutySheet(s, open.list ? open.at : 0), W = this.scale.width, H = this.scale.height;
     const l = dutyLayout(W, H, sheet.rows.length, open.list?.length ?? 1, sheet.foot.length);
     open.page = clamp(open.page, 0, l.pages - 1);
     const text = (x: number, y: number, str: string, color = '#ffffff', bold = false, origin: [number, number] = [0, 0], size = l.font) => { const t = this.txt(x, y, str, 14, color, bold, origin).setFontSize(size); c.add(t); return t; };
-    c.add(this.panel(l.panel.x, l.panel.y, l.panel.w, l.panel.h, 0.98));
+    const back = this.panel(l.panel.x, l.panel.y, l.panel.w, l.panel.h, 0.98);
+    // (a press on the statement is never a press on what is under it)
+    if (moving) back.setInteractive(new Phaser.Geom.Rectangle(l.panel.x, l.panel.y, l.panel.w, l.panel.h), Phaser.Geom.Rectangle.Contains);
+    c.add(back);
     text(l.title.x, l.title.y, sheet.title, '#ffffff', true, [0, 0], l.font + 4);
     if (l.pages > 1) text(l.title.x + l.list.w, l.title.y + 4, `Page ${open.page + 1} of ${l.pages}`, '#8fa6d8', false, [1, 0]);
     sheet.head.forEach((r, i) => {
@@ -340,9 +363,15 @@ export class UIScene extends Phaser.Scene {
       b.t.setFontSize(l.font); c.add(b.c);
     }
   }
-  private sheetKey(k: string) {
-    const press: Record<string, SheetButton> = { escape: 'close', enter: 'close', backspace: 'close', [DUTY_KEY]: 'close', arrowleft: 'older', arrowright: 'newer', arrowup: 'prev', arrowdown: 'next' };
+  /** whether the statement took the key */
+  private sheetKey(k: string): boolean {
+    const closing = k === 'escape' || k === 'enter' || k === 'backspace' || k === DUTY_KEY;
+    if (closing) { this.sheetPress('close'); return true; }
+    // on the road the arrows are lanes and speeds, and every other key is the drive's too
+    if (!this.parkedAtDesk() && !this.sheet!.desk) return false;
+    const press: Record<string, SheetButton> = { arrowleft: 'older', arrowright: 'newer', arrowup: 'prev', arrowdown: 'next' };
     if (press[k]) this.sheetPress(press[k]);
+    return true;
   }
   private sheetPress(k: SheetButton) {
     const open = this.sheet;
@@ -422,7 +451,7 @@ export class UIScene extends Phaser.Scene {
     this.giveT = this.txt(30 * u, 0, '', 14, '#ffb4a0').setFontSize(Math.max(11, Math.round(14 * u))).setVisible(false); R.add(this.giveT);
     this.giveZ = this.add.zone(14 * u, 94 * u, 300 * u, 104 * u).setOrigin(0).setInteractive(); this.giveZ.input!.enabled = false;
     // on duty the card shows the pay, and opens the statement
-    this.giveZ.on('pointerdown', (_p: unknown, _x: unknown, _y: unknown, ev: Phaser.Types.Input.EventData) => { ev?.stopPropagation?.(); sfx.init(); if (this.world.onPatrol) this.openSheet(); else this.askGiveUp(); });
+    this.giveZ.on('pointerdown', (_p: unknown, _x: unknown, _y: unknown, ev: Phaser.Types.Input.EventData) => { ev?.stopPropagation?.(); sfx.init(); if (this.world.onPatrol || this.over) this.openSheet(); else this.askGiveUp(); });
     R.add(this.giveZ);
     this.paxG = this.add.graphics(); R.add(this.paxG);
     this.paxT = this.txt(30 * u, 0, '', 15, '#ffffff'); R.add(this.paxT);
@@ -1123,7 +1152,7 @@ export class UIScene extends Phaser.Scene {
     const fav = w.favours ? w.favours.hud() : '';
     const jkey = (job ? `${job.id}:${job.stage}:${Math.floor(job.elapsed)}:${Math.round(w.remain / 100)}` : 'none') + '|' + fav;
     this.watchShift();
-    if (duty && w.mp) this.drawDutyCard();
+    if ((duty || this.over) && w.mp) this.drawDutyCard();
     else if (this.last.job !== jkey) {
       this.last.job = jkey;
       this.jobG.clear();
@@ -1152,11 +1181,11 @@ export class UIScene extends Phaser.Scene {
       }
     }
     // passengers card, tucked under the job card (a patrol car takes none)
-    const pk = `${duty ? 'd' : ''}${G.pax}:${job ? 1 : 0}${w.mp ? 'm' : ''}${job?.illegal ? 'i' : ''}:${G.mode}:${w.pstate}:${G.pax > 0 ? w.nextStationName() : ''}`;
+    const pk = `${duty ? 'd' : ''}${this.over ? 'o' : ''}${G.pax}:${job ? 1 : 0}${w.mp ? 'm' : ''}${job?.illegal ? 'i' : ''}:${G.mode}:${w.pstate}:${G.pax > 0 ? w.nextStationName() : ''}`;
     if (this.last.pax !== pk) {
       this.last.pax = pk;
       this.paxG.clear();
-      const show = G.mode === 'drive' && !duty && (G.pax > 0 || w.pstate === 'parked');
+      const show = G.mode === 'drive' && !duty && !(this.over && !G.pax) && (G.pax > 0 || w.pstate === 'parked');
       this.paxT.setVisible(show); this.paxSub.setVisible(show);
       if (show) {
         const y = (94 + (job ? 104 : 54) + (job?.illegal ? CARD_EXTRA : 0) + 8) * u + (job && w.mp ? giveRow(u) : 0), h = 56 * u;

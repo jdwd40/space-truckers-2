@@ -5,9 +5,10 @@ vi.mock('phaser', async () => (await import('./test-phaser')).phaserStub);
 vi.mock('./radio', () => ({ radio: {} }));
 vi.mock('./audio', () => ({ sfx: {} }));
 
-import { dutyCard, dutyCardBox, dutyLayout, dutySheet, deskButtons, type Rect } from './dutyview';
+import { dutyCard, dutyCardBox, dutyLayout, dutySheet, overCard, deskButtons, type Rect } from './dutyview';
 import { patrolCompact, patrolPhoneLayout } from './patrolhud';
 import type { DutyRec } from './sim/duty';
+import { bus } from './state';
 import { UIScene } from './ui';
 
 /** the worked example of docs/duty-pay.md */
@@ -96,27 +97,61 @@ describe('layout', () => {
 });
 
 describe('the statement at the end of a shift', () => {
-  const scene = () => {
+  const scene = (pstate = 'drive') => {
     const ui = Object.create(UIScene.prototype), open = vi.fn();
-    Object.assign(ui, { world: { statement: null as DutyRec | null, duty: 'patrol', sectorOpen: false }, last: {}, sheet: null, shiftSeen: null, shiftOver: false, modal: null, hqDesk: null, quoteOpen: false, openSheet: open });
-    return { ui, open, see: (s: DutyRec | null) => { ui.world.statement = s; ui.watchShift(); } };
+    Object.assign(ui, { world: { statement: null as DutyRec | null, duty: 'patrol', pstate, sectorOpen: false }, last: {}, sheet: null, shiftSeen: null, shiftOver: false, over: null, modal: null, hqDesk: null, quoteOpen: false, openSheet: open, giveZ: { input: {} } });
+    return { ui, open, see: (s: DutyRec | null, duty: string | null = s?.endedMs ? null : 'patrol') => { ui.world.statement = s; ui.world.duty = duty; ui.watchShift(); } };
   };
 
-  it('opens once for a shift that was watched, and waits while something else is asking', () => {
+  it('never opens over a truck that has driven off: the card offers it instead, and U opens it', () => {
     const { ui, open, see } = scene();
-    see(running); see(running);
-    ui.modal = {}; see(example);
+    see(running); see(example); see(example);
     expect(open).not.toHaveBeenCalled();
-    ui.modal = null; see(example); see(example);
+    expect(ui.over).not.toBeNull();
+    ui.onKey({ key: 'u' });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(overCard(example, false)).toMatchObject({ title: 'Shift over +¢4,070', sub: 'Statement ▸  (U)' });
+    expect(overCard(example, true, true)).toMatchObject({ title: 'Over +¢4,070', sub: 'Statement ▸' });
+    // parking later does not spring it on the driver
+    ui.world.pstate = 'hq'; see(example);
     expect(open).toHaveBeenCalledTimes(1);
   });
 
-  it('opens over the HQ desk, and not for a shift that had ended before this page saw it', () => {
-    const a = scene();
-    a.see(running); a.ui.modal = {}; a.ui.hqDesk = {}; a.see(example);
+  it('keeps off the road when the end arrives before the page hears the duty and the parking are over', () => {
+    const { ui, open, see } = scene('hq');
+    see(running); see(example, 'patrol'); see(example, 'patrol');
+    expect(open).not.toHaveBeenCalled();
+    expect(ui.over).not.toBeNull();
+    ui.world.pstate = 'drive'; see(example);
+    expect(open).not.toHaveBeenCalled();
+    expect(ui.over).not.toBeNull();
+  });
+
+  it('opens by itself over the HQ desk, once, and not for a shift this page never saw', () => {
+    const a = scene('hq');
+    a.see(running); a.see(example);
+    a.ui.hqDesk = {}; a.see(example); a.see(example);
     expect(a.open).toHaveBeenCalledTimes(1);
-    const b = scene();
-    b.see(example); b.see(example);
+    const b = scene('hq');
+    b.ui.hqDesk = {}; b.see(example); b.see(example);
     expect(b.open).not.toHaveBeenCalled();
+    expect(b.ui.over).toBeNull();
+  });
+
+  it('takes only its closing keys on the road, so Brake and the lane keys still drive', () => {
+    const { ui } = scene(), press = vi.fn();
+    Object.assign(ui, { sheet: { desk: null }, sheetPress: press });
+    // through the page's own key handler, to the drive
+    const sent: string[] = [];
+    const emit = vi.spyOn(bus, 'emit').mockImplementation(((what: string) => (sent.push(what), true)) as never);
+    Object.assign(ui, { modal: {}, giveAsk: null, board: null, shady: null });
+    for (const key of [' ', 'b', 'a', 'd', 'ArrowLeft', 'ArrowRight', '1']) ui.onKey({ key });
+    expect(sent).toEqual(['brake', 'brake', 'lane', 'lane', 'lane', 'lane', 'speed']);
+    emit.mockRestore();
+    expect(press).not.toHaveBeenCalled();
+    for (const k of ['escape', 'enter', 'u']) expect(ui.sheetKey(k)).toBe(true);
+    ui.world.pstate = 'hq';
+    expect(ui.sheetKey('arrowdown')).toBe(true);
+    expect(press.mock.calls.at(-1)).toEqual(['next']);
   });
 });
