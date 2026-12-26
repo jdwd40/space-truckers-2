@@ -9,6 +9,7 @@
  * and other drivers' rigs carry only what anyone on the road can see.
  */
 
+import { CALL_DOS, type CallDo, type CallType, type DispatchRec } from '../sim/dispatch';
 import { STOP_DIRS, type StopDir, type StopPlaceView, type StopView } from '../sim/stop';
 import { CHECKS, type CheckKind, type InspectView, type TakeOver } from '../sim/inspection';
 import { ROUTE_POLICIES, type RoutePolicy } from '../network';
@@ -108,7 +109,13 @@ export type Action =
   /** officer-only (#67): take over the stop of ship `ship`, offered or left by the officer who had it */
   | { k: 'takeOver'; ship: number }
   /** officer-only (#68): arrest the driver of the officer's own stopped vehicle, on what the inspection has found. Without that it is a wrongful arrest */
-  | { k: 'arrest' };
+  | { k: 'arrest' }
+  /**
+   * officer-only (#71, src/sim/dispatch.ts): `accept` dispatch call `id`, `handback` the officer's own call, or `assist`
+   * the stranded ship of their call (arrange its recovery). `id` is the call for `accept`; the others act on the
+   * officer's own call and take none
+   */
+  | { k: 'call'; do: CallDo; id?: number };
 
 /**
  * `in`: one control. `seq` numbers a connection's inputs from 1 upwards; `tick` is the authority tick the client's
@@ -194,6 +201,13 @@ function parseAction(a: unknown): Action | string {
     case 'handOver': return extra(['on']) ?? (typeof a.on === 'boolean' ? { k: 'handOver', on: a.on } : 'handOver on must be true or false');
     case 'takeOver': return extra(['ship']) ?? (isInt(a.ship, 1, LIMITS.maxSeq) ? { k: 'takeOver', ship: a.ship } : 'takeOver needs a ship id');
     case 'arrest': return extra([]) ?? { k: 'arrest' };
+    case 'call': {
+      const bad = extra(['do', 'id']);
+      if (bad) return bad;
+      if (typeof a.do !== 'string' || !(CALL_DOS as readonly string[]).includes(a.do)) return `call do must be one of ${CALL_DOS.join(', ')}`;
+      if (a.do === 'accept') return isInt(a.id, 1, LIMITS.maxSeq) ? { k: 'call', do: 'accept', id: a.id } : 'accepting a call needs its id';
+      return a.id === undefined ? { k: 'call', do: a.do as CallDo } : 'only accepting a call names one';
+    }
     default: return `unknown control ${String(a.k).slice(0, 20)}`;
   }
 }
@@ -293,6 +307,8 @@ export interface SelfRec {
   inspect?: InspectView | null;
   /** a stopped vehicle beside this on-duty officer that they may take over now (#67): in every snapshot while it can be, absent otherwise */
   takeOver?: TakeOver;
+  /** the dispatch calls this on-duty officer is shown, and their own (#71): on joining or starting a shift, then only in a snapshot after it changed; null once when the shift ends */
+  dispatch?: DispatchRec | null;
 }
 
 /** a driver's standing with the underworld, and the contacts who deal with them: told to nobody else */
@@ -322,6 +338,8 @@ export type EvWire =
   | { kind: 'lookup'; ship: number; reg: Registration | null }
   /** the safe places ahead of `ship` this officer may order it to (#66), in the order `stop` numbers them; empty when there is none or it cannot be stopped */
   | { kind: 'stopPlaces'; ship: number; places: StopPlaceView[] }
+  /** a dispatch call this officer saw through (#71): once per call, to each officer credited with it */
+  | { kind: 'service'; call: number; type: CallType; tookS: number }
   | { kind: 'repairQuote'; quote: unknown }
   | { kind: 'hqDesk'; desk: HQDesk }
   | { kind: 'docked'; station: string }
@@ -378,3 +396,4 @@ export function netFingerprint(net: { segs: { len: number; lanes: number }[]; tr
 }
 
 export type { StopDir, StopPlaceView, StopState, StopView } from '../sim/stop';
+export type { CallDo, CallMine, CallResponder, CallState, CallType, CallView, DispatchRec, ServiceRec } from '../sim/dispatch';
