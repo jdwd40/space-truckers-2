@@ -250,6 +250,8 @@ export class Support implements WorldSystem {
     if (v.v <= SUPPORT.restV && (pulledOver(v) || !canPullOver(v))) { h.immob = null; this.world.pursuits.halt(p.id); }
   }
 
+  /** whether the immobiliser has caught the suspect of pursuit `id`: it holds until their ship is at rest */
+  caught(id: number): boolean { return !!this.help.get(id)?.immob?.caught; }
   /** the top speed the immobiliser leaves the suspect of pursuit `id` now; null when it has no hold */
   capOf(id: number): number | null {
     const i = this.help.get(id)?.immob, now = this.nowMs();

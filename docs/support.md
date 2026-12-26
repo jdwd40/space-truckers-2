@@ -120,5 +120,3 @@ What they show:
 - **From level 1 the help does not come into play.** Every escape was at level 1 or 2, within 50 to 140 s; help starts at level 2, 90 s in. The differences between alone and with help in the first four rows are chance at eight chases.
 - **The immobiliser decides a chase.** From level 3 the Interceptor used it in 7 of 8 chases, and 6 of those ended with the driver stopped or giving up, most within 25 s.
 - **A roadblock and AI units do not stop a ship going flat out.** A suspect who gets 500 clear of the one human officer is out of the search area 13 s later: before a roadblock 6500 ahead is reached, and with no roster unit near. Units behind never catch up; one ahead on the same carriageway was not there in these eight chases. The last row is the same before and after the roadblock was placed by speed and the units were sent ahead.
-
-The last three rows were measured before the immobiliser's stop was changed to wait for the ship to be at rest, which makes a stop later but not less likely for the model driver, who pulls over.

@@ -132,7 +132,11 @@ function run(seed: number, mode: Case, horizon: number, record: Frame[] | undefi
 
     // ----- the suspect: flat out, round slower ships, and off at an exit when a patrol car is close behind
     sus.st.braking = false; sus.st.speedSet = 5;
-    if (sus.pstate === 'drive' && S.state === 'drive' && S.seg.kind === 'motorway' && S.lane >= 0 && S.lane < S.seg.lanes) {
+    // caught by the immobiliser, which now holds until they stop: over to the shoulder, as they are told, and stop there
+    if (a.support.caught(p.id) && sus.pstate === 'drive' && S.state === 'drive' && S.seg.kind === 'motorway') {
+      if (S.lane < S.seg.lanes) laneS = right(sus, t, laneS);
+      else sus.st.braking = Math.abs(S.lat - S.seg.laneLat(S.lane)) < 3;
+    } else if (sus.pstate === 'drive' && S.state === 'drive' && S.seg.kind === 'motorway' && S.lane >= 0 && S.lane < S.seg.lanes) {
       const tailed = Math.hypot(O.x - S.x, O.y - S.y) < TAILED, z = tailed ? exitAhead(S) : undefined, over = clear(sus, t, laneS);
       if (over !== null) laneS = over;
       else if (z && S.lane < S.seg.lanes - 1) laneS = right(sus, t, laneS);
