@@ -54,7 +54,7 @@ export class UIScene extends Phaser.Scene {
   moneyT!: Phaser.GameObjects.Text; rankT!: Phaser.GameObjects.Text; rankBar!: Phaser.GameObjects.Graphics;
   /** giving a job up (#104): the card's row and its press area, and the confirmation while it is open */
   private giveT!: Phaser.GameObjects.Text; private giveZ!: Phaser.GameObjects.Zone;
-  private giveAsk: { key: string; at: number; box: Phaser.GameObjects.Container } | null = null;
+  private giveAsk: { key: string; /** when it was first drawn (browser time) */ shown: number | null; box: Phaser.GameObjects.Container } | null = null;
   jobT!: Phaser.GameObjects.Text; jobSub!: Phaser.GameObjects.Text; jobG!: Phaser.GameObjects.Graphics;
   paxG!: Phaser.GameObjects.Graphics; paxT!: Phaser.GameObjects.Text; paxSub!: Phaser.GameObjects.Text;
   fuelBar!: Phaser.GameObjects.Graphics; fuelT!: Phaser.GameObjects.Text;
@@ -149,6 +149,8 @@ export class UIScene extends Phaser.Scene {
     }
     if (this.shady) { this.shadyKey(k, e.timeStamp); return; }
     // the question about giving up a job takes its own keys; driving keys still drive
+    // a key held down must not open and shut the question over and over
+    if (e.repeat && k === GIVE_UP_KEY) return;
     if (this.giveAsk) {
       if (k === GIVE_YES_KEY) { this.giveUp(e.timeStamp); return; }
       if (k === 'n' || k === 'escape' || k === 'backspace' || k === 'enter' || k === GIVE_UP_KEY) { this.closeGiveUp(); return; }
@@ -201,21 +203,22 @@ export class UIScene extends Phaser.Scene {
     // presses on the panel stop here: nothing under it is meant
     bg.setInteractive(new Phaser.Geom.Rectangle(l.panel.x, l.panel.y, l.panel.w, l.panel.h), Phaser.Geom.Rectangle.Contains);
     box.add([bg, words.setPosition(l.text.x, l.text.y)]);
-    const keys = !patrolCompact(W, H), at = performance.now();
+    const keys = !patrolCompact(W, H);
     const add = (q: Rect, label: string, run: (t: number) => void, fill: number, stroke: number) => {
-      const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, 15, () => run(performance.now()), fill, stroke);
+      const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, 15, () => run(this.input.activePointer.downTime), fill, stroke);
       b.t.setFontSize(14); box.add(b.c);
     };
     add(l.keep, keys ? 'Keep job  (Esc)' : 'Keep job', () => this.closeGiveUp(), 0x1f8a5a, 0x7ff0c0);
     add(l.give, keys ? `Give up  (${GIVE_YES_KEY.toUpperCase()})` : 'Give up', (t) => this.giveUp(t), 0x5a1f28, 0xff6b6b);
     this.root.add(box);
-    this.giveAsk = { key: `${job.id}:${job.stage}`, at, box };
+    const ask = this.giveAsk = { key: `${job.id}:${job.stage}`, shown: null as number | null, box };
+    this.whenDrawn((at) => { ask.shown = at; });
   }
   private closeGiveUp() { this.giveAsk?.box.destroy(true); this.giveAsk = null; }
-  /** the answer, taken only once the question has been up long enough to be read, so a double press gives nothing up */
+  /** `pressed`: when the finger or key went down. Taken only once the question has been on screen long enough to read */
   private giveUp(pressed: number) {
     const job = G.job;
-    if (!this.giveAsk || !job || !mayTake(this.giveAsk.at, pressed)) return;
+    if (!this.giveAsk || !job || !mayTake(this.giveAsk.shown, pressed)) return;
     sfx.click();
     this.closeGiveUp();
     this.world.giveUpJob(job.stage !== 'pickup');
