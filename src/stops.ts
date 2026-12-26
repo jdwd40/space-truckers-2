@@ -285,7 +285,7 @@ export class Stops implements WorldSystem {
       if (r.absentMs >= STOP.absentS * 1000) { this.close(r, r.state === 'stopped' ? 'released' : 'cancelled', 'the officer did not come'); continue; }
       if (away && !(r.target.kind === 'ai' && !o)) { this.wait(r, !o ? 'the officer is away' : 'the driver is away'); continue; }
       r.heldMs += ms;
-      if (r.state === 'stopped') { this.hold(r, t); continue; }
+      if (r.state === 'stopped') { this.go(r); this.hold(r, t); continue; }
       if (r.target.kind === 'ai') this.driveAi(r, t, o?.veh ?? null, now, ms);
       else this.judge(r, t, o?.veh ?? null, ms);
     }
@@ -506,6 +506,21 @@ export class Stops implements WorldSystem {
   /** a record by its id, open or finished. Server only */
   record(id: number): Readonly<StopRecord> | null { return this.open.find((r) => r.id === id) ?? this.closed.find((r) => r.id === id) ?? null; }
   records(): readonly StopRecord[] { return [...this.open, ...this.closed]; }
+  /** the vehicle of an open stop, AI ship or human's rig; null once it has ended or while its driver has none on the road (#67) */
+  vehicle(id: number): Veh | null {
+    const r = this.open.find((x) => x.id === id);
+    if (!r) return null;
+    if (r.target.kind === 'ai') return this.held.get(r.target.ship) ?? null;
+    const key = r.target.key;
+    return this.world.drivers().find((x) => x.key === key)?.veh ?? null;
+  }
+  /** give an open stop to another officer (#67), who must have none; the record is the same one, evidence included */
+  transfer(id: number, to: string): boolean {
+    const r = this.open.find((x) => x.id === id);
+    if (!r || this.openFor(to)) return false;
+    r.officer = to; r.absentMs = 0; this.v++;
+    return true;
+  }
   /** the ship a record's AI target is driving, while the stop is open */
   shipOf(id: number): Veh | null { const r = this.open.find((x) => x.id === id); return r?.target.kind === 'ai' ? this.held.get(r.target.ship) ?? null : null; }
 

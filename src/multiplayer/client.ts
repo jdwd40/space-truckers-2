@@ -16,6 +16,7 @@
  *
  * Nothing in this module touches Phaser or the browser: the same client runs in Node tests over an in-memory link.
  */
+import type { InspectView, TakeOver } from '../sim/inspection';
 import { keepsStrip } from '../sim/patrol-rules';
 import { Sim, STEP, type Driver, type DriverState, type SimEvent, type RepairQuote } from '../sim/sim';
 import type { Job } from '../sim/rules';
@@ -118,6 +119,10 @@ export class NetClient {
   intel: IntelRec | null = null;
   /** the traffic stop this driver is party to (#66), as the authority last reported it; null with none */
   stop: StopView | null = null;
+  /** the roadside inspection at that stop (#67); null with none */
+  inspect: InspectView | null = null;
+  /** a stopped vehicle this officer may take over (#67); null with none */
+  takeOver: TakeOver | null = null;
   private stopShoulder = false;
   /** what decides whether a job board that waited its turn still opens */
   boardGate(): BoardGate { return { mode: this.driver.st.mode, authorityMode: this.authorityMode, choosing: this.choosing() }; }
@@ -304,7 +309,7 @@ export class NetClient {
           // giving a job up (#104)
           if (was?.a.k === 'cancel') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
           // a patrol control the authority refused (#61, backup #62): say why; the lights and siren keep showing its state
-          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move' || was?.a.k === 'backup' || was?.a.k === 'lookup' || was?.a.k === 'pin' || was?.a.k === 'dismiss' || was?.a.k === 'stop' || was?.a.k === 'stopEnd' || was?.a.k === 'stopPlaces') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
+          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move' || was?.a.k === 'backup' || was?.a.k === 'lookup' || was?.a.k === 'pin' || was?.a.k === 'dismiss' || was?.a.k === 'stop' || was?.a.k === 'stopEnd' || was?.a.k === 'stopPlaces' || was?.a.k === 'check' || was?.a.k === 'handOver' || was?.a.k === 'takeOver') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
           // a shift the desk would not start or end: say why, and show the desk again (#60)
           if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
             this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
@@ -338,6 +343,7 @@ export class NetClient {
     if (snap.me.underworld) this.underworld = snap.me.underworld;
     if (snap.me.intel) this.intel = snap.me.intel;
     if (!snap.me.duty) this.intel = null;
+    if (snap.me.inspect !== undefined) this.inspect = snap.me.inspect;
     for (const e of snap.ev) { const s = this.event(e); if (s) this.driver.events.push(s); }
     // what a ship looks like is sent once, when it first comes into view: keep it even from a snapshot skipped over
     for (const m of snap.meta) this.meta.set(m[0], m);
@@ -418,6 +424,7 @@ export class NetClient {
     if (ordered || this.stopShoulder) d.veh.goShoulder = ordered;
     this.stopShoulder = ordered;
     this.stop = stop;
+    this.takeOver = me.takeOver ?? null;
     // a shift started or ended at HQ: the same ship, now the patrol car or the truck again (#60)
     if ((me.duty ?? null) !== (d.duty?.vehicle ?? null)) {
       d.duty = me.duty ? { vehicle: me.duty, truckFuel: 0 } : null;

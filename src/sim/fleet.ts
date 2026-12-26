@@ -18,12 +18,14 @@ export interface FleetVehicle {
   role: string;
   minRank: number;
   minReputation: number;
+  /** its scanner sees into hidden compartments (#67) */
+  deepScan?: boolean;
 }
 
 export const FLEET: readonly FleetVehicle[] = [
   { id: 'patrol', name: 'Patrol car', role: 'General patrol', minRank: 0, minReputation: 0 },
   { id: 'interceptor', name: 'Interceptor', role: 'Interception', minRank: 2, minReputation: 50 },
-  { id: 'inspection', name: 'Inspection unit', role: 'Specialist inspection', minRank: 3, minReputation: 100 },
+  { id: 'inspection', name: 'Inspection unit', role: 'Specialist inspection', minRank: 3, minReputation: 100, deepScan: true },
   { id: 'heavy', name: 'Heavy response', role: 'Heavy response', minRank: 4, minReputation: 150 },
 ];
 
