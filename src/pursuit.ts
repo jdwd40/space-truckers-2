@@ -30,6 +30,7 @@ export type { PursuitEnd, PursuitState, PursuitView } from './sim/pursuit';
  * - `areaR0`, `areaGrow`, `areaMax`: the search circle starts this wide round a sighting, grows by this share of the
  *   limit speed of the road it was made on, and stops growing at `areaMax`.
  * - `outS`: outside the circle unseen for this long is an escape.
+ * - `standS`: a wanted driver standing this long anywhere with a patrol car within `sightNear` has been stopped.
  * - `rest`, `restS`: slower than `rest` off the running lanes for `restS` is giving oneself up; so is standing anywhere
  *   that long when out of fuel, broken down, crashed or at the door of a dock, which takes no warned or wanted ship.
  * - `aiHaste`: an AI suspect flees at this multiple of the limit.
@@ -49,6 +50,7 @@ export const PURSUIT = {
   sightR: 500, sightNear: 300,
   areaR0: 1000, areaGrow: 0.5, areaMax: 6000,
   outS: 6,
+  standS: 30,
   rest: 3, restS: 3,
   aiHaste: 1.2,
   aiNear: 300, aiYieldS: { nervous: 20, calculating: 45, experienced: 90, reckless: 240 } as Record<Personality, number>, aiPlainS: 20,
@@ -89,15 +91,22 @@ export interface Pursuit {
   seen: { x: number; y: number; ageMs: number; by: SeenBy; v: number } | null;
   /** time outside the search area unseen, at rest, with a patrol near (AI), and with no human officer on it (AI) */
   outMs: number; restMs: number; nearMs: number; aloneMs: number;
-  /** the suspect is not on the road: nothing runs */
+  /** standing still, wanted, with a patrol car beside */
+  standMs?: number;
+  /** the suspect is not on the road: only the search circle goes on growing */
   away: boolean;
+  /** the suspect has lost their place in the world: officers are shown nothing of it until they are back */
+  lost?: boolean;
 }
 
 interface Ended { p: Pursuit; how: PursuitEnd; charge: number; atMs: number }
 
 export interface PursuitOfficer { key: string; veh: Veh; road: boolean }
-/** `stuck`: out of fuel, broken down, crashed, or standing at the door of a dock that will not take them */
-export interface PursuitDriver { key: string; veh: Veh; road: boolean; officer: boolean; stuck: boolean }
+/**
+ * `stuck`: out of fuel, or standing at the door of a dock that will not take them: they go no further. `wrecked`:
+ * crashed or broken down, which the incident crews clear
+ */
+export interface PursuitDriver { key: string; veh: Veh; road: boolean; officer: boolean; stuck: boolean; wrecked: boolean }
 export interface PursuitWorld {
   net: Network; traffic: Traffic; crime: Crime; stops: Stops;
   /** human officers on duty */
@@ -118,7 +127,7 @@ export interface PursuitWorld {
   ended(p: Readonly<Pursuit>, how: PursuitEnd, charge: number, v: Veh | null, stopped: boolean): void;
 }
 
-export interface PursuitsCheckpoint { v: number; next: number; list: Pursuit[] }
+export interface PursuitsCheckpoint { v: number; next: number; list: Pursuit[]; past?: [number, number][] }
 export const PURSUITS_VERSION = 1;
 
 const offRunning = (v: Veh) => v.lane >= v.seg.lanes;
@@ -134,6 +143,11 @@ export class Pursuits implements WorldSystem {
   private next = 1;
   /** AI suspects' ships, and the haste each had before it fled */
   private ships = new Map<number, { v: Veh; haste: number }>();
+  /**
+   * stop records a pursuit has gone back into, and the level it had: there is one warning for a stop, so driving off
+   * from it again is wanted at once, at no less than that level
+   */
+  private past = new Map<number, number>();
   /** where each suspect was at the last step, to see what it has passed */
   private prev = new Map<number, { seg: Seg; s: number }>();
 
@@ -151,16 +165,17 @@ export class Pursuits implements WorldSystem {
     if (r.target.kind === 'ai' && (!v || v.dead)) return;
     // one pursuit a suspect: a second refusal while one runs changes nothing
     if (this.of(r.target)) return;
-    const found = r.why === 'drove off' && this.world.found(r.id), now = this.nowMs();
+    const found = r.why === 'drove off' && this.world.found(r.id), now = this.nowMs(), again = this.past.get(r.id);
     const p: Pursuit = {
       id: this.next++, key, stop: r.id, officer: r.officer, target: { ...r.target }, state: 'warning', why: found ? 'drove off from an inspection' : r.why,
-      base: found ? PURSUIT.foundLevel : 1, level: 0, raised: null, startedMs: now, warnLeftMs: PURSUIT.warnS * 1000, waiting: false, note: '',
+      base: Math.max(found ? PURSUIT.foundLevel : 1, again ?? 0), level: 0, raised: null, startedMs: now, warnLeftMs: PURSUIT.warnS * 1000, waiting: false, note: '',
       wantedMs: 0, did: { speed: false, shoulder: false, closed: false }, overMs: 0, shoulderMs: 0, collisions: 0, offences: 0,
       seen: null, outMs: 0, restMs: 0, nearMs: 0, aloneMs: 0, away: false,
     };
     if (r.target.kind === 'ai') { this.world.stops.claim(v!); this.ships.set(p.id, { v: v!, haste: v!.haste }); }
     this.list.push(p);
-    if (found && v) this.want(p, v);
+    // (warned once for this stop already: no second warning)
+    if ((found || again !== undefined) && v) this.want(p, v);
     this.v++;
   }
 
@@ -209,18 +224,24 @@ export class Pursuits implements WorldSystem {
       if (p.target.kind === 'driver') {
         const key = p.target.key, d = drivers.find((x) => x.key === key);
         // away, for now or for long: the pursuit waits for them, and is there when they come back. Never an escape
-        if (!d || !d.road || d.officer || !this.world.holdsSlot(key)) { if (!p.away) { p.away = true; this.prev.delete(p.id); this.v++; } continue; }
-        if (p.away) { p.away = false; this.v++; }
+        const lost = !d || !this.world.holdsSlot(key);
+        if (lost || !d.road || d.officer) {
+          if (!p.away || !!p.lost !== lost) { p.away = true; p.lost = lost; this.prev.delete(p.id); this.v++; }
+          // where they were last seen stays; the circle round it goes on growing, so going away shakes nobody off
+          if (p.state === 'wanted' && p.seen && this.radius(p) < PURSUIT.areaMax) { const r = this.radius(p); p.seen.ageMs += ms; if (Math.round(r / 50) !== Math.round(this.radius(p) / 50)) this.v++; }
+          continue;
+        }
+        if (p.away) { p.away = false; p.lost = false; this.v++; }
         v = d.veh;
         // warned or wanted, a driver may use the hard shoulder: it is where they stop to end it
         v.goShoulder = true;
-        if (this.stand(p, v, d.stuck, ms)) continue;
+        if (this.stand(p, v, d, ms)) continue;
       } else {
         v = this.ships.get(p.id)?.v ?? null;
         // the ship is gone, or a crash or breakdown has it: that is the incident crews' to deal with
         if (!v || v.dead || v.state === 'crashed' || v.state === 'broken') { this.finish(p, 'gone'); continue; }
       }
-      if (p.state === 'warning') this.warn(p, v, officers, ms);
+      if (p.state === 'warning') this.warn(p, v, officers, ms, p.target.kind === 'driver' && !!drivers.find((x) => x.key === (p.target as { key: string }).key)?.wrecked);
       else this.chase(p, v, officers, ms);
     }
   }
@@ -234,25 +255,26 @@ export class Pursuits implements WorldSystem {
   }
 
   /** a human suspect at rest: true when that has ended the pursuit */
-  private stand(p: Pursuit, v: Veh, stuck: boolean, ms: number): boolean {
-    const still = v.v <= PURSUIT.rest && (stuck || offRunning(v));
+  private stand(p: Pursuit, v: Veh, d: PursuitDriver, ms: number): boolean {
+    const fixed = d.stuck || d.wrecked, still = v.v <= PURSUIT.rest && (fixed || offRunning(v));
     p.restMs = still ? p.restMs + ms : 0;
     if (p.state === 'warning') {
-      // stopping off the running lanes inside the warning is what was asked
-      if (still) { this.finish(p, 'complied'); return true; }
+      // stopping off the running lanes inside the warning is what was asked. A crash or a breakdown is not that: the
+      // clock waits until the ship can move again
+      if (still && !d.wrecked) { this.finish(p, 'complied'); return true; }
       return false;
     }
     if (p.restMs < PURSUIT.restS * 1000) return false;
-    this.finish(p, stuck ? 'stopped' : 'surrendered');
+    this.finish(p, fixed ? 'stopped' : 'surrendered');
     return true;
   }
 
-  private warn(p: Pursuit, v: Veh, officers: PursuitOfficer[], ms: number): void {
+  private warn(p: Pursuit, v: Veh, officers: PursuitOfficer[], ms: number, wrecked = false): void {
     const o = officers.find((x) => x.key === p.officer);
     // the officer has gone for good or ended the shift: the warning goes with them, as the order would have
     if (!o) return this.finish(p, 'cancelled');
     // (away for now: everything waits, as it does for the order)
-    const why = !o.road ? 'the officer is away' : this.world.stops.holdUp(v);
+    const why = !o.road ? 'the officer is away' : wrecked ? 'your ship cannot move' : this.world.stops.holdUp(v);
     if (why) { if (!p.waiting || p.note !== why) { p.waiting = true; p.note = why; this.v++; } return; }
     if (p.waiting) { p.waiting = false; p.note = ''; this.v++; }
     p.warnLeftMs -= ms;
@@ -283,13 +305,17 @@ export class Pursuits implements WorldSystem {
       if (overLimit(v.v, limit)) { p.offences++; this.rate(p, 'a speed camera'); }
     }
     const patrols = [...officers.filter((o) => o.road).map((o) => o.veh), ...this.world.units()];
-    let near = false;
+    let near = false, beside = false;
     for (const o of patrols) {
       const d = Math.hypot(o.x - v.x, o.y - v.y);
       if (d < PURSUIT.aiNear) near = true;
+      if (d < PURSUIT.sightNear) beside = true;
       if (d < PURSUIT.sightNear || (d < PURSUIT.sightR && o.seg.road === seg.road)) this.sight(p, v, 'patrol');
     }
     this.rate(p, null);
+    // standing still with a patrol car beside, in a running lane too: stopped, so nobody sits there wanted for good
+    p.standMs = v.isPlayer && beside && v.v <= PURSUIT.rest ? (p.standMs ?? 0) + ms : 0;
+    if (p.standMs >= PURSUIT.standS * 1000) return this.finish(p, 'stopped');
 
     // ----- the search area -----
     const out = !!p.seen && Math.hypot(v.x - p.seen.x, v.y - p.seen.y) > this.radius(p);
@@ -348,6 +374,10 @@ export class Pursuits implements WorldSystem {
     if (v && !v.dead && (how === 'complied' || how === 'surrendered' || how === 'stopped')) {
       const to = this.officerFor(p, v);
       stopped = !!to && world.stops.reopen(p.stop, to, v, v.isPlayer ? 'stopped' : 'complying');
+      if (stopped && v.isPlayer) {
+        this.past.delete(p.stop); this.past.set(p.stop, p.level);
+        if (this.past.size > PURSUIT.kept) this.past.delete(this.past.keys().next().value!);
+      }
     }
     if (ship && !ship.v.dead && !stopped) world.stops.release(ship.v, p.target.key);
     if (v?.isPlayer && !stopped) v.goShoulder = false;
@@ -395,7 +425,7 @@ export class Pursuits implements WorldSystem {
       return {
         id: p.id, role, state: e ? 'ended' : p.state, level: p.level, why: p.why, raised: p.raised,
         leftS: !e && p.state === 'warning' ? Math.max(0, Math.ceil(p.warnLeftMs / 1000)) : 0,
-        wait: !e && p.state === 'warning' ? (p.away ? 'the driver is away' : p.waiting ? p.note : null) : null,
+        wait: e ? null : p.away ? 'the driver is away' : p.state === 'warning' && p.waiting ? p.note : null,
         area: p.seen && !e ? { x: p.seen.x, y: p.seen.y, r: Math.round(this.radius(p) / 50) * 50 } : null,
         seen: p.seen && !e ? { ageS: Math.floor(p.seen.ageMs / 1000), by: p.seen.by } : null,
         outS: e ? 0 : Math.floor(p.outMs / 1000), needS: PURSUIT.outS,
@@ -406,7 +436,8 @@ export class Pursuits implements WorldSystem {
     const mine = (p: Pursuit) => p.target.kind === 'driver' && p.target.key === key;
     for (const p of this.list) {
       if (mine(p)) out.push(view(p, 'suspect'));
-      else if (onDuty && (p.state === 'wanted' || p.officer === key)) out.push(view(p, 'officer'));
+      // (a suspect who has lost their place in the world is nobody's to look for until they are back)
+      else if (onDuty && !p.lost && (p.state === 'wanted' || p.officer === key)) out.push(view(p, 'officer'));
     }
     for (const e of this.done) {
       if (now - e.atMs >= PURSUIT.shownS * 1000) break;
@@ -431,16 +462,17 @@ export class Pursuits implements WorldSystem {
 
   /** only a human suspect's pursuit is kept: an AI ship is gone with the traffic */
   checkpoint(): PursuitsCheckpoint {
-    return { v: PURSUITS_VERSION, next: this.next, list: this.list.filter((p) => p.target.kind === 'driver').map((p) => structuredClone(p)) };
+    return { v: PURSUITS_VERSION, next: this.next, list: this.list.filter((p) => p.target.kind === 'driver').map((p) => structuredClone(p)), past: [...this.past] };
   }
 
   restore(data: unknown): void {
     const d = data as Partial<PursuitsCheckpoint> | undefined;
-    this.list = []; this.done = []; this.ships.clear(); this.prev.clear();
+    this.list = []; this.done = []; this.ships.clear(); this.prev.clear(); this.past.clear();
     if (!d || d.v !== PURSUITS_VERSION) return;
     this.next = Math.max(1, Number(d.next) || 1);
     this.list = (d.list ?? []).filter((p) => !!p && typeof p.id === 'number' && typeof p.key === 'string' && p.target?.kind === 'driver' && (p.state === 'warning' || p.state === 'wanted'))
-      .slice(-PURSUIT.kept).map((p) => ({ ...p, away: true }));
+      .slice(-PURSUIT.kept).map((p) => ({ ...p, away: true, lost: true }));
+    for (const e of d.past ?? []) if (Array.isArray(e) && typeof e[0] === 'number' && typeof e[1] === 'number') this.past.set(e[0], e[1]);
     this.v++;
   }
 }
