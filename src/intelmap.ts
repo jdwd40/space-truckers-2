@@ -14,9 +14,12 @@ export class IntelMap {
   /** the sighting on the card, or the one the checked ship is beside */
   private on: number | null = null;
   private numbers: Phaser.GameObjects.Text[] = [];
+  /** a layer of its own, over the road names */
+  private g: Phaser.GameObjects.Graphics;
 
   constructor(private map: SectorMapScene) {
-    map.overlays.push((g, _v, px) => this.draw(g, px));
+    this.g = map.add.graphics(); map.mapLayer.add(this.g);
+    map.overlays.push((_g, _v, px) => this.draw(this.g.clear(), px));
     map.inspector.pickers.push((at) => {
       const v = map.view, m = v && markerAt(markers(this.list, 1 / v.zoom), at.x, at.y, 1 / v.zoom);
       return m ? this.sighting(m.s.id) : null;
@@ -88,7 +91,8 @@ export class IntelMap {
       g.fillStyle(0x0a1128, 1);
       if (s.source === 'camera') g.fillRect(x - r, y - r, 2 * r, 2 * r); else g.fillCircle(x, y, r);
       g.lineStyle(2.5 * px, tone, 1);
-      if (!fresh) dashes(g, x, y, r, 8); else if (s.source === 'camera') g.strokeRect(x - r, y - r, 2 * r, 2 * r); else g.strokeCircle(x, y, r);
+      if (s.source === 'camera') { if (fresh) g.strokeRect(x - r, y - r, 2 * r, 2 * r); else corners(g, x, y, r); }
+      else if (fresh) g.strokeCircle(x, y, r); else dashes(g, x, y, r, 8);
       if (s.id === picked) { g.lineStyle(3 * px, 0xffffff, 1); g.strokeCircle(x, y, r * 2.2); }
       const t = (this.numbers[i] ??= this.text());
       t.setText(`${s.pinned ? '★' : ''}${s.id}`).setPosition(x, y).setScale(px * Math.min(1, (MARKER_PX * 2 - 4) / t.width)).setVisible(true);
@@ -103,4 +107,9 @@ export class IntelMap {
 
 function dashes(g: Phaser.GameObjects.Graphics, x: number, y: number, r: number, n: number) {
   for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; g.beginPath(); g.arc(x, y, r, a, a + Math.PI / n); g.strokePath(); }
+}
+/** a square with its sides broken in the middle */
+function corners(g: Phaser.GameObjects.Graphics, x: number, y: number, r: number) {
+  const k = r * 0.6;
+  for (const a of [-1, 1]) for (const b of [-1, 1]) { g.lineBetween(x + a * r, y + b * r, x + a * (r - k), y + b * r); g.lineBetween(x + a * r, y + b * r, x + a * r, y + b * (r - k)); }
 }
