@@ -25,6 +25,11 @@ export interface Incident {
   repairT: number; repairDur: number; clearT: number; withPlayer: boolean; blocks: Block[]; done: boolean; waited: number;
   /** another incident the crews deal with first; no police or rescue truck is dispatched for this one until it is released */
   waitFor: Incident | null;
+  /**
+   * The human officer who has taken this scene from dispatch (#71), by their key: while set no police ship is sent and
+   * the scene does not give up waiting. `hold`, `secure` and `resume` set and clear it.
+   */
+  officer: string | null;
 }
 /** what happens to a driver's rig: called once per player rig involved, with that rig */
 export interface IncHooks {
@@ -110,7 +115,7 @@ export class Incidents {
           if (!inc.police) inc.police = this.responders?.alert(inc) ?? null;
         } else { inc.t = 0; return; }
       }
-      if (!inc.police && inc.t >= inc.policeAt) this.dispatch(inc, 'police');
+      if (!inc.police && !inc.officer && inc.t >= inc.policeAt) this.dispatch(inc, 'police');
       if (!inc.tow && inc.t >= inc.towAt) this.dispatch(inc, 'tow');
       for (const r of [inc.police, inc.tow]) if (r) this.held.set(r, this.drive(inc, r) ? (this.held.get(r) ?? 0) + dt : 0);
       const here = (r: Veh | null) => !!r && !r.dead && ((r.v < 3 && r.stopAt !== null && r.stopAt - r.s < 40) || this.held.get(r)! > CREW_WAIT);
@@ -119,7 +124,7 @@ export class Incidents {
       const policeOk = inc.policeHere || (!!inc.police && inc.police.dead);
       const towOk = inc.towHere || (!!inc.tow && inc.tow.dead);
       if (policeOk && towOk) { inc.phase = 'repair'; inc.repairT = inc.repairDur; }
-      else if (inc.t > 90) { inc.phase = 'repair'; inc.repairT = 1; }
+      else if (inc.t > 90 && !inc.officer) { inc.phase = 'repair'; inc.repairT = 1; }
     } else if (inc.phase === 'repair') {
       this.drive(inc, inc.police); this.drive(inc, inc.tow);
       inc.repairT -= dt;
@@ -240,6 +245,55 @@ export class Incidents {
     if (type === 'police') { inc.police = v; this.responders?.crew(inc, v); } else inc.tow = v;
   }
 
+  // ------------------------------------------------------------ a human officer at a scene (#71, src/dispatch.ts)
+
+  /** when police sent by the world would reach `inc`, in seconds from now: the ship on its way, or a crew not yet brought in */
+  policeEta(inc: Incident): number {
+    const r = inc.police;
+    if (inc.policeHere) return 0;
+    if (r && !r.dead) {
+      const off = this.net.offset(inc.seg, r.seg);
+      if (off !== null) return Math.max(0, this.policeStop(inc) - (off + r.s)) / 400;
+      const way = this.net.route(r.seg, r.s, [this.net.place(inc.seg, inc.rear - 120)]);
+      return way ? way.cost / 1.3 : 60;
+    }
+    return Math.max(0, inc.policeAt - inc.t) + 10 + (inc.waitFor ? 20 : 0);
+  }
+  /** officer `key` takes the scene: police on their way are stood down and none is sent while it is held */
+  hold(inc: Incident, key: string) {
+    inc.officer = key;
+    inc.waitFor = null; // it no longer waits for the crews next door
+    const r = inc.police;
+    if (!r || inc.policeHere) return;
+    inc.police = null;
+    this.held.delete(r);
+    if (r.dead) return;
+    r.stopAt = null; r.emergency = false; r.siren = false; r.resp = null; r.ignoreBlock = false; r.state = 'drive'; r.decideT = 0.5;
+    if (this.responders?.released(inc, r)) return;
+    r.dest = this.rng.pick(this.net.stations).id;
+    this.tr.reroute(r);
+  }
+  /** the officer holding the scene stands at it: police are on scene, and the rescue truck is called at once */
+  secure(inc: Incident) { if (inc.phase === 'wait') { inc.policeHere = true; this.callTow(inc); } }
+  /** have the rescue truck sent now rather than when it was due; false when one is already on its way or the scene is past that */
+  callTow(inc: Incident): boolean {
+    if (inc.phase !== 'wait' || inc.tow) return false;
+    inc.towAt = Math.min(inc.towAt, inc.t);
+    return true;
+  }
+  /** the officer has given the scene back, or lost it: the world's police come as they would have, with no further wait */
+  resume(inc: Incident) {
+    if (!inc.officer) return;
+    inc.officer = null;
+    if (inc.phase !== 'wait') return;
+    // an officer who had secured it has gone: it needs police again
+    if (!inc.police) {
+      inc.policeHere = false;
+      inc.policeAt = Math.min(inc.policeAt, inc.t);
+      if (!inc.waitFor) inc.police = this.responders?.alert(inc) ?? null;
+    }
+  }
+
   private release(inc: Incident) {
     for (const v of inc.cas) {
       if (v.dead) continue;
@@ -271,7 +325,7 @@ export class Incidents {
       id: this.nextId++, kind, seg, cas, lanes: [], shoulder: false, phase: 'stopping', t: 0, stopT: 0, front: 0, rear: 0,
       policeAt: 0, towAt: 0, police: null, tow: null, policeHere: false, towHere: false,
       repairT: 0, repairDur: (kind === 'accident' ? this.rng.rand(12, 17) : this.rng.rand(9, 13)) * (withPlayer ? bumperRepairOf(this.bumperOf(cas.find((v) => v.isPlayer))) : 1), clearT: 0, withPlayer, blocks: [], done: false, waited: 0,
-      waitFor: null,
+      waitFor: null, officer: null,
     };
     this.list.push(inc);
     return inc;

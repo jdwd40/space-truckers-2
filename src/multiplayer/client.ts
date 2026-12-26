@@ -26,7 +26,7 @@ import type { Incident, Block } from '../incidents';
 import { lingerSeconds } from './interest';
 import type { BoardGate } from '../boardgate';
 import type { MarketWire } from '../market';
-import type { IntelRec, StopView, UnderworldRec } from './protocol';
+import type { DispatchRec, IntelRec, StopView, UnderworldRec } from './protocol';
 import { plainRefusal, refusedJob } from '../boardgate';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
@@ -93,6 +93,8 @@ const REFUSED: Partial<Record<Action['k'], 'plain' | 'rule'>> = {
   takeOver: 'plain',
   // arrests (#68)
   arrest: 'plain',
+  // dispatch calls (#71)
+  call: 'plain',
 };
 
 export class NetClient {
@@ -151,6 +153,8 @@ export class NetClient {
   inspect: InspectView | null = null;
   /** a stopped vehicle this officer may take over (#67); null with none */
   takeOver: TakeOver | null = null;
+  /** the dispatch calls this officer is shown, and their own (#71), as the authority last reported them; null off duty */
+  dispatch: DispatchRec | null = null;
   private stopShoulder = false;
   /** what decides whether a job board that waited its turn still opens */
   boardGate(): BoardGate { return { mode: this.driver.st.mode, authorityMode: this.authorityMode, choosing: this.choosing() }; }
@@ -454,6 +458,7 @@ export class NetClient {
     this.stopShoulder = ordered;
     this.stop = stop;
     this.takeOver = me.takeOver ?? null;
+    if (me.dispatch !== undefined) this.dispatch = me.dispatch;
     // a shift started or ended at HQ: the same ship, now the patrol car or the truck again (#60)
     if ((me.duty ?? null) !== (d.duty?.vehicle ?? null)) {
       d.duty = me.duty ? { vehicle: me.duty, truckFuel: 0 } : null;
@@ -649,7 +654,7 @@ export class NetClient {
         inc = {
           id: r.id, kind: r.kind, seg: this.segs[r.seg], cas: [], lanes: [], shoulder: false, phase: 'stopping', t: 0, stopT: 0,
           front: 0, rear: 0, policeAt: 0, towAt: 0, police: null, tow: null, policeHere: false, towHere: false,
-          repairT: 0, repairDur: 0, clearT: 0, withPlayer: false, blocks: [], done: false, waited: 0, waitFor: null,
+          repairT: 0, repairDur: 0, clearT: 0, withPlayer: false, blocks: [], done: false, waited: 0, waitFor: null, officer: null,
         };
         this.incs.set(r.id, inc); list.push(inc);
       }
