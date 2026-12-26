@@ -749,8 +749,12 @@ export class WorldScene extends Phaser.Scene {
   /** accept a call, hand it back, or arrange recovery at it */
   callControl(a: { k: 'call'; do: 'accept'; id: number } | { k: 'call'; do: 'handback' | 'assist' }) {
     if (!this.onPatrol || !this.mp) return;
+    // once their part is done a call handed back is credit lost, and it cannot be taken again: that takes a second press
+    if (a.do === 'handback' && this.dispatch?.mine?.stage === 'hold' && this.clk - this.handBackAt > 4) { this.handBackAt = this.clk; toast('Your part is done: press again to hand it back without credit', '#ffd27a', 4000); return; }
+    this.handBackAt = -Infinity;
     this.mp.control(a); this.drainEvents();
   }
+  private handBackAt = -Infinity;
   private callAway = new Map<number, { at: number; d: number | null }>();
   /** how far a call is by road, on its own carriageway; worked out afresh every two seconds */
   callDistance(c: CallView): number | null {
@@ -765,12 +769,15 @@ export class WorldScene extends Phaser.Scene {
   private callWay: { id: number; type: CallView['type']; x: number; y: number } | null = null;
   /** the sat-nav goes to an accepted call, once; a waypoint the officer sets instead stands. It goes with the call */
   private followCall() {
-    const rec = this.dispatch, m = rec?.mine, c = m && rec!.calls.find((x) => x.id === m.id), was = this.callWay, wp = this.waypoint;
+    const rec = this.dispatch, m = rec?.mine, c = m && rec!.calls.find((x) => x.id === m.id), was = this.callWay, wp = this.waypoint, first = !this.callsSeen;
+    if (rec) this.callsSeen = true;
     if (was && was.id !== m?.id) { this.callWay = null; if (wp && Math.hypot(wp.x - was.x, wp.y - was.y) < 400) this.clearWaypoint(); }
     if (!c || this.callWay) return;
     this.callWay = { id: c.id, type: c.type, x: c.x, y: c.y };
-    if (m!.stage === 'travel') this.setWaypoint(c.x, c.y);
+    // (a page opened afresh during a call leaves a waypoint that is already there: it may be the officer's own)
+    if (m!.stage === 'travel' && !(first && wp)) this.setWaypoint(c.x, c.y);
   }
+  private callsSeen = false;
   /** ask for a ship's registration, or keep or drop a sighting (#65) */
   intelControl(a: { k: 'lookup'; ship: number } | { k: 'pin'; id: number; on: boolean } | { k: 'dismiss'; id: number }) {
     if (!this.onPatrol || !this.mp) return;
