@@ -215,12 +215,12 @@ describe('what the desk refuses', () => {
   }, 60_000);
 
   it('offers vehicles by rank and reputation, and issues an unlocked one', () => {
-    const w = world({ officer: { rank: 3, reputation: 120 } });
+    const w = world({ officer: { rank: 3, reputation: 45 } });
     const { c } = w;
     const desk = toDesk(w, 'southbound');
     expect(desk.rank).toBe('Sergeant');
     expect(desk.fleet.map((f) => [f.id, f.locked === null])).toEqual([['patrol', true], ['interceptor', true], ['inspection', true], ['heavy', false]]);
-    expect(desk.fleet[3].locked).toBe('needs rank Inspector (you are Sergeant); needs professional reputation 150 (you have 120)');
+    expect(desk.fleet[3].locked).toBe('needs rank Inspector (you are Sergeant); needs professional reputation 60 (you have 45)');
     expect(c.send({ k: 'duty', on: true, fleet: 'inspection' })).toBeNull();
     expect(c.d.duty?.vehicle).toBe('inspection');
   }, 60_000);

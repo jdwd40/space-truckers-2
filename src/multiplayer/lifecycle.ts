@@ -11,6 +11,7 @@
 import type { DriveState, DriverState } from '../sim/sim';
 import type { StopState } from '../sim/stop';
 import type { Counted, DutyBook, DutyEntry } from '../duty';
+import type { RankNeeds } from '../sim/career';
 import type { OfficerStanding } from '../sim/fleet';
 
 export const CHECKPOINT_VERSION = 1;
@@ -130,6 +131,10 @@ export type Outcome = (
        * `inspection`: a complete inspection to keep a record of, with nothing paid
        */
       t: 'duty'; key: string; eventId: string; tick: number; entries: DutyEntry[]; capture?: { id: string; first: boolean }; inspection?: true;
+    }
+  | {
+      /** a promotion at the Police HQ desk (#73): from the rank below `rank`, once; `needs` is what the books must show for it */
+      t: 'rank'; key: string; eventId: string; tick: number; rank: number; needs: RankNeeds;
     }
   | {
       /** a career change at the Police HQ desk (#60): a shift started in department vehicle `vehicle`, or ended */

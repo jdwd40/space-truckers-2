@@ -29,7 +29,8 @@ import { Duty, newBook, type Counted, type DutyAccount, type DutyBook } from '..
 import { CAMERA } from '../sim/sightings';
 import { SPEEDS } from '../speeds';
 import { declarationOf, contactsFor, Underworld, type Load, type ShadyViewer } from '../underworld';
-import { fleetFor, fleetVehicle, lockedReason, rankName, type OfficerStanding } from '../sim/fleet';
+import { careerOf, newWork, promotion } from '../sim/career';
+import { FLEET, fleetFor, fleetVehicle, lockedReason, rankName, type OfficerStanding } from '../sim/fleet';
 import { needsLights } from '../sim/patrol';
 import type { Seg } from '../network';
 import { isAcross, type Veh } from '../traffic';
@@ -87,7 +88,7 @@ const IDLE: ReadonlySet<string> = new Set(['stopPlaces', 'pin', 'dismiss', 'hand
 /** controls that may be taken and still leave everything as it was (#72) */
 const BY_EFFECT: ReadonlySet<string> = new Set(['speed', 'brake', 'lane', 'waypoint', 'policy']);
 /** an officer's standing from outside */
-const standingFrom = (o: OfficerStanding): OfficerStanding => ({ rank: Math.max(0, Math.floor(o.rank)), reputation: Math.floor(o.reputation), funds: Math.floor(o.funds ?? 0) });
+const standingFrom = (o: OfficerStanding): OfficerStanding => ({ rank: Math.max(0, Math.floor(o.rank)), reputation: Math.floor(o.reputation), funds: Math.floor(o.funds ?? 0), work: { ...newWork(), ...o.work } });
 
 /** a standing from outside, as a whole number from 0 up */
 const standingOf = (n: number | undefined) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0);
@@ -140,7 +141,9 @@ export class Seat {
   /** see `SeatState.book` and `SeatState.counted` (#72) */
   book: DutyBook = newBook(); counted: Counted = {};
   /** the officer career's standing, as the server last told it (#60) */
-  officer: OfficerStanding = { rank: 0, reputation: 0, funds: 0 };
+  officer: OfficerStanding = { rank: 0, reputation: 0, funds: 0, work: newWork() };
+  /** ranks gained on arriving at the HQ desk this time (#73) */
+  promoted: string[] = [];
   /** `officer` came from the books, and has been kept in step since: a later connection does not replace its pay and reputation (#72) */
   officerKnown = false;
   /** distance driven, and the count of times the authority moved the rig outright */
@@ -271,7 +274,7 @@ export class Authority {
     this.addSystem(this.inspect);
     this.dispatch = new Dispatch({
       net, traffic: this.sim.traffic, inc: this.sim.inc, works: this.sim.works,
-      officers: () => this.officers().map((o) => { const s = this.seats.get(o.key)!; return { ...o, name: s.name, connected: s.connected }; }),
+      officers: () => this.officers().map((o) => { const s = this.seats.get(o.key)!; return { ...o, name: s.name, connected: s.connected, pace: fleetVehicle(s.driver.duty?.vehicle ?? '')?.sceneWork ?? 1 }; }),
       unitOf: (v) => this.patrols.unitOf(v)?.id ?? null,
       driverOf: (v) => [...this.seats.values()].find((s) => s.driver.veh === v)?.key ?? null,
       served: (key, s) => { this.seats.get(key)?.ev.push({ kind: 'service', call: s.id, type: s.type, tookS: s.tookS }); this.duty.served(key, s); },
@@ -307,12 +310,20 @@ export class Authority {
 
   seat(key: string): Seat | undefined { return this.seats.get(key); }
   /**
-   * The officer career as the server read it when the connection was opened. What has been paid or lost since then is in
-   * the seat already, so only the rank is taken from it once the seat has its own.
+   * The officer career as the server read it when the connection was opened. What has been paid, lost or earned since
+   * then is in the seat already, so once the seat has its own only a higher rank is taken from it: rank is never lost,
+   * and the figures may have been read just before a promotion was saved (#73).
    */
   private standing(seat: Seat, from: OfficerStanding): void {
     const o = standingFrom(from);
-    seat.officer = seat.officerKnown ? { ...seat.officer, rank: o.rank } : o; seat.officerKnown = true;
+    seat.officer = seat.officerKnown ? { ...seat.officer, rank: Math.max(seat.officer.rank, o.rank) } : o; seat.officerKnown = true;
+  }
+  /** the books refused this officer's promotion: the seat goes back to what they hold, and so does the desk it is at (#73) */
+  correctOfficer(key: string, from: OfficerStanding): void {
+    const seat = this.seats.get(key);
+    if (!seat) return;
+    seat.officer = standingFrom(from); seat.promoted = []; seat.rev++;
+    if (seat.driver.pstate === 'hq') seat.ev.push({ kind: 'hqDesk', desk: this.desk(seat) });
   }
   /** a seat as the duty books see it (#72) */
   private account(s: Seat): DutyAccount { return { key: s.key, book: s.book, standing: s.officer, counted: s.counted, onDuty: !!s.driver.duty, connected: s.connected }; }
@@ -366,7 +377,7 @@ export class Authority {
     if (seat.driver.st.mode === 'board' && seat.driver.station && !seat.ev.some((e) => e.kind === 'board')) {
       seat.driver.openFirstBoard(); this.collect(seat);
     }
-    if (seat.driver.pstate === 'hq' && !seat.ev.some((e) => e.kind === 'hqDesk')) seat.ev.push({ kind: 'hqDesk', desk: this.desk(seat) });
+    if (seat.driver.pstate === 'hq' && !seat.ev.some((e) => e.kind === 'hqDesk')) seat.ev.push({ kind: 'hqDesk', desk: this.atDesk(seat) });
     return this.welcome(seat);
   }
 
@@ -617,6 +628,7 @@ export class Authority {
       this.freightTick(seat);
       this.settle(seat, before.get(seat)!);
       this.settleCameras(seat);
+      if (seat.promoted.length && seat.driver.pstate !== 'hq') seat.promoted = [];
       if (!seat.connected) this.holdIfFree(seat);
       if (seat.graceUntil !== null && this.tick >= seat.graceUntil) { seat.graceUntil = null; seat.rev++; }
     }
@@ -1069,7 +1081,7 @@ export class Authority {
       // the solo save, telemetry and the shared lay-bys are not a driver's events here
       case 'save': case 'track': case 'paxChanged': return null;
       case 'repairQuote': return { kind: 'repairQuote', quote: e.quote };
-      case 'hqDesk': return { kind: 'hqDesk', desk: this.desk(seat) };
+      case 'hqDesk': return { kind: 'hqDesk', desk: this.atDesk(seat) };
       default: return e;
     }
   }
@@ -1146,6 +1158,25 @@ export class Authority {
     for (const c of this.openCases(seat.key)) why.push(`close your open case first: ${c}`);
     return why;
   }
+  /**
+   * A driver is at the HQ desk, on or off duty: the minutes so far are paid, and every rank whose goals are all met is
+   * given at once, one at a time (#73). Nothing here takes a rank away. The desk offered shows the result.
+   */
+  private atDesk(seat: Seat): HQDesk {
+    this.duty.settle(seat.key);
+    const gained: string[] = [];
+    for (let p = promotion(seat.officer); p; p = promotion(seat.officer)) {
+      const was = seat.officer.rank;
+      seat.officer.rank = p.rank; seat.rev++;
+      this.outcomes.push({ t: 'rank', key: seat.key, eventId: `rank:${seat.key}:${p.rank}`, tick: this.tick, ...p });
+      const open = FLEET.filter((v) => v.minRank > was && !lockedReason(v, seat.officer)).map((v) => v.name);
+      seat.ev.push({ kind: 'toast', msg: `Promoted to ${rankName(p.rank)}${open.length ? `. Now open to you: ${open.join(', ')}` : ''}`, color: '#7ff0c0', dur: 7000 });
+      gained.push(rankName(p.rank));
+    }
+    // (kept until the rig drives off: a driver who reconnects at the desk is told again)
+    seat.promoted.push(...gained);
+    return this.desk(seat);
+  }
   /** the HQ desk as offered to this driver now */
   private desk(seat: Seat): HQDesk {
     const d = seat.driver;
@@ -1154,6 +1185,7 @@ export class Authority {
       role: d.duty ? 'officer' : 'trucker',
       duty: d.duty?.vehicle ?? null,
       rank: rankName(seat.officer.rank), reputation: seat.officer.reputation,
+      career: { ...careerOf(seat.officer), ...(seat.promoted.length && { promoted: [...seat.promoted] }) },
       fleet: fleetFor(seat.officer),
       blockers: d.duty ? this.endBlockers(seat) : this.startBlockers(seat),
       statements: this.duty.past(this.account(seat)),
@@ -1209,7 +1241,7 @@ export class Authority {
       waypoint: d.waypoint ? [d.waypoint.x, d.waypoint.y] : null,
       odo: seat.odo, epoch: seat.epoch, underworld: seat.standing,
       duty: d.duty ? { ...d.duty } : null, hqDone: d.hqDone, camera: seat.camera && { ...seat.camera },
-      ended: seat.ended.map((e) => ({ ...e })), officer: { ...seat.officer }, book: structuredClone(seat.book), counted: { ...seat.counted },
+      ended: seat.ended.map((e) => ({ ...e })), officer: structuredClone(seat.officer), book: structuredClone(seat.book), counted: { ...seat.counted },
     };
   }
 
