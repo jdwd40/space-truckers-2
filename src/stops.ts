@@ -14,6 +14,7 @@
 import type { Crime, Risk } from './crime';
 import type { Aux, Network, Seg } from './network';
 import type { Traffic, Veh } from './traffic';
+import { berth } from './parking';
 import type { WorldSystem } from './multiplayer/lifecycle';
 import { DOCK_APPROACH } from './sim/dock';
 import type { Sighting } from './sim/sightings';
@@ -63,6 +64,8 @@ export const STOP = {
   trafficGap: 250,
   /** a place passed faster than this is passed, whatever the lane */
   passV: 60,
+  /** a driver at rest with the tail of the rig still in a running lane is told to pull forward: the clock waits this long, once */
+  askewS: 12,
   /** told to follow, a driver slower than this while the patrol car pulls away has dropped back */
   followMin: 100,
   /** places offered for the officer to choose from start this many seconds of the ship's travel beyond its braking room */
@@ -293,7 +296,8 @@ export class Stops implements WorldSystem {
         lastShoulder = off + s;
       }
       if (!layby) for (const lb of this.world.net.laybys) {
-        if (lb.seg !== seg || off + lb.aux.s0 < first || off + lb.aux.s0 > STOP.look || !lb.aux.slots?.some((sl) => !sl.occ)) continue;
+        // (a lay-by is a place for this ship when it has a berth the whole of it fits, #126)
+        if (lb.seg !== seg || off + lb.aux.s0 < first || off + lb.aux.s0 > STOP.look || !berth(lb.aux, v.totLen, lb.aux.s0, { prefer: 'near', standing: this.world.traffic.standingIn(seg, lb.aux) })) continue;
         if (seg.blocks.some((k) => k.s1 > lb.aux.s0 - 300 && k.s0 < lb.aux.s1 + 300)) continue;
         layby = { kind: 'layby', seg: idx, s0: lb.aux.s0, s1: lb.aux.s1, name: lb.name };
         break;
@@ -315,7 +319,9 @@ export class Stops implements WorldSystem {
     if (this.along(v, seg, p.s1) === null) return false;
     if (p.kind === 'layby') {
       const lb = this.world.net.laybys.find((l) => l.seg === seg && l.aux.s0 === p.s0);
-      return !!lb && (lb.aux.slots!.some((sl) => !sl.occ || sl.occ === v)) && !seg.blocks.some((k) => k.s1 > p.s0 - 300 && k.s0 < p.s1 + 300);
+      if (!lb || seg.blocks.some((k) => k.s1 > p.s0 - 300 && k.s0 < p.s1 + 300)) return false;
+      // its berth there already, or one it still fits from where it is
+      return lb.aux.slots!.some((sl) => sl.occ === v) || !!berth(lb.aux, v.totLen, v.seg === seg ? v.s : lb.aux.s0, { prefer: 'near', self: v, inBay: v.seg === seg && offRunning(v), standing: this.world.traffic.standingIn(seg, lb.aux) });
     }
     return this.shoulderClear(seg, p.s0, p.s1, v);
   }
@@ -415,6 +421,8 @@ export class Stops implements WorldSystem {
   /** whether `v` is at rest somewhere safe, off the running lanes */
   private atRest(v: Veh, place: StopPlace | null): boolean {
     if (v.v > STOP.rest || !offRunning(v) || v.seg.kind !== 'motorway') return false;
+    // with all of it: a rig whose trailer is still in the running lane has not pulled over (#126)
+    if (!this.world.traffic.bodyOff(v)) return false;
     const seg = v.seg, idx = this.segIndex.get(seg);
     if (place && idx === place.seg && v.s > place.s0 - 100 && v.s < place.s1 + 100) return true;
     // somewhere else than asked, but safe: in a lay-by, or on a clear stretch of shoulder
@@ -455,6 +463,11 @@ export class Stops implements WorldSystem {
       return;
     }
     if (this.atRest(v, r.place)) return this.stopped(r, v);
+    // at rest off the lanes with the tail still in one (#126): told to pull forward, and given a little time for it
+    if (v.v <= STOP.rest && offRunning(v) && !this.world.traffic.bodyOff(v)) {
+      const had = this.askew.get(r.id) ?? 0;
+      if (had < STOP.askewS * 1000) { this.askew.set(r.id, had + ms); return this.wait(r, ASKEW); }
+    }
     if (r.place && !this.usable(r.place, v)) {
       // past it, or it is no longer safe: only a driver who had the chance and drove on has refused
       const seg = this.world.net.segs[r.place.seg], past = this.along(v, seg, r.place.s1) === null;
@@ -559,6 +572,8 @@ export class Stops implements WorldSystem {
       v.stopAt = Math.min(r.place.s1 - 40, Math.max(v.s + 250, r.place.s0 + 200));
     }
   }
+  /** per stop: how long the clock has waited for a rig standing askew to pull forward */
+  private askew = new Map<number, number>();
   /** per stop: until the ship told to follow is next pointed at its patrol car */
   private followT = new Map<number, number>();
   /** when each officer last gave an order */
@@ -726,6 +741,7 @@ export class Stops implements WorldSystem {
 const valid = (r: StopRecord) => !!r && typeof r.id === 'number' && typeof r.officer === 'string' && !!r.target && typeof r.state === 'string';
 
 const SLOWED = 'slowed by traffic';
+const ASKEW = 'pull forward: part of your rig is still in the lane';
 
 /** ended stops, newest first, cut to what is kept: refusals counted apart from the rest */
 function trimmed(list: StopRecord[]): StopRecord[] {
