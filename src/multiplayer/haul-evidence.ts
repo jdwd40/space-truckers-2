@@ -1,11 +1,13 @@
 /**
- * `npm run mp:hauliers [-- --seed 11 --drivers 0 --hauliers 8 --quiet 24 --minutes 30 --rounds 2 --out file.json]`:
+ * `npm run mp:hauliers [-- --seed 11 --drivers 0 --illegal 0 --hauliers 8 --quiet 24 --minutes 30 --rounds 2 --out file.json]`:
  * freight with and without drivers (#59). Each round is a quiet stretch (`--quiet` world hours, in one-minute steps as
  * the server takes them) and then a live one (`--minutes`, every tick simulated, with `--drivers` scripted drivers on
  * the road). The books are checked on every beat (haulaudit.ts). Prints the stock at every colony, production, use,
  * transit and write-offs reconciled, every spell of shortage with whether a haulier could have prevented it, what AI
  * and drivers carried and were paid, how long trips took against the posted limits, and how long drivers waited at a
  * board with nothing they could take. Repeatable: seeded, simulated time (contract ids are random).
+ *
+ * `--illegal n`: the first n drivers take illegal work (#63) whenever they are shown any.
  *
  * The drivers keep to the limits and take the first load they may. Their tanks are filled at every dock, which costs
  * them nothing: fuel is not what this measures.
@@ -23,7 +25,7 @@ import type { Outcome } from './lifecycle';
 const args = process.argv.slice(2);
 const opt = (k: string, d: string) => { const i = args.indexOf(`--${k}`); return i >= 0 && args[i + 1] ? args[i + 1] : d; };
 const num = (k: string, d: number) => Number(opt(k, String(d)));
-const seed = num('seed', 11), drivers = num('drivers', 0), size = num('hauliers', 8), quietH = num('quiet', 24), minutes = num('minutes', 30), rounds = num('rounds', 2);
+const seed = num('seed', 11), drivers = num('drivers', 0), crooked = num('illegal', 0), size = num('hauliers', 8), quietH = num('quiet', 24), minutes = num('minutes', 30), rounds = num('rounds', 2);
 const out = opt('out', '');
 
 const table = (head: string[], rows: (string | number)[][]) => {
@@ -44,6 +46,22 @@ const seqs = keys.map(() => 0);
 let waitMs = 0, boards = 0, dry = 0, liveMs = 0, firstDry: number | null = null, roadMs = 0;
 const onRoad = new Map<string, { from: string; to: string; ms: number }>();
 const legs: { from: string; to: string; seconds: number; legal: number }[] = [];
+/** what the live ticks cost (wall ms, and this thread's own processor ms: a busy machine stretches the first, hardly the second) and how many ships were about, and ships that should be driving but have not moved for five minutes */
+const stepMs: number[] = [], cpuMs: number[] = [], stuckShips = new Map<number, string>(), last = new Map<number, { seg: number; s: number; since: number }>();
+let ships = 0, looks = 0;
+const cpu = () => { const c = (process as unknown as { threadCpuUsage?: () => { user: number; system: number } }).threadCpuUsage?.(); return c ? (c.user + c.system) / 1000 : NaN; };
+function lookForStuck() {
+  const now = a.worldMs(), here = new Set<number>();
+  looks++; ships += a.sim.traffic.vs.length;
+  for (const v of a.sim.traffic.vs) {
+    if (v.isPlayer || v.dead || v.state !== 'drive') continue;
+    here.add(v.id);
+    const was = last.get(v.id);
+    if (!was || was.seg !== v.seg.id || Math.abs(was.s - v.s) > 20) { last.set(v.id, { seg: v.seg.id, s: v.s, since: now }); continue; }
+    if (now - was.since >= 300_000) stuckShips.set(v.id, `${v.durable ?? 'ambient'} ship ${v.id} at ${v.seg.id} ${v.s.toFixed(0)}, ${r1((now - was.since) / 60_000)} min`);
+  }
+  for (const id of last.keys()) if (!here.has(id)) last.delete(id);
+}
 
 function live(ms: number) {
   keys.forEach((k, i) => { a.connect(k, { name: `d${i + 1}`, station: at(i) }); seqs[i] = 0; });
@@ -56,15 +74,19 @@ function live(ms: number) {
       if (d.st.mode !== 'board') { stuck[i] = false; bots[i](d, a.tick); return; }
       d.st.fuel = 1;
       if (a.tick % 50) { if (stuck[i]) waitMs += STEP * 1000; return; }
-      const rows = (seat.offered ?? []).filter((j) => !j.locked), job = rows.find((j) => j.from === d.station?.id) ?? rows[0];
+      const rows = (seat.offered ?? []).filter((j) => !j.locked), bad = i < crooked ? seat.shady.find((j) => !j.locked) : undefined;
+      const job = bad ?? rows.find((j) => j.from === d.station?.id) ?? rows[0];
       if (!stuck[i]) boards++;
       if (!job) { if (!stuck[i]) { dry++; firstDry ??= a.worldMs(); } stuck[i] = true; waitMs += STEP * 1000; return; }
       stuck[i] = false;
-      a.receive(k, JSON.stringify({ t: 'in', seq: ++seqs[i], tick: a.tick, a: { k: 'accept', job: job.id } }));
+      a.receive(k, JSON.stringify({ t: 'in', seq: ++seqs[i], tick: a.tick, a: { k: 'accept', job: job.id, ...(bad && { illegal: true }) } }));
     });
+    const s0 = performance.now(), c0 = cpu();
     a.step();
+    cpuMs.push(cpu() - c0); stepMs.push(performance.now() - s0);
     outcomes.push(...a.drainOutcomes());
     if (a.tick % 25) continue;
+    if (a.tick % 500 === 0) lookForStuck();
     if (a.tick % 300 === 0) audit.check();
     for (const h of a.hauliers.states()) {
       const run = onRoad.get(h.id);
@@ -77,7 +99,7 @@ function live(ms: number) {
     }
   }
   liveMs += ms;
-  onRoad.clear();
+  onRoad.clear(); last.clear();
   for (const k of keys) a.disconnect(k, true);
   // a rig in a crash is cleared before the world can go quiet
   for (let i = 0; keys.length && !a.isQuiet() && i < 300 / STEP; i++) { a.step(); outcomes.push(...a.drainOutcomes()); if (a.tick % 300 === 0) audit.check(); }
@@ -101,15 +123,15 @@ const ai = audit.of('ai'), dr = audit.of('driver');
 console.log('\nstock at every colony (units)');
 console.log(table(['colony', 'goods', 'role', 'available', 'target', 'reserved', 'incoming', 'claimed', 'AI in', 'drivers in', 'sent out', 'unmet', 'short'],
   eco.readModel().flatMap((c) => c.stocks.map((k) => {
-    const done = (l: typeof ai) => l.filter((x) => x.status === 'delivered' && x.to === c.station && x.commodity === k.commodity).reduce((n, x) => n + x.qty, 0);
-    const sent = [...ai, ...dr, ...a.freight.active()].filter((x) => x.loadedMs !== null && x.from === c.station && x.commodity === k.commodity).reduce((n, x) => n + x.qty, 0);
+    const done = (l: typeof ai) => l.filter((x) => x.status === 'delivered' && !x.illicit && x.to === c.station && x.commodity === k.commodity).reduce((n, x) => n + x.qty, 0);
+    const sent = [...ai, ...dr, ...a.freight.active()].filter((x) => x.loadedMs !== null && x.illicit?.goods !== 'contraband' && x.from === c.station && x.commodity === k.commodity).reduce((n, x) => n + x.qty, 0);
     return [c.station, k.commodity, k.role, k.available, k.target, k.reserved, k.incoming, k.claimed, done(ai), done(dr), sent, k.unmet, k.short ? 'yes' : 'no'];
   }))));
 
 const t = eco.totals(), transit = a.freight.active().filter((c) => c.status === 'loaded').reduce((n, c) => n + c.qty, 0), lost = audit.writtenOff();
 const u = (milli: number) => r1(milli / 1000);
-console.log(`\nunit balance: started with ${u(audit.start.held)}, made ${u(t.made)}, used ${u(t.used)}, lost ${lost}, holds ${u(t.held)} (${transit} of it on the road)`);
-console.log(`  ${u(audit.start.held)} + ${u(t.made)} - ${u(t.used)} - ${lost} = ${u(audit.start.held + t.made - t.used - lost * 1000)}: ${audit.start.held + t.made - t.used - lost * 1000 === t.held ? 'reconciled exactly' : 'DOES NOT RECONCILE'}`);
+console.log(`\nunit balance: started with ${u(audit.start.held)}, made ${u(t.made)}, used ${u(t.used)}, lost ${lost}, diverted ${u(t.diverted)}, holds ${u(t.held)} (${transit} of it on the road)`);
+console.log(`  ${u(audit.start.held)} + ${u(t.made)} - ${u(t.used)} - ${lost} - ${u(t.diverted)} = ${u(audit.start.held + t.made - t.used - lost * 1000 - t.diverted)}: ${audit.start.held + t.made - t.used - lost * 1000 - t.diverted === t.held ? 'reconciled exactly' : 'DOES NOT RECONCILE'}`);
 
 console.log('\ncarried');
 const row = (name: string, l: typeof ai) => {
@@ -118,13 +140,14 @@ const row = (name: string, l: typeof ai) => {
   return [name, ok.length, r1(ok.length / hours), ok.reduce((n, c) => n + c.qty, 0), cls, l.filter((c) => c.status === 'cancelled').length, l.filter((c) => c.status === 'failed').length, pay, ok.length ? Math.round(pay / ok.length) : 0, ok.length ? Math.max(...ok.map((c) => c.pay)) : 0];
 };
 console.log(table(['by', 'loads', 'per hour', 'units', 'by class 0-3', 'cancelled', 'failed', 'paid', 'mean', 'most'], [row('AI', ai), row('drivers', dr)]));
+if (crooked) { const bad = dr.filter((c) => c.illicit); console.log(`  of the drivers' loads ${bad.length} were illegal: ${bad.filter((c) => c.illicit!.goods === 'diverted').length} diverted, ${bad.filter((c) => c.illicit!.goods === 'contraband').length} contraband; standing at the end ${keys.map((k) => a.seat(k)?.standing ?? '-').join(', ')}`); }
 
 // ---- what counts as a failure
 for (const e of audit.errors) failures.push(`books: ${e}`);
 for (const c of [...ai, ...dr].filter((x) => x.status === 'failed')) failures.push(`${c.holder}'s ${c.commodity} ×${c.qty} ${c.from}→${c.to} failed: ${c.reason}, ${c.loadedMs === null ? 'not loaded' : 'load written off'}`);
 if (audit.longestTripMs > 20 * 60_000) failures.push(`a haulier spent ${r1(audit.longestTripMs / 60_000)} min on one leg`);
 const maxPay = Math.max(0, ...Object.values(a.sim.legalRoutes).filter((x) => Number.isFinite(x.distance)).map((x) => 80 + (x.distance / 1000) * 15)) * Math.max(...CLASSES.map((c) => c.mult)) * (1 + FREIGHT.shortagePayMax) * FREIGHT.remotePremium + 10;
-for (const c of [...ai, ...dr]) if (c.pay > maxPay) failures.push(`contract pays ${c.pay}, above the most a quote can reach (${Math.round(maxPay)})`);
+for (const c of [...ai, ...dr]) if (!c.illicit && c.pay > maxPay) failures.push(`contract pays ${c.pay}, above the most a quote can reach (${Math.round(maxPay)})`);
 const strangers = outcomes.filter((o) => !keys.includes(o.key));
 if (strangers.length) failures.push(`${strangers.length} outcomes name nobody who drives`);
 const earned = outcomes.reduce((n, o) => n + (o.t === 'money' && o.reason === 'delivery' ? o.amount : 0), 0);
@@ -136,6 +159,15 @@ if (audit.shortages.length) console.log(table(['colony', 'goods', 'from', 'to', 
   audit.shortages.map((s) => [s.station, s.commodity, hm(s.fromMs), hm(s.toMs), r1(((s.toMs ?? now) - s.fromMs) / 60_000), r1(s.idleMs / 60_000)])));
 for (const s of audit.shortages) if (size && s.idleMs > 60_000) failures.push(`${s.station} went short of ${s.commodity} at ${hm(s.fromMs)} with a haulier idle and goods to send for ${r1(s.idleMs / 60_000)} min`);
 
+for (const m of stuckShips.values()) failures.push(`stood still for five minutes or more: ${m}`);
+if (stepMs.length) {
+  const spread = (ms: number[]) => {
+    const by = Float64Array.from(ms).sort(), pc = (p: number) => by[Math.min(by.length - 1, Math.floor(by.length * p))].toFixed(2);
+    return `${(ms.reduce((x, y) => x + y, 0) / ms.length).toFixed(2)} ms mean, ${pc(0.5)} median, ${pc(0.99)} at the 99th percentile, ${pc(1)} most`;
+  };
+  if (!Number.isNaN(cpuMs[0])) console.log(`\nlive ticks, processor time: ${spread(cpuMs)}`);
+  console.log(`\nlive ticks: ${spread(stepMs)} (20 ms is real time); ${Math.round(ships / looks)} ships about; ${stuckShips.size} stood still for five minutes or more`);
+}
 if (legs.length) {
   const pace = legs.map((l) => l.legal / l.seconds).sort((x, y) => x - y);
   console.log(`\nlive AI legs: ${legs.length}; pace against the posted limits: median ${pace[pace.length >> 1].toFixed(2)}, ${pace[0].toFixed(2)} to ${pace[pace.length - 1].toFixed(2)}; ${(roadMs / liveMs).toFixed(2)} hauliers on the road at a time; longest leg ${r1(audit.longestTripMs / 60_000)} min`);

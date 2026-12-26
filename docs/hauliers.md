@@ -49,15 +49,25 @@ A crash between checkpoints rewinds hauliers, market and stocks together, by up 
 
 `npm run mp:hauliers` runs a seeded world through quiet hours and live minutes, with or without scripted drivers, and checks the books on every beat (`src/multiplayer/haulaudit.ts`): reserved, claimed and incoming stock against the open contracts, and the world's unit balance against write-offs. It lists shortages, failed contracts, stuck trips and out-of-range pay as failures.
 
-Recorded with seed 11:
+Recorded with seed 11, at the rates of [#98](https://github.com/jdwd40/space-truckers-2/issues/98) (three times those hauliers were first tuned at):
 
 | Run | Loads | Shortages | Failed loads | Unit balance |
 | --- | --- | --- | --- | --- |
-| No hauliers, no drivers, 72 quiet hours | 0 | all 16 needs, from 12.5 to 25 hours in, and none recovers | 0 | exact |
-| 8 hauliers, no drivers, 3 × (24 quiet hours + 30 live minutes) | 532 AI (6150 units, 7.2 an hour) | none | 0 | exact |
-| 8 hauliers, 4 drivers, 12 quiet hours + 20 live minutes | 57 AI, 35 by drivers | none; no board without a load to take in 39 opened | 0 | exact |
+| No hauliers, no drivers, 72 quiet hours | 0 | all 16 needs, from 4.2 to 8.4 hours in, and none recovers | 0 | exact |
+| 8 hauliers, no drivers, 24 quiet hours + 90 live minutes | 545 AI (6377 units, 21.4 an hour) | none | 0 | exact |
+| 8 hauliers, 4 drivers, 24 quiet hours + 90 live minutes | 518 AI, 147 by drivers | none; no board without a load to take in 151 opened | 0 | exact |
+| 8 hauliers, 4 drivers, two of them taking [illegal work](underworld.md) when shown any, 24 quiet hours + 30 live minutes | 516 AI, 55 by drivers (8 illegal: 5 diverted, 3 contraband) | none; no board without a load to take in 59 opened | 0 | exact, 55 units diverted |
 
-In live traffic a trip ran at 0.62 to 0.81 of the posted limits, median 0.73 (17 trips), which is where the kept pace comes from. With no drivers about 0.4 hauliers are on the road at a time, so meeting one is uncommon at today's production rates. Quiet steps cost about 40 ms of processor time per world hour on a busy machine, the checks included.
+In 90 live minutes the hauliers alone delivered 34 loads, against 12 at the old rates. With four drivers they delivered 7 and the drivers 147: what drivers bring in is not called for again. In live traffic a trip ran at 0.55 to 0.90 of the posted limits, median 0.72 (52 trips), which is the kept pace. With no drivers about 1.1 hauliers are on the road at a time, against 0.5 at the old rates. No ship stood still for five minutes.
+
+**Cost.** The rates do not measurably change what a live tick costs. Two pairs of runs in turn, the same but for the rates (24 quiet hours + 10 live minutes, no drivers, 464 ships about), in processor time per tick:
+
+| Rates | Mean | Median | 99th percentile | Most |
+| --- | --- | --- | --- | --- |
+| As now | 1.79, 1.71 ms | 1.28, 1.01 ms | 6.71, 6.53 ms | 21.85, 22.70 ms |
+| Old | 1.76, 1.63 ms | 1.02, 1.00 ms | 6.80, 6.05 ms | 20.17, 19.71 ms |
+
+A tick has 20 ms. The script gives wall time too, which on a busy machine says more about the machine than the game. Quiet steps took 101 and 79 ms of wall time per world hour, against 33 and 32 at the old rates, the checks included.
 
 ## Tests
 
