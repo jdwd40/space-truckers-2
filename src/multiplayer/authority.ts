@@ -361,6 +361,8 @@ export class Authority {
     tr.burst = tr.burst.map(() => 0);
     for (const seg of this.sim.net.segs) seg.veh = seg.veh.filter((v) => keep.has(v));
     // named freight trips (#59) go back on the road where they have got to, and the rest is drawn around them
+    // identities of the ships that went: engaged ones are kept, the rest dropped (#64)
+    this.crime.wake();
     this.hauliers.wake();
     this.patrols.wake();
     this.sim.populate();
