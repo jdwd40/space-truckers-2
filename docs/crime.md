@@ -44,7 +44,11 @@ Nothing changes it afterwards: not a moving target, not crossing into another se
 
 **Steering:** only through new ships. A new ship is criminal with chance `target + (target − share now)`, at most 50%; with fewer than 8 ships about, the target itself. A haulier's load is steered by the sector it loads in. No ship on the road is ever changed, so a sector reaches a new target as its traffic turns over.
 
-**Routes:** sustained police in a sector lower the share on its roads and raise it on the roads of the sectors beside it. Individual criminal ships do not re-plan their routes: that would let a client tell guilt from driving, and make the traffic depend on secret numbers.
+**Routes:** crime keeps off the road the police are on. Police presence is also kept per named road, smoothed the same way. A new ship on a road with 1.5 or more of presence is 60% less likely to be criminal, and new ships on the sector's other roads are as much more likely as keeps the sector on its target. So sustained patrols on one route between two colonies lower its share and raise the alternative's. Sustained police in a whole sector lower its target and raise its neighbours'.
+
+Individual criminal ships do not re-plan their routes: that would let a client tell guilt from driving, and make the traffic depend on secret numbers.
+
+Measured (test `two routes between the same colonies`, harbor to glacier, 120 ships on each route, 20-minute samples): with three units kept on the Polar Express its share went from 16.2% to 9.0%, and Harbor Run with the Frost Line from 18.9% to 24.9%; both together 17.5% and 17.0%.
 
 ## Measuring it
 
@@ -85,4 +89,4 @@ interface Risk { police: number; exits: number; traffic: number; penalty?: numbe
 
 ## Tuning values
 
-`CRIME` in `src/crime.ts`: bounds 5% and 25%; bases 18/14/10%; cycle 30 min, ±4 points; activity +5 points at 100 ships; police −12 points, free 1.5, span 3, smoothing 180 s; spill 0.25 to 3 neighbours; beat 6 s; window 20 min, 300 ships, tolerance 3 points; steering gain 1, at most 50%; default penalty 1500, value scale 800. Cargo units by type: van 2, rig 6, tanker 8, long 10, train 16.
+`CRIME` in `src/crime.ts`: bounds 5% and 25%; bases 18/14/10%; cycle 30 min, ±4 points; activity +5 points at 100 ships; police −12 points, free 1.5, span 3, smoothing 180 s; spill 0.25 to 3 neighbours; patrolled road −60% at 1.5 presence; beat 6 s; window 20 min, 300 ships, tolerance 3 points; steering gain 1, at most 50%; default penalty 1500, value scale 800. Cargo units by type: van 2, rig 6, tanker 8, long 10, train 16.

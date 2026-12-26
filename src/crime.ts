@@ -37,6 +37,9 @@ export const PERSONALITIES: readonly Personality[] = ['nervous', 'calculating', 
  *   officers on duty in the sector (an officer counts `officer`, a unit waiting at a station `docked`), smoothed over
  *   `sustainS` so that only presence which lasts counts; the first `free` cost nothing and `free + span` cost it all.
  * - `spill`, `neighbours`: this share of what police take off a sector is added to each of its `neighbours` nearest sectors.
+ * - `road`, `roadFull`: within a sector, crime keeps off the road the police are on: a new ship on a road with `roadFull`
+ *   or more of presence (smoothed the same way) is `road` less likely to be criminal, and ships on the sector's other
+ *   roads as much more likely as keeps the sector on its target. This is how patrols on one route move crime to another.
  * - `beatMs`: how often targets are worked out and the roads sampled.
  * - `windowS`, `enough`, `tolerance`: the measured share is criminal ship-seconds over eligible ship-seconds in a
  *   sector over the last `windowS`; it is held to within `tolerance` of the window's mean target once the window has
@@ -51,6 +54,7 @@ export const CRIME = {
   activity: 0.05, busy: 100,
   police: 0.12, free: 1.5, span: 3, sustainS: 180, officer: 1.5, docked: 0.5,
   spill: 0.25, neighbours: 3,
+  road: 0.6, roadFull: 1.5,
   beatMs: 6000,
   windowS: 1200, enough: 300, tolerance: 0.03,
   gain: 1, few: 8, most: 0.5,
@@ -147,7 +151,7 @@ export interface SectorReport {
 }
 
 interface SavedIdentity { id: string; contractId?: string | null; identity: Identity }
-export interface CrimeCheckpoint { v: number; presence: number[]; busy: number[]; hauliers: SavedIdentity[]; known: SavedIdentity[] }
+export interface CrimeCheckpoint { v: number; presence: number[]; busy: number[]; roads?: number[]; hauliers: SavedIdentity[]; known: SavedIdentity[] }
 export const CRIME_VERSION = 1;
 
 export interface CrimeWorld {
@@ -176,6 +180,10 @@ export class Crime implements WorldSystem {
   private presence: number[];
   private busy: number[];
   private targets: number[];
+  /** the named road each section belongs to, police presence on each road, and each sector's mean road factor */
+  private readonly roadOf = new Map<object, number>();
+  private roadPresence: number[];
+  private factor: number[];
   private now: { elig: number; guilty: number }[];
   private ring: Bucket[] = [];
   private acc = 0;
@@ -196,6 +204,9 @@ export class Crime implements WorldSystem {
     const n = this.sectors.length;
     this.presence = new Array(n).fill(0); this.busy = new Array(n).fill(0);
     this.targets = new Array(n).fill(0); this.now = this.sectors.map(() => ({ elig: 0, guilty: 0 }));
+    world.net.roads.forEach((r, i) => { for (const seg of [...r.f, ...r.r]) this.roadOf.set(seg, i); });
+    this.roadPresence = new Array(world.net.roads.length).fill(0);
+    this.factor = new Array(n).fill(1);
     this.retarget();
     const { traffic } = world, add = traffic.onAdd, remove = traffic.onRemove;
     traffic.onAdd = (v) => { add(v); if (eligibleType(v.type) && !v.isPlayer) this.fresh.push(v); };
@@ -259,17 +270,27 @@ export class Crime implements WorldSystem {
     });
   }
 
-  /** the chance that a ship created in `sector` now is criminal */
-  private chance(sector: number): number {
+  /** how much less likely a ship on this section's road is to be criminal, for the police on that road: 1 for none */
+  private roadFactor(seg: object): number {
+    const r = this.roadOf.get(seg);
+    return r === undefined ? 1 : 1 - CRIME.road * clamp01(this.roadPresence[r] / CRIME.roadFull);
+  }
+  /** police presence on the road `seg` belongs to, smoothed. Server evidence only */
+  roadPresenceAt(seg: object): number { const r = this.roadOf.get(seg); return r === undefined ? 0 : this.roadPresence[r]; }
+
+  /** the chance that a ship created in `sector` on `seg` now is criminal */
+  private chance(sector: number, seg?: object): number {
     const t = this.targets[sector], c = this.now[sector];
-    if (c.elig < CRIME.few) return t;
-    return Math.min(CRIME.most, Math.max(0, t + CRIME.gain * (t - c.guilty / c.elig)));
+    const base = c.elig < CRIME.few ? t : t + CRIME.gain * (t - c.guilty / c.elig);
+    // crime keeps off the patrolled road and takes the sector's other roads, the sector as a whole staying on target
+    const k = seg ? this.roadFactor(seg) / this.factor[sector] : 1;
+    return Math.min(CRIME.most, Math.max(0, base * k));
   }
 
   private unit(): number { return (this.entropy() >>> 0) / 4294967296; }
 
-  private draw(type: VType, sector: number, personality?: Personality): Identity {
-    const guilty = this.unit() < this.chance(sector);
+  private draw(type: VType, sector: number, seg?: object, personality?: Personality): Identity {
+    const guilty = this.unit() < this.chance(sector, seg);
     const units = CARGO_UNITS[type] ?? 4, qty = Math.max(1, Math.round(units * (0.5 + 0.5 * this.unit())));
     const goods: Commodity = type === 'tanker' ? 'water' : (['water', 'ore', 'gold', 'food'] as const)[Math.floor(this.unit() * 4)];
     const p = personality ?? PERSONALITIES[Math.floor(this.unit() * PERSONALITIES.length)], nerve = this.unit();
@@ -307,7 +328,7 @@ export class Crime implements WorldSystem {
       const name = this.haulOf(v);
       if (name) { this.ids.set(v, this.haulIdentity(name, v.type)); continue; }
       const q = v.seg.path.at(v.s);
-      this.ids.set(v, this.draw(v.type, this.sectorAt(q.x, q.y)));
+      this.ids.set(v, this.draw(v.type, this.sectorAt(q.x, q.y), v.seg));
     }
   }
 
@@ -317,7 +338,7 @@ export class Crime implements WorldSystem {
     let rec = this.hauls.get(name);
     if (!rec || (rec.contractId !== h.contractId && !rec.identity.known)) {
       const st = this.world.net.stations.find((s) => s.id === h.at);
-      const identity = this.draw(type, st ? this.sectorAt(st.x, st.y) : 0, rec?.identity.personality);
+      const identity = this.draw(type, st ? this.sectorAt(st.x, st.y) : 0, undefined, rec?.identity.personality);
       if (rec) identity.nerve = rec.identity.nerve;
       if (h.contractId === null) { identity.guilty = false; identity.hidden = null; identity.value = 0; identity.manifest = { label: 'Empty', qty: 0 }; }
       rec = { contractId: h.contractId, identity };
@@ -338,18 +359,18 @@ export class Crime implements WorldSystem {
   quietStep(ms: number): void { this.smooth(ms / 1000); this.retarget(); }
 
   private smooth(dt: number): void {
-    const { patrols, net, hauliers: _h } = this.world, here = new Array(this.sectors.length).fill(0);
-    void _h;
+    const { patrols, net } = this.world, here = new Array(this.sectors.length).fill(0), on = new Array(this.roadPresence.length).fill(0);
+    const road = (seg: object, w: number) => { const r = this.roadOf.get(seg); if (r !== undefined) on[r] += w; };
     for (const u of patrols.states()) {
       const v = patrols.vehOf(u.id);
-      if (v) here[this.sectorAt(v.x, v.y)] += 1;
-      else if (u.phase === 'road' && u.place) { const q = net.segs[u.place.seg].path.at(u.place.s); here[this.sectorAt(q.x, q.y)] += 1; }
+      if (v) { here[this.sectorAt(v.x, v.y)] += 1; road(v.seg, 1); }
+      else if (u.phase === 'road' && u.place) { const seg = net.segs[u.place.seg], q = seg.path.at(u.place.s); here[this.sectorAt(q.x, q.y)] += 1; road(seg, 1); }
       else { const st = net.stations.find((s) => s.id === u.at); if (st) here[this.sectorAt(st.x, st.y)] += CRIME.docked; }
     }
-    for (const v of this.world.officers()) here[this.sectorAt(v.x, v.y)] += CRIME.officer;
+    for (const v of this.world.officers()) { here[this.sectorAt(v.x, v.y)] += CRIME.officer; road(v.seg, CRIME.officer); }
     const a = 1 - Math.exp(-dt / CRIME.sustainS);
     for (let i = 0; i < here.length; i++) this.presence[i] += (here[i] - this.presence[i]) * a;
-    return;
+    for (let i = 0; i < on.length; i++) this.roadPresence[i] += (on[i] - this.roadPresence[i]) * a;
   }
 
   private beat(dt: number): void {
@@ -359,10 +380,12 @@ export class Crime implements WorldSystem {
       if (v && rec && rec.contractId !== h.contractId && !rec.identity.known) this.ids.set(v, this.haulIdentity(h.id, v.type));
     }
     const n = this.sectors.length, b: Bucket = { elig: new Array(n).fill(0), guilty: new Array(n).fill(0), target: [...this.targets], fresh: new Array(n).fill(0) };
+    const k = new Array(n).fill(0);
     for (const [v, id] of this.ids) {
       if (v.dead) continue;
       const s = this.sectorAt(v.x, v.y);
       b.elig[s]++; if (id.guilty) b.guilty[s]++;
+      k[s] += this.roadFactor(v.seg);
       const seen = this.seen.get(id) ?? 0;
       if (!(seen & (1 << s))) { this.seen.set(id, seen | (1 << s)); b.fresh[s]++; }
     }
@@ -372,6 +395,8 @@ export class Crime implements WorldSystem {
     const a = 1 - Math.exp(-dt / CRIME.sustainS);
     for (let i = 0; i < n; i++) this.busy[i] += (b.elig[i] - this.busy[i]) * a;
     this.smooth(dt);
+    // each sector's mean road factor, by the ships that are in it (as it was when they were counted)
+    for (let i = 0; i < n; i++) this.factor[i] = b.elig[i] >= CRIME.few ? Math.max(0.2, k[i] / b.elig[i]) : 1;
     this.retarget();
   }
 
@@ -397,7 +422,7 @@ export class Crime implements WorldSystem {
     const known: SavedIdentity[] = [...this.kept].map(([id, identity]) => ({ id: String(id), identity }));
     for (const [v, id] of this.ids) if (id.known && !v.dead && !this.haulOf(v)) known.push({ id: String(v.id), identity: strip(id) });
     return {
-      v: CRIME_VERSION, presence: [...this.presence], busy: [...this.busy],
+      v: CRIME_VERSION, presence: [...this.presence], busy: [...this.busy], roads: [...this.roadPresence],
       hauliers: [...this.hauls].map(([id, r]) => ({ id, contractId: r.contractId, identity: strip(r.identity) })), known,
     };
   }
@@ -409,6 +434,7 @@ export class Crime implements WorldSystem {
     if (!d || d.v !== CRIME_VERSION) { this.retarget(); return; }
     if (Array.isArray(d.presence) && d.presence.length === n) this.presence = d.presence.map(Number);
     if (Array.isArray(d.busy) && d.busy.length === n) this.busy = d.busy.map(Number);
+    if (Array.isArray(d.roads) && d.roads.length === this.roadPresence.length) this.roadPresence = d.roads.map(Number);
     for (const h of d.hauliers ?? []) if (valid(h.identity)) this.hauls.set(h.id, { contractId: h.contractId ?? null, identity: { ...h.identity } });
     for (const k of d.known ?? []) if (valid(k.identity)) this.kept.set(Number(k.id), { ...k.identity });
     // the ships on the road were made anew: those that are hauliers take their kept identities back

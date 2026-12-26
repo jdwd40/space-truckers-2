@@ -206,6 +206,59 @@ describe('sustained police', () => {
   });
 });
 
+describe('two routes between the same colonies', () => {
+  it('sustained patrols on one move crime to the other, the sectors staying on target', () => {
+    // harbor to glacier: the Polar Express direct, or Harbor Run and the Frost Line by way of kestrel
+    const a = new Authority({ ...QUIET, crimeEntropy: seeded(13) });
+    const tr = a.sim.traffic, crime = a.crime, net = a.sim.net;
+    const road = (name: string) => net.roads.find((r) => r.name === name)!;
+    const places = (names: string[]) => names.flatMap((n) => road(n).f.flatMap((seg) => Array.from({ length: Math.floor(seg.len / 400) - 1 }, (_, i) => ({ seg, s: 400 * (i + 1) }))));
+    const routes = { direct: places(['Polar Express']), via: places(['Harbor Run', 'Frost Line']) };
+    const live = { direct: [] as Veh[], via: [] as Veh[] }, types: VType[] = ['van', 'rig', 'long', 'tanker', 'train'];
+    let made = 0;
+    const units: { seg: number; s: number }[] = [];
+    a.patrols.states = () => units.map((u, k) => ({ id: `p${k}`, phase: 'road' as const, at: 'harbor', to: 'glacier', until: 0, place: { seg: u.seg, s: u.s, side: 0 as const, ms: 0 }, task: 'patrol' as const, call: null }));
+    a.patrols.vehOf = () => null;
+    const tally = { direct: { e: 0, g: 0 }, via: { e: 0, g: 0 } };
+    const beat = () => {
+      for (const key of ['direct', 'via'] as const) {
+        const list = live[key], at = routes[key];
+        for (let k = 0; k < 6 && list.length >= 120; k++) { const v = list.shift()!; v.dead = true; tr.onRemove(v); tr.vs.splice(tr.vs.indexOf(v), 1); }
+        while (list.length < 120) {
+          const p = at[(made * 7) % at.length], v = tr.add(types[made++ % types.length], p.seg, p.s, 0), q = p.seg.path.at(p.s);
+          v.x = q.x; v.y = q.y; list.push(v);
+        }
+      }
+      crime.step(CRIME.beatMs);
+      for (const key of ['direct', 'via'] as const) for (const v of live[key]) { tally[key].e++; if (crime.identityOf(v)!.guilty) tally[key].g++; }
+    };
+    const measure = (beats: number) => {
+      for (const t of Object.values(tally)) t.e = t.g = 0;
+      for (let b = 0; b < beats; b++) beat();
+      return { direct: tally.direct.g / tally.direct.e, via: tally.via.g / tally.via.e, both: (tally.direct.g + tally.via.g) / (tally.direct.e + tally.via.e) };
+    };
+    for (let b = 0; b < 60; b++) beat();
+    const before = measure(200), target = ['harbor', 'kestrel', 'glacier'].map((n) => crime.report().find((r) => r.sector === n)!.meanTarget);
+    // three units kept on the Polar Express
+    const px = road('Polar Express').f[0];
+    for (const s of [6000, 16000, 26000]) units.push({ seg: net.segs.indexOf(px), s });
+    for (let b = 0; b < 80; b++) beat(); // the presence builds up and the old traffic leaves
+    const after = measure(200);
+    console.log(`[#64] harbor to glacier, criminal share: Polar Express ${(before.direct * 100).toFixed(1)}% -> ${(after.direct * 100).toFixed(1)}% with patrols on it; Harbor Run and Frost Line ${(before.via * 100).toFixed(1)}% -> ${(after.via * 100).toFixed(1)}%; both ${(before.both * 100).toFixed(1)}% -> ${(after.both * 100).toFixed(1)}%`);
+    expect(crime.roadPresenceAt(px)).toBeGreaterThan(2.5);
+    expect(Math.abs(before.direct - before.via)).toBeLessThan(0.03);
+    expect(before.direct - after.direct, 'less crime on the patrolled route').toBeGreaterThan(0.05);
+    expect(after.via - before.via, 'more on the other').toBeGreaterThan(0.03);
+    // and the sectors they run through are still on their targets
+    for (const n of ['harbor', 'kestrel', 'glacier']) {
+      const r = crime.report().find((x) => x.sector === n)!;
+      expect(Math.abs(r.share! - r.meanTarget), `${n}: ${r.share} against ${r.meanTarget}`).toBeLessThanOrEqual(CRIME.tolerance);
+      expect(r.target).toBeGreaterThanOrEqual(CRIME.min);
+    }
+    void target;
+  }, 60_000);
+});
+
 // ---------- the real world: traffic, drivers, connections ----------
 
 function driven(seed: number, entropy: (() => number) | undefined, o: AuthorityOptions = {}, quietMs = 0) {
