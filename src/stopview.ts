@@ -39,6 +39,8 @@ export const openStop = (v: StopView | null): boolean => !!v && (v.state === 'or
 
 const capital = (s: string): string => s && s[0].toUpperCase() + s.slice(1);
 export interface StopCard { title: string; lines: string[]; /** the last line, which changes by the second */ clock: string; tone: number; /** the officer's button; null for the driver and once ended */ button: string | null }
+/** a card's words from top to bottom, leaving out what it does not say */
+export const cardWords = (c: { title: string; lines: readonly string[]; clock: string }): string[] => [c.title, ...c.lines, c.clock].filter((x) => !!x);
 /** the guidance card, the same facts for both parties */
 export function stopCard(v: StopView): StopCard {
   const you = v.role === 'driver', end = you ? null : v.state === 'stopped' ? 'Release' : 'Cancel stop';

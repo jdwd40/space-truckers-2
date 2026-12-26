@@ -14,7 +14,7 @@ const TAP_PX = 22, HOVER_PX = 12;
  * one onto `MapInspector.actions`; `when` decides whether it shows for this tap, `run` does it and returns whether the
  * card should close.
  */
-export interface MapAction { label: string; when?: (at: Pt, info: Inspection | null) => boolean; run: (at: Pt, info: Inspection | null) => boolean | void }
+export interface MapAction { label: string; when?: (at: Pt, info: Inspection | null) => boolean; run: (at: Pt, info: Inspection | null) => boolean | void; /** a row of a list, across the card */ wide?: boolean }
 
 /** a card another feature draws in this one's place (a sighting, #65), read again at each refresh; null closes it */
 export type CustomCard = () => { title: string; sub: string; lines: string[]; actions: MapAction[] } | null;
@@ -252,10 +252,11 @@ export class MapInspector {
     let lanesY = -1;
     if (info && (info.kind === 'roadworks' || info.kind === 'incident')) { lanesY = y + 4 * u; y = lanesY + 26 * u + 4 * u; }
     // the buttons, on as many rows as they need; a sighting's are used while driving, so never smaller than a finger
-    const bh = custom ? Math.max(44, 38 * u) : 38 * u, gap = custom ? 8 : 10 * u;
+    let bh = custom ? Math.max(44, 38 * u) : 38 * u; const gap = custom ? 8 : 10 * u;
     let btnY = -1;
-    const btns = actions.map((a) => { const t = txt(0, 0, a.label, 15, '#ffffff', 0.5); return { a, t, w: Math.max(custom ? 44 : 0, t.width + 28 * u), x: 0, y: 0 }; });
+    const btns = actions.map((a) => { const t = txt(0, 0, a.label, 15, '#ffffff', 0.5); return { a, t, w: a.wide ? cw - 2 * pad : Math.max(custom ? 44 : 0, t.width + 28 * u), x: 0, y: 0 }; });
     if (btns.length) {
+      for (const b of btns) if (b.a.wide) { b.t.setAlign('center').setWordWrapWidth(b.w - 12 * u); bh = Math.max(bh, b.t.height + 8); }
       btnY = y + 6 * u;
       let bx = 0, by = 0;
       for (const b of btns) { if (bx && bx + b.w > cw - 2 * pad) { bx = 0; by += bh + gap; } b.x = bx; b.y = by; bx += b.w + gap; }
