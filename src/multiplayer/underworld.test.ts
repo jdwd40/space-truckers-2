@@ -157,7 +157,7 @@ describe('what everyone else is sent', () => {
     expect(was.map((j) => j.id)).toContain(bad.c.id);
     expect(later.length).toBeGreaterThan(0);
     for (const b of later) expect(b.illegal).toEqual(was.filter((j) => j.id !== bad.c.id));
-    for (const row of [...was, ...boards(bad.sent).flatMap((b) => b.illegal)]) expect(JSON.stringify(row)).not.toMatch(/ada|"a1"|holder/);
+    for (const row of [...was, ...boards(bad.sent).flatMap((b) => b.illegal)]) expect(JSON.stringify({ ...row, id: '' })).not.toMatch(/ada|"a1"|holder/); // (a random id can spell a name: one held 'adae')
     // once it is taken nothing at all names the contract, those rows included
     expect(JSON.stringify(bad.sent)).not.toContain(bad.c.id);
     // and outside those rows nothing names the load, its papers or that there is any illegal work
