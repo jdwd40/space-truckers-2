@@ -13,7 +13,7 @@
 import { Sim, STEP, DEADLINE, CORRIDOR_DEADLINE, newDriverState, type Driver, type DriverState, type SimEvent } from '../sim/sim';
 import { CHECKPOINT_VERSION, type Checkpoint, type Outcome, type SeatState, type WorldState, type WorldSystem } from './lifecycle';
 import { ColonyEconomy, type Economy } from '../economy';
-import { Freight, FREIGHT } from '../freight';
+import { Freight, FREIGHT, type Contract } from '../freight';
 import { COLONIES } from '../colonies';
 import { marketWire, type Landed, type MarketWire } from '../market';
 import { HAUL, Hauliers } from '../hauliers';
@@ -41,6 +41,8 @@ export interface AuthorityOptions {
   hauliers?: number;
   /** illegal work on offer (#63, default true) */
   underworld?: boolean;
+  /** tests only: the random numbers illegal offers are drawn from, in place of secure ones (`Underworld`) */
+  underworldEntropy?: () => number;
   /** fill the roads with traffic before anyone joins (default true) */
   populate?: boolean;
   /** world seconds a disconnected driver keeps their admission slot (ADR 0002 `gracePeriodSeconds`) */
@@ -169,7 +171,7 @@ export class Authority {
     this.addSystem(this.freight);
     this.hauliers = new Hauliers(this.freight, this.sim, () => this.worldMs(), opts.hauliers);
     this.addSystem(this.hauliers);
-    this.underworld = opts.underworld === false ? null : new Underworld(this.freight, this.seed);
+    this.underworld = opts.underworld === false ? null : new Underworld(this.freight, opts.underworldEntropy);
     if (this.underworld) this.addSystem(this.underworld);
     // every job board a driver sees here is the market's: real spare stock to real room, quoted at the stocks of the day
     this.sim.jobs = (d, st) => this.freight.board(st.id, {
@@ -953,20 +955,22 @@ export class Authority {
    * released or written off, once; one whose holder no longer carries it is closed conservatively (nothing is made).
    */
   private reconcileFreight(settled: readonly { id: string; status: string }[]) {
-    const now = this.worldMs();
+    const now = this.worldMs(), adopted: Contract[] = [];
     for (const seat of this.seats.values()) {
       const job = seat.driver.st.job;
       if (!job || !seat.contractId || !job.qty || !(job.commodity || job.illegal)) continue;
       // the private part comes back from the driver's own job; the goods a forged manifest names are the depot's export
       const commodity = job.commodity ?? COLONIES.find((c) => c.station === job.from)?.exports;
       if (!commodity) continue;
-      this.freight.adopt({
+      const known = this.freight.contract(seat.contractId);
+      const c = this.freight.adopt({
         id: seat.contractId, holder: seat.key, from: job.from, to: job.to, commodity, qty: job.qty, cls: job.cls, ...(job.illegal && { illicit: job.illegal }),
         pay: job.pay, target: job.target, remote: !!job.remote, acceptedMs: Math.max(0, now - Math.round(job.elapsed * 1000)), loadedMs: null,
         loaded: job.stage === 'deliver',
       });
+      if (!known) adopted.push(c);
     }
-    this.underworld?.reconcile(this.freight.active().map((c) => c.id), settled);
+    this.underworld?.reconcile(this.freight.active().map((c) => c.id), settled, adopted);
     this.freight.reconcile(settled, now);
     for (const c of this.freight.active()) {
       if (this.hauliers.holds(c.holder, c.id)) continue;

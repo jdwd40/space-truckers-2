@@ -14,7 +14,8 @@ This page covers the rules, the server and the wire. Nothing shows this work on 
 
 Contacts deal only with a driver of enough standing: Moth at Vesta Colony from 10, Old Sallow at Glacier Outpost from 30, The Ferryman at Terra Nova from 60.
 
-- Offers are redrawn every 20 minutes of world time from the world's seed, whoever looks and however often. One driver takes an offer; there is no other until the next draw.
+- Offers are redrawn every 20 minutes of world time and stay as drawn, whoever looks and however often. One driver takes an offer; there is no other until the next draw.
+- Each offer is drawn from its own secure random number, not from the world's seed: every client is told the seed, and could work out every offer from it.
 - One offer at each black market, and Moth's, always fits a small rig. The others may need a higher trucker rank.
 - Giving a job up before its load is aboard costs 1 standing.
 - The on-time bonus and the timeout at twice the deadline are as for any contract.
@@ -45,7 +46,7 @@ Underworld standing is a balance of the trucker career (`underworld_reputation`)
 
 - `Economy.totals().diverted` counts everything taken out. Held − made + used + diverted changes only when a legal load is written off.
 - No room is claimed at the destination, because the goods never reach its stores.
-- A diverted load can be taken only if every legal load on offer at that depot could still be filled afterwards, and two starter loads besides.
+- A diverted load can be taken only if the shelf still holds enough afterwards for any one legal load on offer at that depot, and never less than two starter loads. If drivers then took every legal load at once, the last might not be filled, as can happen without illegal work.
 
 ## Confiscation
 
@@ -55,13 +56,15 @@ Underworld standing is a balance of the trucker career (`underworld_reputation`)
 
 | | Its own driver | Anyone else |
 | --- | --- | --- |
-| Offers, the true load, the declaration, risk and terms | yes | never |
+| An offer still open: load, papers, risk and terms | yes | drivers docked at the same place who may take it |
+| Who took it, and the load they carry | yes | never |
 | Standing, and the contacts met | yes | never |
 | A contact not yet met | nothing | nothing |
 
-- Contract ids have the same form for every load, and are not sent to other drivers.
+- An offer keeps its id when it becomes a contract. The id has the same form as a legal one, and is sent to nobody else once the job is taken.
 - A request for an offer the driver was not shown gets the same answer as an unknown id.
-- **Known trace:** the public market shows the depot's stock fall by a diverted load, with nothing on its way anywhere. It does not say who took it.
+- **Known trace, at the dock:** drivers docked together are offered the same jobs, so a witness sees one go from the list and knows what it was. They are not told who took it.
+- **Known trace, in the market:** the public market shows the depot's stock fall by a diverted load, with nothing on its way anywhere. It does not say who took it.
 
 ## On the wire
 
@@ -74,10 +77,10 @@ Additions only; the protocol version stays 1. Types are in `src/multiplayer/prot
 
 ## Keeping it
 
-The seat keeps the standing and the whole job; the checkpoint keeps the offers and what was taken; the contracts table records legality `underworld`. After a restart a carried load is adopted as any contract is, with its private part from the seat. Worlds, seats and contracts from before this feature load as legal, and standing comes from the career. There is no database migration.
+The seat keeps the standing and the whole job; the checkpoint keeps the offers and what was taken; the contracts table records legality `underworld`. After a restart a carried load is adopted as any contract is, with its private part from the seat, and the place its offer came from stays empty until the next draw. Worlds, seats and contracts from before this feature load as legal, and standing comes from the career. There is no database migration.
 
 ## Tests
 
 - `src/underworld.test.ts`: the three sources and their rewards, gating, papers, every ending for each kind of goods, legal loads left alone, restore.
-- `src/multiplayer/underworld.test.ts`: every byte sent to a second driver through an illegal run against the same run done legally, refusals, the legal market with the feature on and off, standing, confiscation, reconnects, restarts and old saves.
+- `src/multiplayer/underworld.test.ts`: every byte sent to a second driver through an illegal run against the same run done legally, what a witness at the dock sees, offers not following from the seed, refusals, the legal market with the feature on and off, standing, confiscation, reconnects, restarts and old saves.
 - `server/test/underworld.test.ts`: the real database, repeats, a rival outcome that comes late, and the server lost in transit and after delivery.

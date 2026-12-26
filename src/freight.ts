@@ -142,7 +142,7 @@ export function urgencyOf(stock: StockView): number {
 }
 
 /** a small deterministic mixer: the same seed and counter give the same draws, on any run */
-export function mixer(seed: number, n: number, salt: string): Rng {
+function mixer(seed: number, n: number, salt: string): Rng {
   let h = (seed ^ Math.imul(n + 1, 0x9e3779b1)) >>> 0;
   for (let i = 0; i < salt.length; i++) h = Math.imul(h ^ salt.charCodeAt(i), 0x01000193) >>> 0;
   return new Rng(h || 1);

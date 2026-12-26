@@ -11,8 +11,9 @@
  * else about a load may leave the authority for anyone but its own driver. docs/underworld.md has the whole table.
  */
 import { COLONIES } from './colonies';
-import { cargoLabel, FREIGHT, lotMax, lotMin, mixer, type Contract, type Freight, type Offer } from './freight';
+import { cargoLabel, FREIGHT, lotMax, lotMin, type Contract, type Freight, type Offer } from './freight';
 import type { WorldSystem } from './multiplayer/lifecycle';
+import { Rng } from './sim/rng';
 import type { Job } from './sim/rules';
 
 export type Source = 'board' | 'market' | 'contact';
@@ -102,11 +103,19 @@ export function illicitView(x: Illicit): IllicitView {
   return { ...x, truth: { ...x.truth }, declared: { ...x.declared }, ...(name && { contactName: name }) };
 }
 
+/** a secure random 32-bit number */
+const secret = () => globalThis.crypto.getRandomValues(new Uint32Array(1))[0];
+
 export class Underworld implements WorldSystem {
   readonly name = 'underworld';
   /** one entry for every place and window an offer was drawn for; null once it has been taken */
   private slots = new Map<string, ShadyOffer | null>();
-  constructor(private readonly freight: Freight, private readonly seed: number) {}
+  /**
+   * `entropy` gives each offer a random number of its own. It must not come from the world's seed, which every client is
+   * told, nor from one kept secret: `Rng` has 32 bits of state, few enough to search for the one that fits the offers a
+   * driver may see, and so find all the others. Only tests pass one.
+   */
+  constructor(private readonly freight: Freight, private readonly entropy: () => number = secret) {}
 
   /**
    * Illegal work a driver docked at `station` may be shown: marked board work, the black market if there is one here,
@@ -126,12 +135,12 @@ export class Underworld implements WorldSystem {
     return out.filter((o): o is ShadyOffer => o !== null);
   }
 
-  /** the offer of one place in this window: the same draw whenever it is first looked at */
+  /** the offer of one place in this window: drawn when it is first looked at, and kept until the window ends */
   private draw(source: Source, station: string, contact: ContactDef | null, n: number, nowMs: number): ShadyOffer | null {
     const window = Math.floor(nowMs / UNDERWORLD.windowMs), slot = `${source}:${contact?.id ?? station}:${n}:${window}`;
     const was = this.slots.get(slot);
     if (was !== undefined) return was;
-    const rng = mixer(this.seed, window, `${source}/${contact?.id ?? station}/${n}`);
+    const rng = new Rng(this.entropy() >>> 0 || 1);
     if (source === 'board' && rng.next() >= UNDERWORLD.boardChance) { this.slots.set(slot, null); return null; }
     // loaded here, except from a contact, who names another dock; and bound for a colony that buys what is made there,
     // so that the papers read like any other load's
@@ -165,7 +174,7 @@ export class Underworld implements WorldSystem {
 
   /**
    * Whether the goods are there to be taken. A diverted load comes off a shelf legal drivers load from, so it may only
-   * be taken if every legal load on offer there could still be filled, and two starter loads besides.
+   * be taken if any one legal load on offer there could still be filled afterwards, and never fewer than two starter loads.
    */
   private fillable(o: ShadyOffer): boolean {
     if (o.illicit.goods === 'contraband') return true;
@@ -201,8 +210,21 @@ export class Underworld implements WorldSystem {
   /**
    * Contracts the kept world still shows as offers (taken after the checkpoint, #49): nobody may take them again. A
    * diverted load delivered since then leaves its depot now, as it did the first time.
+   *
+   * `adopted` are the contracts the kept world did not know at all. If the offer one came from is not kept either (it was
+   * first looked at after the checkpoint), its place is closed for the window, or it would be filled a second time.
    */
-  reconcile(taken: readonly string[], settled: readonly { id: string; status: string }[]) {
+  reconcile(taken: readonly string[], settled: readonly { id: string; status: string }[], adopted: readonly Contract[] = []) {
+    const kept = new Set([...this.slots.values()].map((o) => o?.id));
+    for (const c of adopted) {
+      const x = c.illicit;
+      if (!x || kept.has(c.id)) continue;
+      const window = Math.floor(c.acceptedMs / UNDERWORLD.windowMs);
+      // which of a black market's offers it was is not known: only the later ones can be above the first class
+      const places = x.source === 'market' ? [...Array(UNDERWORLD.siteOffers).keys()].sort((a, b) => (c.cls > 0 ? b - a : a - b)) : [0];
+      const slot = places.map((n) => `${x.source}:${x.contact ?? c.from}:${n}:${window}`).find((k) => !this.slots.has(k));
+      if (slot) this.slots.set(slot, null);
+    }
     for (const [slot, o] of this.slots) {
       if (!o) continue;
       const done = settled.find((s) => s.id === o.id);
@@ -217,7 +239,7 @@ export class Underworld implements WorldSystem {
   restore(data: unknown): void {
     const d = data as Partial<UnderworldCheckpoint> | null;
     this.slots.clear();
-    // offers are drawn again from the seed: a list this build cannot read costs nothing but the ids
+    // a list this build cannot read costs only what was on offer: new offers are drawn
     if (!d || d.v !== UNDERWORLD_VERSION || !Array.isArray(d.slots)) return;
     for (const s of d.slots) if (s && typeof s.slot === 'string') this.slots.set(s.slot, s.offer && typeof s.offer.id === 'string' && s.offer.illicit ? { ...s.offer } : null);
   }
