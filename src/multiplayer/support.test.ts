@@ -360,6 +360,8 @@ describe('the immobiliser', () => {
     const w = world({ car: 'interceptor' });
     wanted(w, 3);
     const id = P(w)!.id, n = w.seg.lanes, d = w.bob.driver;
+    // (a road train: the stop must wait for its trailers too, #126)
+    w.B.setTrailers([46, 46]);
     put(d, w.seg, w.B.s, 0, 200, 3);
     w.net.run(1, 1 / 30, tail(w, w.B));
     expect(send(w, w.ca, { k: 'support', do: 'immobilise', id })).toBe(true);
@@ -373,8 +375,11 @@ describe('the immobiliser', () => {
     expect(w.B.v).toBeGreaterThan(SUPPORT.crawl - 10);
     expect(P(w)).toMatchObject({ state: 'wanted' });
     // then: across the lanes a lane at a time, still at the crawl, on to the shoulder, and at rest
-    let halted = 0, fastest = 0;
-    expect(runUntil(w, 40, () => !P(w), () => { tail(w, w.B)(); fastest = Math.max(fastest, w.B.v); if (w.B.lane < n && w.B.v < 1) halted++; })).toBe(true);
+    let halted = 0, fastest = 0, cutAstride = 0;
+    expect(runUntil(w, 60, () => !P(w), () => { tail(w, w.B)(); fastest = Math.max(fastest, w.B.v); if (w.B.lane < n && w.B.v < 1) halted++; if (d.capV === 0 && !w.a.sim.traffic.bodyOff(w.B)) cutAstride++; })).toBe(true);
+    // the hold never fell to nothing while a trailer was still in the lane, and the whole rig is off it now
+    expect(cutAstride).toBe(0);
+    expect(w.a.sim.traffic.bodyOff(w.B)).toBe(true);
     expect(toasts(w.cb)).toContain('Engine immobiliser: your ship is being brought to rest');
     expect(halted).toBe(0);
     expect(fastest).toBeLessThan(SUPPORT.crawl + 6);

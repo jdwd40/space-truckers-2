@@ -99,6 +99,8 @@ SupportView { units, unitsWanted,
 | `immobInS`, `immobRate`, `crawl`, `immobS` | notice, fall, crawl, lasting | 3 s, 60 a second, 40, 20 s |
 | `immobStopS` | crawling beside a patrol car is caught | 12 s |
 | `immobForceS` | a caught ship still moving is brought in | 30 s |
+
+Pulled over means the whole ship, trailers included, is off the running lanes (the #126 test): the hold stays at the crawl until the tail has followed the nose on to the strip, and the stop opens only then.
 | `immobLoseS`, `restV` | a caught ship with no patrol car near is let go; at rest | 5 s, 3 |
 | `immobAgainS` | between two uses | 180 s |
 

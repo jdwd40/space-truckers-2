@@ -16,6 +16,7 @@
  */
 import type { WorldSystem } from './multiplayer/lifecycle';
 import type { Network, Seg } from './network';
+import { PARKING } from './parking';
 import type { Patrols } from './patrols';
 import { PURSUIT, type Pursuit, type Pursuits } from './pursuit';
 import { openLanes } from './roadworks';
@@ -93,8 +94,10 @@ export interface SupportWorld {
 }
 
 const offRunning = (v: Veh) => v.lane < 0 || v.lane >= v.seg.lanes;
-/** off the running lanes and across: in the strip, not on the way to it */
-const pulledOver = (v: Veh) => offRunning(v) && Math.abs(v.lat - v.seg.laneLat(v.lane)) < 3;
+/** off the running lanes and across with its whole body: in the strip, not on the way to it and no trailer left in the lane */
+const pulledOver = (v: Veh) => offRunning(v) && Math.abs(v.lat - v.seg.laneLat(v.lane)) < 3 && bodyOff(v);
+/** all of the ship, trailers included, stands in the strip: the same test as `Traffic.bodyOff` (#126) */
+const bodyOff = (v: Veh) => { const [a, b] = v.bodyLat(); return a > v.seg.laneLat(v.seg.lanes) - PARKING.clear || b < v.seg.laneLat(-1) + PARKING.clear; };
 /** whether there is somewhere beside the running lanes here to pull over to */
 const canPullOver = (v: Veh) => v.seg.kind === 'motorway' && (v.seg.admits(v.seg.lanes, 'stop') || v.seg.auxAt(v.s, 1)?.type === 'layby');
 
