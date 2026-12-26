@@ -5,7 +5,8 @@
  * - `officer`: one human officer gives chase, with a person's reaction time, and nobody else;
  * - `backup`: the same, with the AI patrol roster on the roads as well;
  * - `none`: the officer who gave the order does not follow, and there is no roster: cameras only.
- * `npm run mp:escapes -- <first seed> <how many> [seconds after the warning]`.
+ * `npm run mp:escapes -- <first seed> <how many> [seconds after the warning]`. `PURSUIT_TRY` (JSON) tries other tuning values, and
+ * `PURSUIT_CASES` (comma list) runs only some cases.
  */
 import { PURSUIT } from '../pursuit';
 import type { Aux, Seg } from '../network';
@@ -60,7 +61,6 @@ export function chase(seed: number, mode: Case, horizon = 180) {
     lastAge = p.seen?.ageMs ?? 0;
     if (S.seg !== lastSeg) { if (S.seg.kind !== 'motorway') exits++; lastSeg = S.seg; }
     trail.push({ t, seg: S.seg, s: S.s, lane: S.lane });
-    if ((globalThis as { DEBUG_ESC?: boolean }).DEBUG_ESC && Math.floor(t) !== Math.floor(t - 1 / 30) && Math.floor(t) % 5 === 0) console.log('DBG', Math.floor(t), p.state, S.seg.road, S.seg.kind, Math.round(S.s), 'v', Math.round(S.v), 'lane', S.lane, sus.pstate, S.state, 'dist', p.seen ? Math.round(Math.hypot(S.x - p.seen.x, S.y - p.seen.y)) : -1, 'r', Math.round(a.pursuits.radius(p)), 'age', Math.round((p.seen?.ageMs ?? 0) / 1000), p.seen?.by, 'out', p.outMs, 'gapO', Math.round(Math.hypot(O.x - S.x, O.y - S.y)));
     while (trail.length > 1 && trail[1].t <= t - lag) trail.shift();
 
     // ----- the suspect: flat out, round slower ships, and off at an exit when a patrol car is close behind
@@ -96,8 +96,11 @@ export function chase(seed: number, mode: Case, horizon = 180) {
 
 if (process.argv[1]?.includes('escapes')) {
   const first = Number(process.argv[2] ?? 1), n = Number(process.argv[3] ?? 10), horizon = Number(process.argv[4] ?? 180);
+  // to try other values without a rebuild of the rules: PURSUIT_TRY='{"sightR":600}' and so on
+  if (process.env.PURSUIT_TRY) Object.assign(PURSUIT as unknown as Record<string, unknown>, JSON.parse(process.env.PURSUIT_TRY));
+  const only = process.env.PURSUIT_CASES?.split(',') as Case[] | undefined;
   console.log(`warning ${PURSUIT.warnS} s; sight ${PURSUIT.sightR}; circle ${PURSUIT.areaR0} to ${PURSUIT.areaMax} at ${PURSUIT.areaGrow} of the limit; ${PURSUIT.outS} s outside; watched ${horizon} s after the warning`);
-  for (const mode of ['officer', 'backup', 'none'] as Case[]) {
+  for (const mode of only ?? (['officer', 'backup', 'none'] as Case[])) {
     const tally: Record<string, number> = {}, times: number[] = [];
     for (let seed = first; seed < first + n; seed++) {
       const r = chase(seed, mode, horizon);

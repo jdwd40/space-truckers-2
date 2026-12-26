@@ -829,6 +829,9 @@ export class Authority {
    */
   private pursuitEnded(p: Readonly<Pursuit>, how: PursuitEnd, charge: number, v: Veh | null, stopped: boolean): void {
     if (how === 'escaped' && v) this.intel.clear(v);
+    // whoever has the stop now is told where the vehicle stands: they may be a long way off
+    const taker = stopped && v ? this.stops.records().find((r) => r.id === p.stop)?.officer : undefined;
+    if (taker && v) this.seats.get(taker)?.driver.toast(`The ${p.state === 'wanted' ? 'suspect' : 'driver'} has stopped on ${v.seg.road}: the stop is yours`, '#7ff0c0', 6000);
     const seat = p.target.kind === 'driver' ? this.seats.get(p.target.key) : null;
     if (!seat) return;
     if (!seat.ended.some((e) => e.id === p.key)) { seat.ended = [{ id: p.key, state: 'cancelled' as const, why: how }, ...seat.ended].slice(0, ARREST.endedKept); seat.rev++; }
