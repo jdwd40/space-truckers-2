@@ -1,6 +1,6 @@
 # Pursuit and escape (#69)
 
-Rules and server. Code: `src/pursuit.ts` (world system `pursuits`), wire types and the guidance line in `src/sim/pursuit.ts`, tests in `src/multiplayer/pursuit.test.ts`. The screens are a separate piece of work.
+Rules and server. Code: `src/pursuit.ts` (world system `pursuits`), wire types and the guidance line in `src/sim/pursuit.ts`, tests in `src/multiplayer/pursuit.test.ts`. The screens: `src/pursuitview.ts`, "On screen" below.
 
 A pursuit starts only from a traffic stop (#66) that ended as **refused**, and it ends only by the driver stopping, getting away, or the pursuit being dropped as stated below. Nothing here makes a warrant: an ended pursuit is over for good, and only a new refusal starts another. Nothing about a load is sent to anybody by a pursuit.
 
@@ -89,6 +89,18 @@ PursuitView { id, role: 'suspect' | 'officer', state: 'warning' | 'wanted' | 'en
 ```
 
 `pursuitLine(view)` gives the one line of guidance for either party.
+
+## On screen
+
+Wording is pure functions in `src/pursuitview.ts`. Neither party is told anything of a load.
+
+- **The driver, warned:** a card in the sat-nav banner's place with the reason, where to stop, and the seconds left, or why the clock stands still.
+- **The driver, wanted:** the level out of 5, what raised it last, how far the edge of the search area is, and what to do: leave it unseen, or stop and give up. Outside it, the seconds unseen are a number and a bar. "Give yourself up" (Y) is dimmed until the ship stands still, and says so when pressed too soon. A sound marks the warning and each new level.
+- **The officer, having warned:** the reason, the seconds left, and Call off (O).
+- **Officers on duty:** one line with the level and the last sighting's age, source and distance; a tap opens it on the map. Wanted ships stand first in the list of calls (J), and each opens a card with "Go there". A wanted ship in sight has doubled corners round it on the road.
+- **The search area** is a broken ring with a cross at the last sighting, on the sat-nav and the sector map, for both parties.
+- **A driver who is away** is marked "away" in the line, the list and the card, so an officer knows why nothing is in sight.
+- **How it ended** is shown for 6 seconds.
 
 ## Tuning (`PURSUIT`)
 

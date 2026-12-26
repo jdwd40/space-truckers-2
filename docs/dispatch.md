@@ -46,8 +46,8 @@ Wording and placement are pure functions in `src/callview.ts`; the map's part is
 
 - **On the road**, one line where the backup status stands: a new call for 8 seconds, then the officer's own call with its distance by road and the time left, or else how many calls are open. J, or a tap on it, opens the map there.
 - **On the map**, a tag under each place with its priority (P1 to P3); the officer's own is filled and starred. "Calls" in the bar, or J, opens the list: up to five, most urgent first, each with its distance by road and who is responding. A row, its number key, or a tag opens the call's card: Accept (Enter), or Hand back (X) for one's own.
-- **Accepting** closes the map and sets the sat-nav's waypoint to the scene, once. It goes when the call ends; one the officer sets instead stays.
-- **At the scene**, a card in the sat-nav banner's place: what is still missing, the progress as a number and a bar, and the time left. Arrange recovery is G and Hand back is X. A traffic stop's card comes before it, and then the call is told in the line.
+- **Accepting** closes the map and sets the sat-nav's waypoint to the scene, once. It goes when the call ends; one the officer sets instead stays, also when the page is opened afresh.
+- **At the scene**, a card in the sat-nav banner's place: what is still missing, the progress as a number and a bar, and the time left. Arrange recovery is G and Hand back is X. Once the officer's part is done, handing back takes a second press, as it gives up the credit. A traffic stop's card comes before it, and then the call is told in the line.
 - **When it is over**: "Service recorded", with the time it took.
 
 ## Saving
