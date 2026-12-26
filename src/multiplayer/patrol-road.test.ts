@@ -21,7 +21,7 @@ emptyRoads();
 const FRAME = 1 / 60;
 
 function world() {
-  const a = new Authority({ seed: 11, roadworks: false });
+  const a = new Authority({ seed: 11, roadworks: false, speeders: 0 }); // the test sets its ships' speeds itself
   a.sim.inc.spawnT = 1e9;
   const net = new LocalNet(a);
   const ca = net.connect('a1', 'ada', { station: 'kestrel', rttMs: 80, jitterMs: 10 });

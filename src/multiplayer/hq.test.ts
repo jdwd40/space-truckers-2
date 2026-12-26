@@ -359,7 +359,7 @@ describe('on duty, other drivers and reconnecting', () => {
     expect(roles(a)).toEqual([{ key: 'a1', tick: expect.any(Number), role: 'trucker', vehicle: null }]);
   });
 
-  it.each([[false], [true]])('speeding past a camera: a trucker is pulled over, an officer on duty never (on duty: %s)', (onDuty) => {
+  it.each([[false], [true]])('speeding past a camera (#65): a trucker is fined once and drives on, an officer on duty is left alone (on duty: %s)', (onDuty) => {
     const w = world();
     const { a, c, net } = w;
     toDesk(w, 'southbound');
@@ -372,10 +372,8 @@ describe('on duty, other drivers and reconnecting', () => {
     const money = d.st.money, fines = d.st.fines, warned = d.st.warned;
     let pulled = false;
     run(a, 4, () => { if (d.pstate === 'drive') { d.st.braking = false; d.st.speedSet = 5; p.v = 700; } pulled ||= d.pstate === 'pulled'; });
-    if (onDuty) {
-      expect(pulled).toBe(false);
-      expect(d.st).toMatchObject({ fines, money, warned });
-    } else expect(pulled || d.st.warned !== warned).toBe(true);
+    expect(pulled).toBe(false);
+    expect(d.st).toMatchObject(onDuty ? { fines, money, warned } : { fines: fines + 100, money: money - 100, warned });
   }, 60_000);
 });
 
