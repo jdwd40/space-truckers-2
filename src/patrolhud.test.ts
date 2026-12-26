@@ -141,6 +141,8 @@ describe('the patrol controls on a phone', () => {
       const l = recordLayout(W, H, u, banner, n);
       // a title and two lines of a small text at the least
       expect(l.room).toBeGreaterThanOrEqual(46);
+      // and with one button four rows of 10 px type, 12 high and 3 apart: the wanted card (#69), whose last row fell behind it
+      if (n === 1) expect(l.room).toBeGreaterThanOrEqual(4 * 12 + 3 * 3);
       for (const textH of [20, l.room]) {
         const box = l.box(textH), text = { x: box.x + 8, y: box.y + 8, w: l.width, h: textH }, buttons = l.buttons(box);
         expect(box.x >= 0 && box.y >= 0 && box.x + box.w <= W && box.y + box.h <= H).toBe(true);
@@ -228,5 +230,37 @@ describe('the patrol controls in the world', () => {
       net.run(seconds, frame);
       expect(ada.driver.events.filter((e) => e.kind === 'toast').map((e) => (e as { msg: string }).msg), ask.k).toEqual([why]);
     }
+  });
+});
+
+describe('an officer\'s own dispatch call (#71)', () => {
+  const call = { id: 4, type: 'collision', priority: 1, x: 100, y: 200, road: 'R', towards: null, state: 'attended', responders: [] };
+  /** a world on duty, and what it sends; `stage` of the officer's call, or null with none, and the waypoint already set */
+  function onCall(stage: 'travel' | 'act' | 'hold' | null, waypoint: { x: number; y: number } | null) {
+    G.mode = 'drive';
+    const { s, sent } = scene({ shared: true, duty: 'patrol', livery: 'patrol' }), w = s as unknown as { mp: { dispatch: unknown }; driver: { waypoint: unknown }; clk: number; followCall(): void };
+    const take = (st: typeof stage) => { w.mp.dispatch = { calls: [call], mine: st && { id: 4, stage: st, lead: true, step: '', progress: null, leftS: 0 } }; };
+    w.driver.waypoint = waypoint; Object.defineProperty(s, 'clk', { value: 10, writable: true }); take(stage);
+    return { s, sent, w, take };
+  }
+  const back = { k: 'call', do: 'handback' } as const, way = { k: 'waypoint', x: 100, y: 200 };
+
+  it('is handed back at once while there is something to do, and only by a second press once that is done', () => {
+    const a = onCall('act', null); a.s.callControl(back);
+    expect(a.sent).toEqual([back]);
+    const b = onCall('hold', null); b.s.callControl(back);
+    expect(b.sent).toEqual([]);
+    b.w.clk += 5; b.s.callControl(back); // too long after the first: asked again
+    expect(b.sent).toEqual([]);
+    b.w.clk += 1; b.s.callControl(back);
+    expect(b.sent).toEqual([back]);
+  });
+  it('sets the sat-nav once on accepting, and on a page opened afresh only when nothing is set', () => {
+    const a = onCall(null, { x: 9000, y: 9000 }); a.w.followCall(); a.take('travel'); a.w.followCall(); a.w.followCall();
+    expect(a.sent).toEqual([way]);
+    const own = onCall('travel', { x: 9000, y: 9000 }); own.w.followCall(); own.w.followCall();
+    expect(own.sent).toEqual([]);
+    const none = onCall('travel', null); none.w.followCall();
+    expect(none.sent).toEqual([way]);
   });
 });

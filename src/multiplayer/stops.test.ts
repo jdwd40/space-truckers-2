@@ -614,13 +614,17 @@ describe('review corrections', () => {
     expect(n1).toBeGreaterThan(5); expect(n2).toBeGreaterThan(5);
   }, 120_000);
 
-  it('a ship that refused and is ordered again stays engaged through the second stop', () => {
+  it('a ship that refused cannot be ordered afresh while it is warned (#69); once that is called off it can, and stays engaged through the second stop', () => {
     const w = world();
     const t = target(w, { personality: 'reckless', nerve: 0.2, guilty: true, hidden: { label: 'Blank permits ×3', qty: 3 }, value: 2500 });
     expect(send(w, w.ca, { k: 'stop', ship: t.id, dir: 'nearest' })).toBe(true);
     expect(runUntil(w, 12, () => rec(w).state === 'refused', tail(w, t))).toBe(true);
     // it thinks better of it
     Object.assign(w.a.crime.identityOf(t)!, { personality: 'nervous', guilty: false, hidden: null, value: 0 });
+    w.net.run(3.2, 1 / 30, tail(w, t));
+    expect(send(w, w.ca, { k: 'stop', ship: t.id, dir: 'nearest' })).toBe(false);
+    expect(refusal(w.ca)).toMatch(/refused already/);
+    expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
     w.net.run(3.2, 1 / 30, tail(w, t));
     expect(send(w, w.ca, { k: 'stop', ship: t.id, dir: 'nearest' })).toBe(true);
     const second = w.a.stops.openFor('a1')!;
