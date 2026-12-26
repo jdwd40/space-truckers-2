@@ -10,7 +10,8 @@ import type { OfficerInspection } from './sim/inspection';
 import { LOOKUP, type Registration } from './sim/sightings';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
 import Phaser from 'phaser';
-import { DUTY_KEY, dutyCard, dutyCardBox, dutyLayout, dutySheet, overCard, OVER_MS, pastButton, type SheetButton } from './dutyview';
+import { DUTY_KEY, dutyCard, dutyCardBox, dutyLayout, dutySheet, deskButtons, overCard, OVER_MS, type SheetButton } from './dutyview';
+import { CAREER_KEY, careerBlocks, careerLayout, lockedRow, lockSize, paginate, shortLock, type CareerButton, type Tone } from './careerview';
 import type { DutyStatement } from './sim/duty';
 import { boardStillWanted } from './boardgate';
 import { dockStockLine, emptyBoardText, landedLine } from './marketview';
@@ -81,6 +82,10 @@ export class UIScene extends Phaser.Scene {
   hqDesk: HQDesk | null = null;
   /** the duty statement on screen, if any (#72): the shifts it can show, which one and which page, and the HQ desk it lies over */
   sheet: { list: DutyStatement[] | null; at: number; page: number; desk: HQDesk | null; seen: string } | null = null;
+  /** the career page of the HQ desk, if open (#73): the desk it goes back to, and which page */
+  career: { desk: HQDesk; page: number; pages: number } | null = null;
+  /** the promotion already announced on this visit */
+  private promoSeen = '';
   /** the shift last seen under way, and one that has ended and whose statement has not been shown yet */
   private shiftSeen: number | null = null; private shiftOver = false;
   /** a shift just ended, told on the job card: since when (browser time) */
@@ -141,6 +146,7 @@ export class UIScene extends Phaser.Scene {
   private onKey(e: KeyboardEvent) {
     // (on the road the statement takes only its closing keys: the rest still drive)
     if (this.sheet && this.sheetKey(e.key.toLowerCase())) return;
+    if (this.career) { this.careerKey(e.key.toLowerCase()); return; }
     if (this.hqDesk) {
       const d = this.hqDesk, k = e.key.toLowerCase();
       const takeable = (i: number) => d.role === 'trucker' && !d.blockers.length && d.fleet[i] && !d.fleet[i].locked;
@@ -151,6 +157,7 @@ export class UIScene extends Phaser.Scene {
         else { const i = d.fleet.findIndex((f) => !f.locked); if (i >= 0) this.answerHQ({ duty: 'start', vehicle: d.fleet[i].id }); }
       }
       else if (k === 'escape' || k === 'backspace') this.answerHQ({ duty: 'leave' });
+      else if (k === CAREER_KEY) this.openCareer(d);
       else if (k === 'a' || k === 'arrowleft') bus.emit('lane', -1);
       else if (k === 'd' || k === 'arrowright') bus.emit('lane', 1);
       return;
@@ -1308,7 +1315,7 @@ export class UIScene extends Phaser.Scene {
   }
 
   // ------------------------------------------------------------------ modals
-  private closeModal() { this.board = null; this.shady = null; this.sheet = null; if (this.modal) { this.modal.destroy(true); this.modal = null; } }
+  private closeModal() { this.board = null; this.shady = null; this.sheet = null; this.career = null; if (this.modal) { this.modal.destroy(true); this.modal = null; } }
   private dim(): Phaser.GameObjects.Container {
     this.closeModal();
     const W = this.scale.width, H = this.scale.height;
@@ -1635,8 +1642,15 @@ export class UIScene extends Phaser.Scene {
         const g = this.add.graphics();
         g.fillStyle(f.locked ? 0x1a2038 : 0x14503a, 1); g.fillRoundedRect(x0 + 16 * u, y, pw - 32 * u, rowH - 8 * u, 8 * u);
         c.add(g);
-        c.add(this.txt(x0 + 28 * u, y + 8 * u, `${i + 1}  ${f.name}`, 17, f.locked ? '#8fa6d8' : '#ffffff'));
-        c.add(this.txt(x0 + 28 * u, y + 30 * u, f.locked ? `Locked: ${f.locked}` : f.role, 12, f.locked ? '#ffd27a' : '#b8ffd8', false).setWordWrapWidth(pw - 190 * u));
+        const name = this.txt(x0 + 28 * u, y + 8 * u, `${i + 1}  ${f.name}`, 17, f.locked ? '#8fa6d8' : '#ffffff'); c.add(name);
+        const line = this.txt(x0 + 28 * u, y + 30 * u, f.locked ? `Locked: ${f.locked}` : f.role, 12, f.locked ? '#ffd27a' : '#b8ffd8', false).setWordWrapWidth(pw - 190 * u); c.add(line);
+        if (f.locked) {
+          // a reason the row cannot hold is cut to a few words; the Career page and the refusal say all of it
+          const fullH = line.height, size = lockSize(u), room = pw - 56 * u;
+          if (30 * u + fullH > rowH - 8 * u) { line.setFontSize(size).setWordWrapWidth(null).setText(shortLock(f.locked)); line.setScale(Math.min(1, room / Math.max(1, line.width))); }
+          const at = lockedRow(y, rowH - 8 * u, u, name.height, fullH, line.height);
+          name.setY(at.nameY); line.setY(at.lineY);
+        }
         if (!f.locked) {
           const ok = !d.blockers.length;
           const b = this.btn(x0 + pw - 84 * u, y + (rowH - 8 * u) / 2, 120 * u, 40 * u, 'Take', 17, () => ok ? this.answerHQ({ duty: 'start', vehicle: f.id }) : this.showToast(d.blockers[0], '#ffd27a', 3500), ok ? 0x1f8a5a : 0x2a2f45, ok ? 0x7ff0c0 : EDGE);
@@ -1653,11 +1667,66 @@ export class UIScene extends Phaser.Scene {
       c.add(this.btn(x0 + pw - 24 * u - bw / 2, by, bw, 46 * u, `${hq.waysOut[1]} ▶`, 13, () => bus.emit('lane', 1)).c);
     }
     c.add(this.btn(W / 2, by, bw, 46 * u, 'Drive on', 16, () => this.answerHQ({ duty: 'leave' })).c);
-    if (d.statements?.length) {
-      const q = pastButton(W, H, y0 + ph), past = d.statements;
-      c.add(this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, 'Past shifts ▸', 16, () => this.openSheet(past)).c);
+    // under the desk: the career page, which has the room the desk does not, and the past shifts
+    const past = d.statements, under = deskButtons(W, H, y0 + ph, past?.length ? 2 : 1);
+    const low = (i: number, label: string, run: () => void) => { const q = under[i]; c.add(this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, 16, run).c); };
+    low(0, 'Career ▸', () => this.openCareer(d));
+    if (past?.length) low(1, 'Past shifts ▸', () => this.openSheet(past));
+    c.add(this.txt(W / 2, y0 + ph - 22 * u, officer ? 'Enter: end shift · C: career · A/D: way out · Esc: drive on' : '1–4: take · Enter: first available · C: career · A/D: way out · Esc: drive on', 12, '#8fa6d8', false, [0.5, 0.5]));
+    const promoted = d.career.promoted?.join() ?? '';
+    const news = !!promoted && promoted !== this.promoSeen;
+    this.promoSeen = promoted;
+    if (news) this.openCareer(d);
+  }
+
+  // ------------------------------------------------------------------ officer career (#73)
+  private openCareer(desk: HQDesk, page = 0) {
+    const W = this.scale.width, H = this.scale.height, l = careerLayout(W, H);
+    sfx.click();
+    const c = this.dim();
+    this.hqDesk = null;
+    c.add(this.panel(l.panel.x, l.panel.y, l.panel.w, l.panel.h, 0.98));
+    const text = (str: string, color: string, size: number, bold: boolean) => { const t = this.txt(0, 0, str, 14, color, bold).setFontSize(size); c.add(t); return t; };
+    text('Officer career', '#ffffff', l.font + 4, true).setPosition(l.title.x, l.title.y);
+    const colour: Record<Tone, string> = { good: '#7ff0c0', head: '#ffffff', plain: '#cfe0ff', open: '#ffffff', locked: '#8fa6d8', met: '#b8ffd8', missing: '#ffd27a' };
+    // every block is made and measured, then only this page's are shown
+    const made = careerBlocks(desk.career, desk.fleet, desk.reputation).map((b) => {
+      const mark = b.mark ? text(b.mark, colour[b.tone], l.font, true).setOrigin(1, 0) : null;
+      const t = text(b.text, colour[b.tone], b.tone === 'good' ? l.font + 4 : l.font, b.tone !== 'met' && b.tone !== 'missing' && b.tone !== 'plain').setWordWrapWidth(l.body.w - (mark ? mark.width + 8 : 0));
+      const more = b.more ? text(b.more, b.tone === 'locked' ? '#ffd27a' : '#cfe0ff', l.font, false).setWordWrapWidth(l.body.w) : null;
+      return { t, mark, more, h: t.height + (more ? more.height + 2 : 0) };
+    });
+    const pages = paginate(made.map((m) => m.h), l.body.h, 8);
+    page = clamp(page, 0, pages.length - 1);
+    let y = l.body.y;
+    made.forEach((m, i) => {
+      const on = pages[page].includes(i);
+      for (const t of [m.t, m.mark, m.more]) t?.setVisible(on);
+      if (!on) return;
+      m.t.setPosition(l.body.x, y); m.mark?.setPosition(l.body.x + l.body.w, y); m.more?.setPosition(l.body.x, y + m.t.height + 2);
+      y += m.h + 8;
+    });
+    this.career = { desk, page, pages: pages.length };
+    if (pages.length > 1) text(`Page ${page + 1} of ${pages.length}`, '#8fa6d8', l.font, false).setOrigin(1, 0).setPosition(l.body.x + l.body.w, l.title.y + 4);
+    const label: Record<CareerButton, string> = { prev: '▲ Back', next: 'More ▼', back: 'Desk' };
+    for (const k of ['prev', 'next', 'back'] as const) {
+      if (k !== 'back' && pages.length < 2) continue;
+      const q = l.buttons[k], off = (k === 'prev' && !page) || (k === 'next' && page === pages.length - 1);
+      const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label[k], 14, () => this.careerPress(k), k === 'back' ? 0x1f8a5a : off ? 0x2a2f45 : 0x1c2a52, k === 'back' ? 0x7ff0c0 : EDGE);
+      b.t.setFontSize(l.font + 1); c.add(b.c);
     }
-    c.add(this.txt(W / 2, y0 + ph - 22 * u, officer ? 'Enter: end shift · A/D: way out · Esc: drive on' : '1–4: take a vehicle · Enter: first available · A/D: way out · Esc: drive on', 12, '#8fa6d8', false, [0.5, 0.5]));
+  }
+  private careerKey(k: string) {
+    if (k === 'arrowup' || k === 'arrowleft') this.careerPress('prev');
+    else if (k === 'arrowdown' || k === 'arrowright') this.careerPress('next');
+    else if (k === 'escape' || k === 'backspace' || k === 'enter' || k === CAREER_KEY) this.careerPress('back');
+  }
+  private careerPress(k: CareerButton) {
+    const open = this.career;
+    if (!open) return;
+    if (k === 'back') { sfx.click(); this.closeModal(); this.openHQ(open.desk); return; }
+    const page = clamp(open.page + (k === 'next' ? 1 : -1), 0, open.pages - 1);
+    if (page !== open.page) this.openCareer(open.desk, page);
   }
 
   // ------------------------------------------------------------------ rig garage

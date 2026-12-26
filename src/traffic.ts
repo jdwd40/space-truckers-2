@@ -911,7 +911,9 @@ export class Traffic {
       const d0 = t.fromS - v.s;
       if (d0 < L && d0 < gap) {
         const lat2 = t.type === 'exit' ? 0 : t.type === 'merge' ? t.to.laneLat(t.side > 0 ? t.to.lanes : -1) : v.lat + t.latShift;
-        const c0 = lat2 - v.w / 2, c1 = lat2 + v.w / 2;
+        // where a lane ends at the join, the ship slides on into the next one: whoever stands there counts too (#113)
+        const lands = t.type === 'end' && !t.to.freeLat && !seg.svc ? t.to.laneLat(t.to.laneAcross(seg, v.lane, lat2)) : lat2;
+        const c0 = Math.min(lat2, lands) - v.w / 2, c1 = Math.max(lat2, lands) + v.w / 2;
         for (const o of t.to.veh) {
           if (o.s < t.toS - 1 || o === v) continue;
           const og = d0 + (o.s - o.totLen - t.toS);
