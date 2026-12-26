@@ -293,7 +293,7 @@ export class Pursuits implements WorldSystem {
     if (!p.did.speed && p.overMs >= PURSUIT.overS * 1000) { p.did.speed = true; this.rate(p, 'dangerous speed'); }
     p.shoulderMs = offRunning(v) && seg.kind === 'motorway' && !seg.auxAt(v.s, 1) && v.v > PURSUIT.shoulderV ? p.shoulderMs + ms : 0;
     if (!p.did.shoulder && p.shoulderMs >= PURSUIT.shoulderS * 1000) { p.did.shoulder = true; this.rate(p, 'driving on the hard shoulder'); }
-    if (!p.did.closed && v.v > PURSUIT.closedV && seg.blocks.some((b) => b.lane === v.lane && v.s > b.s0 && v.s < b.s1)) { p.did.closed = true; this.rate(p, 'driving through a closed lane'); }
+    if (!p.did.closed && v.v > PURSUIT.closedV && seg.blocks.some((b) => (b.inc as { kind?: string } | null)?.kind !== 'roadblock' && b.lane === v.lane && v.s > b.s0 && v.s < b.s1)) { p.did.closed = true; this.rate(p, 'driving through a closed lane'); }
     // (whatever was passed since the last step; just come onto this section, or back on the road: this step's travel)
     const from = was && was.seg === seg ? was.s : v.s - v.v * ms / 1000 - 1;
     if (v.isPlayer) for (const st of seg.stops) if (from < st.s && v.s >= st.s && st.sig.state(st.group) === 'R') { p.offences++; this.rate(p, 'a red light'); }
@@ -408,6 +408,26 @@ export class Pursuits implements WorldSystem {
     const d = this.world.drivers().find((x) => x.veh.id === ship);
     return d ? this.suspect(d.key) : this.list.find((p) => p.target.kind === 'ai' && this.ships.get(p.id)?.v.id === ship) ?? null;
   }
+  // ---------- for pursuit support (#70, src/support.ts) ----------
+
+  /** the suspect's vehicle while it is on the road */
+  vehicleOf(id: number): Veh | null { const p = this.list.find((x) => x.id === id); return p && !p.away ? this.vehicle(p) : null; }
+  /** a roadblock or the like has seen the suspect at `at` */
+  sighted(id: number, by: SeenBy, at: { x: number; y: number }): void {
+    const p = this.list.find((x) => x.id === id), v = p && this.vehicleOf(id);
+    if (p?.state === 'wanted' && v) this.sight(p, v, by, at);
+  }
+  /** a further offence while wanted, counted as a level; `why` in plain words */
+  offence(id: number, why: string): void {
+    const p = this.list.find((x) => x.id === id);
+    if (p?.state === 'wanted') { p.offences++; this.rate(p, why); }
+  }
+  /** the suspect has been brought to a stop by something other than their own choice */
+  halt(id: number): void {
+    const p = this.list.find((x) => x.id === id);
+    if (p?.state === 'wanted') this.finish(p, 'stopped');
+  }
+
   /** the ship an AI suspect drives */
   shipOf(id: number): Veh | null { return this.ships.get(id)?.v ?? null; }
   active(): readonly Pursuit[] { return this.list; }

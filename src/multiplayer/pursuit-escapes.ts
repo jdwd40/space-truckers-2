@@ -74,7 +74,7 @@ function run(seed: number, mode: Case, horizon: number, record?: Frame[]) {
   // how this officer and this suspect drive: reaction time, and how late in an exit's lane the suspect leaves
   const lag = 0.6 + rng.next() * 0.8, dive = rng.next();
   const trail: { t: number; seg: Seg; s: number; lane: number }[] = [];
-  let laneS = 0, laneO = 0, exits = 0, lastSeg = S.seg, seen = { patrol: 0, camera: 0 }, lastBy = '', lastAge = 0, wantedAt = -1;
+  let laneS = 0, laneO = 0, exits = 0, lastSeg = S.seg, seen = { patrol: 0, camera: 0, roadblock: 0 }, lastBy = '', lastAge = 0, wantedAt = -1;
   const right = (d: Driver, t: number, last: number): number => { if (d.veh.pend === null && t - last >= 0.8) { d.laneChange(1); return t; } return last; };
   const round = (d: Driver, t: number, last: number): number => {
     const p = d.veh;

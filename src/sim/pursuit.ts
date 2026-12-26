@@ -14,7 +14,28 @@ export type PursuitState = 'warning' | 'wanted' | 'ended';
  * off during the warning. `gone`: the vehicle is no longer in the world, or nobody is after it any more.
  */
 export type PursuitEnd = 'complied' | 'escaped' | 'surrendered' | 'stopped' | 'cancelled' | 'gone';
-export type SeenBy = 'patrol' | 'camera';
+export type SeenBy = 'patrol' | 'camera' | 'roadblock';
+
+/** what an officer may ask for on a pursuit (#70) */
+export const SUPPORT_DOS = ['roadblock', 'immobilise'] as const;
+export type SupportDo = typeof SUPPORT_DOS[number];
+
+/**
+ * The help on a pursuit (#70), as both parties are shown it: each is told what is coming and how long it lasts.
+ * Seconds are whole and count down.
+ */
+export interface SupportView {
+  /** AI units on this pursuit now, and how many its wanted level calls for */
+  units: number; unitsWanted: number;
+  /** a roadblock: the road and place, seconds until it is up (0 once it is), and seconds it then stands */
+  roadblock: { road: string; x: number; y: number; inS: number; leftS: number } | null;
+  /** the engine immobiliser: seconds until it takes hold (0 once it has), and seconds it then lasts */
+  immobiliser: { inS: number; leftS: number } | null;
+  /** the suspect only: the top speed the immobiliser leaves their ship now */
+  cap?: number;
+  /** an officer only: for each thing that can be asked for, null when it can be now, else why not in plain words */
+  can?: Record<SupportDo, string | null>;
+}
 
 export interface PursuitView {
   id: number;
@@ -33,6 +54,8 @@ export interface PursuitView {
    * driver is away: nothing runs then but the search area, which goes on growing
    */
   wait: string | null;
+  /** the help on it (#70); absent during the warning and once it has ended */
+  support?: SupportView;
   /** the suspect is away (their connection is lost): `area` and `seen` stay as they were, and the area goes on growing */
   away?: boolean;
   /** the search area: a circle round the last confirmed sighting, in world units, `r` to the nearest 50. Null during the warning */

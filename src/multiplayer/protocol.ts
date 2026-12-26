@@ -13,7 +13,7 @@ import { CALL_DOS, type CallDo, type CallType, type DispatchRec } from '../sim/d
 import type { DutyRec } from '../sim/duty';
 import { STOP_DIRS, type StopDir, type StopPlaceView, type StopView } from '../sim/stop';
 import { CHECKS, type CheckKind, type InspectView, type TakeOver } from '../sim/inspection';
-import type { PursuitView } from '../sim/pursuit';
+import { SUPPORT_DOS, type PursuitView, type SupportDo } from '../sim/pursuit';
 import { ROUTE_POLICIES, type RoutePolicy } from '../network';
 import { PATROL_MOVES, type PatrolMove } from '../sim/patrol';
 
@@ -114,6 +114,8 @@ export type Action =
   | { k: 'arrest' }
   /** a wanted driver gives themselves up where they stand (#69, src/sim/pursuit.ts): only at rest */
   | { k: 'surrender' }
+  /** officer-only (#70, src/support.ts): ask for a roadblock or the engine immobiliser on pursuit `id` */
+  | { k: 'support'; do: SupportDo; id: number }
   /**
    * officer-only (#71, src/sim/dispatch.ts): `accept` dispatch call `id`, `handback` the officer's own call, or `assist`
    * the stranded ship of their call (arrange its recovery). `id` is the call for `accept`; the others act on the
@@ -213,6 +215,12 @@ function parseAction(a: unknown): Action | string {
       return a.id === undefined ? { k: 'call', do: a.do as CallDo } : 'only accepting a call names one';
     }
     case 'surrender': return extra([]) ?? { k: 'surrender' };
+    case 'support': {
+      const bad = extra(['do', 'id']);
+      if (bad) return bad;
+      if (typeof a.do !== 'string' || !(SUPPORT_DOS as readonly string[]).includes(a.do)) return `support do must be one of ${SUPPORT_DOS.join(', ')}`;
+      return isInt(a.id, 1, LIMITS.maxSeq) ? { k: 'support', do: a.do as SupportDo, id: a.id } : 'support needs the id of a pursuit';
+    }
     default: return `unknown control ${String(a.k).slice(0, 20)}`;
   }
 }
@@ -377,6 +385,8 @@ export interface Snap {
   ev: EvWire[];
   /** the public colony market (#58): on joining, then only in the snapshot after it changed */
   market?: MarketWire;
+  /** police roadblocks standing now (#70): [section, from, to, closed lanes]. On joining, then only in the snapshot after they changed */
+  blocks?: [number, number, number, number[]][];
 }
 
 export interface Welcome {
