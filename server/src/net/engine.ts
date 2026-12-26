@@ -170,6 +170,8 @@ export interface Engine {
   wake(): void;
   worldMs(): number;
   drainOutcomes(): EngineOutcome[];
+  /** The books refused this officer's promotion (#73): the seat takes its standing from them again. */
+  correctOfficer(key: string, officer: NonNullable<SeatProfile["officer"]>): void;
   seatState(key: string): EngineSeatState | null;
   worldState(): EngineWorldState;
   checkpoint(): EngineCheckpoint;

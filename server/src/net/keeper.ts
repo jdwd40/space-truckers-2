@@ -15,7 +15,7 @@
 //   ledger and the contracts table, not from the checkpoint.
 // - World time stops while the server is down. A downtime catch-up, if
 //   configured, is applied once per downtime and recorded with its checkpoint.
-import { CareerError } from "../careers.ts";
+import { CareerError, type OfficerCareer } from "../careers.ts";
 import type { Persistence } from "../index.ts";
 import { SettlementError, type LedgerEntryInput, type Transition } from "../settlement.ts";
 import { WorldError, type WorldStep } from "../world.ts";
@@ -123,7 +123,7 @@ export class WorldKeeper implements WorldKeeping {
         duty = { vehicle: careers.officer.issuedVehicle, truckFuel: duty?.truckFuel ?? (typeof st["fuel"] === "number" ? st["fuel"] : 1) };
       }
       // standing, like money, is as the ledger has it (#63), and so are the officer's pay and reputation (#72)
-      const officer = { rank: careers.officer.rank, reputation: careers.officer.professionalReputation, funds: careers.officer.funds, work: this.#p.careers.work(pl.accountId) };
+      const officer = this.#officer(pl.accountId, careers.officer);
       seats.push({ ...ss, contractId, st, duty, underworld: careers.trucker.underworldReputation, officer });
     }
     const base: EngineWorldState = world ?? { v: 1, tick: 0, clk: 0, quietCarryMs: 0, signals: [], pax: [], systems: {} };
@@ -163,7 +163,21 @@ export class WorldKeeper implements WorldKeeping {
     this.stats.committed += counts.committed;
     this.stats.repeated += counts.repeated;
     this.stats.refused += counts.refused;
-    for (const [o, err] of refusals) this.#opts.onRefused?.(o, err);
+    for (const [o, err] of refusals) {
+      if (o.t === "rank") this.#restand(engine, o.key);
+      this.#opts.onRefused?.(o, err);
+    }
+  }
+
+  /** An officer's standing as the books have it. */
+  #officer(accountId: number, o: OfficerCareer) {
+    return { rank: o.rank, reputation: o.professionalReputation, funds: o.funds, work: this.#p.careers.work(accountId) };
+  }
+
+  /** The running world gave a rank the books do not bear out (#73): its seat goes back to theirs, or it would keep the vehicles. */
+  #restand(engine: Engine, key: string): void {
+    const careers = this.#p.careers.get(accountOf(key));
+    if (careers) engine.correctOfficer(key, this.#officer(careers.accountId, careers.officer));
   }
 
   saveSeat(engine: Engine, key: string): void {

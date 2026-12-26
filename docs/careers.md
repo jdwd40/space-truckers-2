@@ -48,7 +48,7 @@ What an officer has done is not stored anywhere of its own: the server reads it 
 | Captures, motorists, collisions | reputation entries `capture bonus`, `service: stranded`, `service: collision` |
 | Inspections | `incidents` rows of kind `inspection` |
 
-A promotion is the outcome `rank`, event id `rank:<account>:<rank>`, committed with the seat. It carries what the rank asks for (`needs`). In the same transaction the server checks that the rank is one above the stored one and that its own books show all of it, writes `officer_careers.rank`, and keeps an `incidents` row of kind `promotion`. A repeat changes nothing. One lost in a crash is given again at the desk. There is no database migration.
+A promotion is the outcome `rank`, event id `rank:<account>:<rank>`, committed with the seat. It carries what the rank asks for (`needs`). In the same transaction the server checks that the rank is one above the stored one and that its own books show all of it, writes `officer_careers.rank`, and keeps an `incidents` row of kind `promotion`. A repeat changes nothing. One lost in a crash is given again at the desk. One the books refuse is taken back from the running world at once, which shows the desk again as the books have it. There is no database migration.
 
 ## On the wire
 

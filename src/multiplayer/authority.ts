@@ -318,6 +318,13 @@ export class Authority {
     const o = standingFrom(from);
     seat.officer = seat.officerKnown ? { ...seat.officer, rank: Math.max(seat.officer.rank, o.rank) } : o; seat.officerKnown = true;
   }
+  /** the books refused this officer's promotion: the seat goes back to what they hold, and so does the desk it is at (#73) */
+  correctOfficer(key: string, from: OfficerStanding): void {
+    const seat = this.seats.get(key);
+    if (!seat) return;
+    seat.officer = standingFrom(from); seat.promoted = []; seat.rev++;
+    if (seat.driver.pstate === 'hq') seat.ev.push({ kind: 'hqDesk', desk: this.desk(seat) });
+  }
   /** a seat as the duty books see it (#72) */
   private account(s: Seat): DutyAccount { return { key: s.key, book: s.book, standing: s.officer, counted: s.counted, onDuty: !!s.driver.duty, connected: s.connected }; }
   /** every seat, connected or not */
