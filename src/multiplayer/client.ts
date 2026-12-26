@@ -326,6 +326,7 @@ export class NetClient {
     this.snapMode = snap.me.st.mode;
     // sent only when it changes, like the route: kept even from a snapshot skipped over
     if (snap.market) this.market = snap.market;
+    if (snap.me.underworld) this.underworld = snap.me.underworld;
     for (const e of snap.ev) { const s = this.event(e); if (s) this.driver.events.push(s); }
     // what a ship looks like is sent once, when it first comes into view: keep it even from a snapshot skipped over
     for (const m of snap.meta) this.meta.set(m[0], m);
@@ -392,7 +393,6 @@ export class NetClient {
       if (st.mode !== 'title') st.mode = me.st.mode;
     }
     this.authorityMode = me.st.mode;
-    if (me.underworld) this.underworld = me.underworld;
     st.money = me.st.money; st.earned = me.st.earned; st.deliveries = me.st.deliveries; st.fuel = me.st.fuel;
     st.job = me.st.job as Job | null; st.fines = me.st.fines; st.warned = me.st.warned; st.pax = me.st.pax; st.paxFrom = me.st.paxFrom;
     Object.assign(st.up, me.st.up);

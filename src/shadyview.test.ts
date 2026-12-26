@@ -106,6 +106,17 @@ describe('taking one', () => {
     expect((ada.lastBoard!.illegal ?? []).concat(ada.lastBoard!.jobs).some((j) => j.id === id)).toBe(false);
   });
 
+  it('keeps a change of standing that came in a snapshot the page skipped over', () => {
+    const authority = new Authority({ seed: 11, populate: false }), net = new LocalNet(authority);
+    const ada = net.connect('a1', 'ada', { rttMs: 20, station: 'harbor' });
+    net.run(1);
+    expect(ada.underworld?.standing).toBe(0);
+    // sent once, in the first snapshot after the change; the page then stands still while many more arrive
+    authority.seat('a1')!.standing = 12;
+    net.run(1, 1);
+    expect(ada.underworld).toEqual({ standing: 12, contacts: [{ id: 'moth', name: 'Moth', station: 'vesta' }] });
+  });
+
   it('sends illegal: true for an illegal job only, and the authority gives it to its driver', () => {
     const s = new WorldScene(), sent: unknown[] = [];
     Object.defineProperty(s, 'mp', { value: { control: (a: unknown) => sent.push(a) }, writable: true, configurable: true });
