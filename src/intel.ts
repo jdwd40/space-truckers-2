@@ -36,7 +36,7 @@ const FIRMS = ['Longreach Haulage', 'Farside Freight', 'Nine Moons Carriers', 'T
 const WINDOW = 60;
 
 /** a driver's own ship, as this system needs it */
-export interface IntelDriver { key: string; name: string; veh: Veh; road: boolean; officer: boolean; illegal: boolean; dest: string | null }
+export interface IntelDriver { key: string; name: string; veh: Veh; road: boolean; officer: boolean; dest: string | null }
 export interface IntelWorld {
   net: Network; traffic: Traffic; hauliers: Hauliers; crime: Crime;
   officers(): Officer[];
@@ -157,23 +157,25 @@ export class Intel implements WorldSystem {
   // ---------- reports ----------
 
   /**
-   * Somebody reports a ship. Half the reports are about a ship with something to hide and half about one without, so a
-   * report is worth following up and proves nothing. Every draw is made whichever it is.
+   * Somebody reports a ship. A human driver is as likely to be reported as any one ship on the road, and what they
+   * carry is not known here: a report shows by its colour that it is about a human, so it must not say more. Of the
+   * reports about AI ships half are about one with something to hide and half about one without, so a report is worth
+   * following up and proves nothing. Every draw is made whichever it is.
    */
   private tip(now: number): void {
     const { traffic, crime } = this.world, drivers = this.world.drivers();
-    const guilty: { v: Veh; dest: string | null }[] = [], honest: typeof guilty = [];
+    const guilty: { v: Veh; dest: string | null }[] = [], honest: typeof guilty = [], humans: typeof guilty = [];
     const lately = new Set([...this.open, ...this.due.map((d) => d.s)].filter((s) => s.source === 'report').map((s) => s.ship));
     for (const v of traffic.vs) {
       if (v.dead || v.state !== 'drive' || v.seg.kind !== 'motorway' || lately.has(v)) continue;
       const d = v.isPlayer ? drivers.find((x) => x.veh === v) : undefined;
       if (v.isPlayer ? !d || !d.road || d.officer : !isKind(v.type)) continue;
-      const bad = d ? d.illegal : crime.identityOf(v)?.guilty ?? false;
-      (bad ? guilty : honest).push({ v, dest: d ? d.dest : v.dest });
+      (d ? humans : crime.identityOf(v)?.guilty ? guilty : honest).push({ v, dest: d ? d.dest : v.dest });
     }
+    const all = humans.length + guilty.length + honest.length, human = this.unit() * all < humans.length;
     const first = this.unit() < INTEL.tipGuilty, at = this.unit(), late = this.between(INTEL.tipLateS) * 1000;
     const named = this.unit() < INTEL.destGiven, right = this.unit() < INTEL.destRight, other = this.unit();
-    const pool = (first ? guilty : honest).length ? (first ? guilty : honest) : first ? honest : guilty;
+    const pool = human ? humans : (first ? guilty : honest).length ? (first ? guilty : honest) : first ? honest : guilty;
     if (!pool.length) return;
     const { v, dest } = pool[Math.floor(at * pool.length)], seg = v.seg, where = this.world.net.describeCarriageway(seg);
     const s = Math.min(seg.len, Math.round(v.s / SIGHTING.roundTo) * SIGHTING.roundTo), p = seg.path.at(s);
