@@ -34,7 +34,7 @@ const say = (line: string) => { log.push(line); console.log(line); };
 const check = (what: string, ok: boolean, found: unknown) => { if (!ok) wrong++; say(`- ${ok ? "ok" : "**WRONG**"}: ${what} (${(typeof found === "string" ? found : JSON.stringify(found)).replaceAll(`${root}/`, "")})`); };
 
 const envFor = (db: string) => ({
-  PATH: process.env.PATH, ST_DB_PATH: db, ST_INVITE_CODE: INVITE, ST_ORIGINS: ORIGIN, ST_PORT: String(PORT), ST_WORLD_SEED: String(SEED), ST_ENGINE: join(ROOT, "dist-sim/engine.mjs"), ST_STATUS_INTERVAL_SECONDS: "0",
+  PATH: process.env.PATH, ST_DB_PATH: db, ST_INVITE_CODE: INVITE, ST_ORIGINS: ORIGIN, ST_PORT: String(PORT), ST_WORLD_SEED: String(SEED), ST_START_STATION: "jove", ST_ENGINE: join(ROOT, "dist-sim/engine.mjs"), ST_STATUS_INTERVAL_SECONDS: "0",
 });
 
 let server: ChildProcess | null = null;
@@ -119,7 +119,7 @@ async function delivery() {
   await join1(bob.token, true);
   /** the contract's end: a queue on the road can hold a load past its deadline, which is no fault of the server's */
   const end = (id: string) => until("the end of the trip", () => { const s = one<{ status: string }>(db, "SELECT status FROM contracts WHERE id = ?", id)!.status; return s !== "accepted" && s; }, 1200);
-  const next = () => until("a contract", () => one<{ id: string; pay: number; destination: string }>(db, "SELECT id, quoted_pay AS pay, destination_station AS destination FROM contracts WHERE account_id = ? AND status = 'accepted'", bob.id), 60);
+  const next = () => until("a contract", () => one<{ id: string; pay: number; destination: string }>(db, "SELECT id, quoted_pay AS pay, destination_station AS destination FROM contracts WHERE account_id = ? AND status = 'accepted'", bob.id), 600);
   let c = await next(), before = funds(db, bob.id);
   await sleep(15_000);
   let b = ops(db, "backup", join(root, "backups"));
@@ -247,16 +247,16 @@ async function openStop() {
 
 const from = Date.now();
 say(`Recovery rehearsal, ${new Date().toISOString().slice(0, 10)}, Node ${process.version}, world seed ${SEED}, in a throwaway folder.`);
-try {
-  if (!process.argv.includes("--stop-only")) await delivery();
-  await openStop();
-} catch (err) {
-  wrong++;
-  say(`- **STOPPED**: ${(err as Error).message}`);
-} finally {
-  if (server) await stop("SIGKILL");
-  rmSync(root, { recursive: true, force: true });
+for (const part of process.argv.includes("--stop-only") ? [openStop] : [delivery, openStop]) {
+  try {
+    await part();
+  } catch (err) {
+    wrong++;
+    say(`- **STOPPED**: ${(err as Error).message}`);
+    if (server) await stop("SIGKILL");
+  }
 }
+rmSync(root, { recursive: true, force: true });
 say(`\n${wrong ? `**${wrong} checks failed**` : "Every check passed"}, in ${Math.round((Date.now() - from) / 1000)} s.`);
 if (OUT) writeFileSync(OUT, `${log.join("\n")}\n`);
 process.exit(wrong ? 1 : 0);

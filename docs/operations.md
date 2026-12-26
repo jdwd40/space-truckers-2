@@ -103,7 +103,7 @@ systemctl start space-truckers
 
 ### Proposed budgets
 
-(with the figures)
+These come with the figures. Until then [ADR 0002](adr/0002-persistent-world.md) sets the targets: with 8 drivers, p99 tick under 20 ms and memory under the service's limit; under 1% of a core while quiet; and a wake under 5 s. The `MemoryMax` in the example service is a placeholder, not a measured need.
 
 ### When a limit is reached
 
@@ -120,7 +120,25 @@ systemctl start space-truckers
 
 `npm run server:rehearse` repeats it in a few minutes, in a throwaway folder, with the real server process and the commands above. It exits with 1 if anything is wrong.
 
-(result)
+Result on 26 December 2026 (Node 26.7, world seed 5): **every check passed**, in 269 s.
+
+| Case | What was done | What was found |
+| --- | --- | --- |
+| Backup | Taken from the running server with a load on the road | Passed its check; a restore beside the running server was refused |
+| Killed just after a delivery | `SIGKILL` once the delivery was in the database, then a restart | Paid once; the driver came back docked at the destination with the pay; no world time lost |
+| Restore to before the delivery | Server stopped, backup restored, server started | Clock back at the backup's 10.2 s; delivery and pay gone together; the driver carried on with the same load and was paid once |
+| Killed with a stop open | `SIGKILL` with an officer holding a truck whose illegal load had been found, then a restart | The stop was still open; both came back; the arrest settled the contract, the fine and the bonus together |
+| Killed just after the arrest | `SIGKILL`, then a restart and a second attempt to arrest | The stop did not come back; nothing was fined or paid again |
+| Restore to before the arrest | Backup restored | Stop open again, fine and bonus gone; arresting again gave the same fine |
+
+After every kill, stop and restore, the database was opened as a start would open it (file, references, every balance against the ledger), and each colony's reserved, incoming and claimed stock was compared with the open contracts.
+
+What it does not cover:
+
+- The open stop is staged: the script writes the two parked ships and the found cargo into the saved world, because scripted drivers do not play officers. The server, the kills, the arrest and the restore are real.
+- The worlds were minutes old, with no AI load under way. The same stock check was run separately on 79 saves of a world aged up to four hours, with up to 8 AI loads open, and found nothing wrong.
+- The process was killed, not the machine: a power cut, a full disk and a lost disk were not rehearsed.
+- It ran on a development machine, not under systemd.
 
 ## Not done, and not to be assumed
 
