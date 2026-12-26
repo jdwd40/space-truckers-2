@@ -386,6 +386,7 @@ export class NetClient {
     if (!snap.me.duty) this.intel = null;
     if (snap.me.inspect !== undefined) this.inspect = snap.me.inspect;
     if (snap.me.statement) this.statement = snap.me.statement;
+    if (snap.me.pursuit) this.pursuit = snap.me.pursuit;
     for (const e of snap.ev) { const s = this.event(e); if (s) this.driver.events.push(s); }
     // what a ship looks like is sent once, when it first comes into view: keep it even from a snapshot skipped over
     for (const m of snap.meta) this.meta.set(m[0], m);
@@ -463,7 +464,6 @@ export class NetClient {
     this.backup = me.backup ?? null;
     // a driver ordered to stop may use the hard shoulder (#66); nobody else's ship is touched
     // so may one who is warned or wanted (#69): it is where they stop to end it
-    if (me.pursuit) this.pursuit = me.pursuit;
     const stop = me.stop ?? null;
     const ordered = (!!stop && stop.role === 'driver' && (stop.state === 'ordered' || stop.state === 'complying' || stop.state === 'stopped'))
       || this.pursuit.some((p) => p.role === 'suspect' && p.state !== 'ended');

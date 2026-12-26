@@ -283,6 +283,24 @@ describe('the wanted level', () => {
   }, 240_000);
 });
 
+describe('what the clients are sent', () => {
+  it('is kept from a snapshot skipped over: several arriving in one frame lose no change', () => {
+    const w = world();
+    wanted(w);
+    officerAway(w);
+    put(w.bob.driver, w.seg, w.B.s, 1, 0, 0); w.bob.driver.st.braking = true;
+    w.net.run(1);
+    w.cb.control({ k: 'surrender' });
+    // frames a second long: each takes in many snapshots, and only one of them carried the change
+    w.net.run(3, 1);
+    expect(w.cb.pursuit).toMatchObject([{ role: 'suspect', state: 'ended', end: 'surrendered' }]);
+    expect(w.ca.pursuit).toMatchObject([{ role: 'officer', state: 'ended', end: 'surrendered' }]);
+    w.net.run(PURSUIT.shownS + 2, 1);
+    expect(w.cb.pursuit).toEqual([]);
+    expect(w.ca.pursuit).toEqual([]);
+  }, 120_000);
+});
+
 describe('the search area', () => {
   it('is a circle round the last confirmed sighting: a patrol in sight keeps it on the suspect, out of sight it grows and stops', () => {
     const w = world();
