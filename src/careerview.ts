@@ -65,3 +65,24 @@ export function careerLayout(W: number, H: number): CareerLayout {
     buttons: { prev: button(0), next: button(1), back: button(2) },
   };
 }
+
+/** a locked vehicle's reason in a few words, for a desk row too small for the whole of it: "Locked: Sergeant, reputation 35" */
+export function shortLock(locked: string): string {
+  const rank = /needs rank (.+?) \(/.exec(locked)?.[1], rep = /needs professional reputation (\d+)/.exec(locked)?.[1];
+  const what = [rank, rep && `reputation ${rep}`].filter(Boolean).join(', ');
+  return what ? `Locked: ${what}` : 'Locked';
+}
+
+/** the size of that line: the desk's small print, and never under 12 px */
+export const lockSize = (u: number): number => Math.max(12, Math.round(12 * u));
+
+/**
+ * Where a locked row of the desk puts its name and reason, in a row `h` high from `top`. The whole reason stays in its
+ * usual place (30 units down) while it ends inside the row; otherwise the short line goes under the name, the two
+ * centred in the row.
+ */
+export function lockedRow(top: number, h: number, u: number, nameH: number, fullH: number, shortH: number): { short: boolean; nameY: number; lineY: number } {
+  if (30 * u + fullH <= h) return { short: false, nameY: top + 8 * u, lineY: top + 30 * u };
+  const nameY = top + Math.max(0, (h - nameH - shortH) / 2);
+  return { short: true, nameY, lineY: nameY + nameH };
+}

@@ -5,7 +5,7 @@ vi.mock('phaser', async () => (await import('./test-phaser')).phaserStub);
 vi.mock('./radio', () => ({ radio: {} }));
 vi.mock('./audio', () => ({ sfx: { click() {} } }));
 
-import { careerBlocks, careerLayout, goalLine, paginate } from './careerview';
+import { careerBlocks, careerLayout, goalLine, lockedRow, lockSize, paginate, shortLock } from './careerview';
 import type { Rect } from './dutyview';
 import { careerOf, newWork, promotion } from './sim/career';
 import { fleetFor, type OfficerStanding } from './sim/fleet';
@@ -35,6 +35,14 @@ describe('what is said', () => {
     for (const [i, f] of fleet.entries()) if (f.locked) expect(cars[i].more).toBe(`${f.ability}\nLocked: ${f.locked}`);
   });
 
+  it('cuts a reason to a few words for the desk, naming only what is missing', () => {
+    const lock = (o: Partial<OfficerStanding>, id: string) => shortLock(fleetFor(officer(o)).find((f) => f.id === id)!.locked!);
+    expect(lock({}, 'inspection')).toBe('Locked: Sergeant, reputation 35');
+    expect(lock({ rank: 3, reputation: 3 }, 'inspection')).toBe('Locked: reputation 35');
+    expect(lock({ rank: 0, reputation: 90 }, 'heavy')).toBe('Locked: Inspector');
+    expect(lock({}, 'interceptor')).toBe('Locked: Senior Patrol Officer, reputation 15');
+  });
+
   it('announces a promotion first, and has no goals left at the top', () => {
     const o = officer({ rank: 1 });
     expect(careerBlocks({ ...careerOf(o), promoted: ['Patrol Officer'] }, fleetFor(o), 4)[0]).toMatchObject({ text: '★ Promoted to Patrol Officer', tone: 'good' });
@@ -59,6 +67,20 @@ describe('layout', () => {
     }
     // room for the tallest block: a locked vehicle, four lines of it
     expect(l.body.h).toBeGreaterThanOrEqual(5 * (l.font + 6));
+  });
+
+  it.each(SIZES)('keeps a locked row of the desk inside its row on %i×%i', (W, H) => {
+    // the desk's own sizes (openHQ): a row of 60 units with 8 between, its name at 17
+    const u = Math.max(0.55, Math.min(1.6, Math.min(W / 1280, H / 720))), h = 52 * u, line = (size: number) => Math.ceil(size * 1.2);
+    for (const reasonLines of [1, 2, 3]) {
+      const nameH = line(Math.round(17 * u)), fullH = reasonLines * line(Math.round(12 * u));
+      const short = 30 * u + fullH > h, at = lockedRow(100, h, u, nameH, fullH, short ? line(lockSize(u)) : fullH);
+      expect(at.short).toBe(short);
+      expect(at.nameY).toBeGreaterThanOrEqual(100);
+      expect(at.lineY).toBeGreaterThanOrEqual(at.nameY + nameH - 1);
+      expect(at.lineY + (short ? line(lockSize(u)) : fullH)).toBeLessThanOrEqual(100 + h + 1);
+    }
+    expect(lockSize(u)).toBeGreaterThanOrEqual(12);
   });
 
   it('puts every block on one page, in order, and no page over its room', () => {

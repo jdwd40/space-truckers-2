@@ -11,7 +11,7 @@ import { LOOKUP, type Registration } from './sim/sightings';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
 import Phaser from 'phaser';
 import { DUTY_KEY, dutyCard, dutyCardBox, dutyLayout, dutySheet, deskButtons, overCard, OVER_MS, type SheetButton } from './dutyview';
-import { CAREER_KEY, careerBlocks, careerLayout, paginate, type CareerButton, type Tone } from './careerview';
+import { CAREER_KEY, careerBlocks, careerLayout, lockedRow, lockSize, paginate, shortLock, type CareerButton, type Tone } from './careerview';
 import type { DutyStatement } from './sim/duty';
 import { boardStillWanted } from './boardgate';
 import { dockStockLine, emptyBoardText, landedLine } from './marketview';
@@ -1642,8 +1642,15 @@ export class UIScene extends Phaser.Scene {
         const g = this.add.graphics();
         g.fillStyle(f.locked ? 0x1a2038 : 0x14503a, 1); g.fillRoundedRect(x0 + 16 * u, y, pw - 32 * u, rowH - 8 * u, 8 * u);
         c.add(g);
-        c.add(this.txt(x0 + 28 * u, y + 8 * u, `${i + 1}  ${f.name}`, 17, f.locked ? '#8fa6d8' : '#ffffff'));
-        c.add(this.txt(x0 + 28 * u, y + 30 * u, f.locked ? `Locked: ${f.locked}` : f.role, 12, f.locked ? '#ffd27a' : '#b8ffd8', false).setWordWrapWidth(pw - 190 * u));
+        const name = this.txt(x0 + 28 * u, y + 8 * u, `${i + 1}  ${f.name}`, 17, f.locked ? '#8fa6d8' : '#ffffff'); c.add(name);
+        const line = this.txt(x0 + 28 * u, y + 30 * u, f.locked ? `Locked: ${f.locked}` : f.role, 12, f.locked ? '#ffd27a' : '#b8ffd8', false).setWordWrapWidth(pw - 190 * u); c.add(line);
+        if (f.locked) {
+          // a reason the row cannot hold is cut to a few words; the Career page and the refusal say all of it
+          const fullH = line.height, size = lockSize(u), room = pw - 56 * u;
+          if (30 * u + fullH > rowH - 8 * u) { line.setFontSize(size).setWordWrapWidth(null).setText(shortLock(f.locked)); line.setScale(Math.min(1, room / Math.max(1, line.width))); }
+          const at = lockedRow(y, rowH - 8 * u, u, name.height, fullH, line.height);
+          name.setY(at.nameY); line.setY(at.lineY);
+        }
         if (!f.locked) {
           const ok = !d.blockers.length;
           const b = this.btn(x0 + pw - 84 * u, y + (rowH - 8 * u) / 2, 120 * u, 40 * u, 'Take', 17, () => ok ? this.answerHQ({ duty: 'start', vehicle: f.id }) : this.showToast(d.blockers[0], '#ffd27a', 3500), ok ? 0x1f8a5a : 0x2a2f45, ok ? 0x7ff0c0 : EDGE);
