@@ -1,5 +1,6 @@
 import { boardLayout } from './boardlayout';
 import { CARD_EXTRA, MARK, REVIEW, TAKE_DELAY, cardLine, listLayout, mayTake, reviewLayout, reviewLines, riskText, sourceText, standingLine, standingNews, stripText } from './shadyview';
+import { GIVE_UP_KEY, GIVE_YES_KEY, giveRow, giveTextWidth, giveUpBox, giveUpLines } from './giveup';
 import type { UnderworldRec } from './multiplayer/protocol';
 import { backupButton, backupLine } from './sim/backup';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
@@ -51,6 +52,9 @@ export class UIScene extends Phaser.Scene {
   limitG!: Phaser.GameObjects.Graphics; limitT!: Phaser.GameObjects.Text;
   speedT!: Phaser.GameObjects.Text;
   moneyT!: Phaser.GameObjects.Text; rankT!: Phaser.GameObjects.Text; rankBar!: Phaser.GameObjects.Graphics;
+  /** giving a job up (#104): the card's row and its press area, and the confirmation while it is open */
+  private giveT!: Phaser.GameObjects.Text; private giveZ!: Phaser.GameObjects.Zone;
+  private giveAsk: { key: string; /** when it was first drawn (browser time) */ shown: number | null; box: Phaser.GameObjects.Container } | null = null;
   jobT!: Phaser.GameObjects.Text; jobSub!: Phaser.GameObjects.Text; jobG!: Phaser.GameObjects.Graphics;
   paxG!: Phaser.GameObjects.Graphics; paxT!: Phaser.GameObjects.Text; paxSub!: Phaser.GameObjects.Text;
   fuelBar!: Phaser.GameObjects.Graphics; fuelT!: Phaser.GameObjects.Text;
@@ -144,6 +148,14 @@ export class UIScene extends Phaser.Scene {
       return;
     }
     if (this.shady) { this.shadyKey(k, e.timeStamp); return; }
+    // the question about giving up a job takes its own keys; driving keys still drive
+    // a key held down must not open and shut the question over and over
+    if (e.repeat && k === GIVE_UP_KEY) return;
+    if (this.giveAsk) {
+      if (k === GIVE_YES_KEY) { this.giveUp(e.timeStamp); return; }
+      if (k === 'n' || k === 'escape' || k === 'backspace' || k === 'enter' || k === GIVE_UP_KEY) { this.closeGiveUp(); return; }
+    }
+    if (k === GIVE_UP_KEY && this.mayGiveUp()) { this.askGiveUp(); return; }
     if (k === 'escape' || k === 'p') { this.togglePause(); return; }
     if (this.board) { this.boardKey(k); return; }
     if (this.modal) {
@@ -175,6 +187,43 @@ export class UIScene extends Phaser.Scene {
   /** the sector map opens over the drive only (not the title, job board, garage or pause menu) */
   private openSectorMap() { if (!this.modal && this.world.openSectorMap()) sfx.click(); }
   private toggleMute() { G.muted = !G.muted; sfx.setMuted(G.muted); this.last.mute = ''; if (G.muted) radio.cancelSpeech(); }
+  // ------------------------------------------------------------------ giving up a job (#104)
+  private mayGiveUp(): boolean { return !!this.world.mp && !!G.job && G.mode === 'drive' && !this.modal && !this.quoteOpen && !this.world.sectorOpen; }
+  private askGiveUp() {
+    const job = G.job;
+    if (this.giveAsk || !job || !this.mayGiveUp()) return;
+    sfx.click();
+    const W = this.scale.width, H = this.scale.height, u = this.u, box = this.add.container(0, 0);
+    const words = this.txt(0, 0, ['Give up this job?', ...giveUpLines(job, this.world.mp!.underworld?.standing ?? 0)].join('\n'), 14, '#ffffff', false)
+      .setFontSize(Math.max(12, Math.round(15 * u))).setLineSpacing(3).setWordWrapWidth(giveTextWidth(W, H, u));
+    const l = giveUpBox(W, H, u, words.height);
+    const bg = this.add.graphics();
+    bg.fillStyle(PANEL, 0.98); bg.fillRoundedRect(l.panel.x, l.panel.y, l.panel.w, l.panel.h, 12);
+    bg.lineStyle(2, 0xff6b6b, 1); bg.strokeRoundedRect(l.panel.x, l.panel.y, l.panel.w, l.panel.h, 12);
+    // presses on the panel stop here: nothing under it is meant
+    bg.setInteractive(new Phaser.Geom.Rectangle(l.panel.x, l.panel.y, l.panel.w, l.panel.h), Phaser.Geom.Rectangle.Contains);
+    box.add([bg, words.setPosition(l.text.x, l.text.y)]);
+    const keys = !patrolCompact(W, H);
+    const add = (q: Rect, label: string, run: (t: number) => void, fill: number, stroke: number) => {
+      const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, 15, () => run(this.input.activePointer.downTime), fill, stroke);
+      b.t.setFontSize(14); box.add(b.c);
+    };
+    add(l.keep, keys ? 'Keep job  (Esc)' : 'Keep job', () => this.closeGiveUp(), 0x1f8a5a, 0x7ff0c0);
+    add(l.give, keys ? `Give up  (${GIVE_YES_KEY.toUpperCase()})` : 'Give up', (t) => this.giveUp(t), 0x5a1f28, 0xff6b6b);
+    this.root.add(box);
+    const ask = this.giveAsk = { key: `${job.id}:${job.stage}`, shown: null as number | null, box };
+    this.whenDrawn((at) => { ask.shown = at; });
+  }
+  private closeGiveUp() { this.giveAsk?.box.destroy(true); this.giveAsk = null; }
+  /** `pressed`: when the finger or key went down. Taken only once the question has been on screen long enough to read */
+  private giveUp(pressed: number) {
+    const job = G.job;
+    if (!this.giveAsk || !job || !mayTake(this.giveAsk.shown, pressed)) return;
+    sfx.click();
+    this.closeGiveUp();
+    this.world.giveUpJob(job.stage !== 'pickup');
+  }
+
   // ------------------------------------------------------------------ pause
   /** freeze gameplay (the world scene skips its update while G.paused) and show the pause menu; call again to resume */
   togglePause() {
@@ -237,6 +286,12 @@ export class UIScene extends Phaser.Scene {
     this.jobG = this.add.graphics(); R.add(this.jobG);
     this.jobT = this.txt(30 * u, 104 * u, '', 17, '#ffffff'); R.add(this.jobT);
     this.jobSub = this.txt(30 * u, 128 * u, '', 14, '#bcd2ff', false); this.jobSub.setLineSpacing(4 * u); R.add(this.jobSub);
+    this.giveAsk = null;
+    // in multiplayer the whole job card opens the question; nothing is given up without the answer
+    this.giveT = this.txt(30 * u, 0, '', 14, '#ffb4a0').setFontSize(Math.max(11, Math.round(14 * u))).setVisible(false); R.add(this.giveT);
+    this.giveZ = this.add.zone(14 * u, 94 * u, 300 * u, 104 * u).setOrigin(0).setInteractive(); this.giveZ.input!.enabled = false;
+    this.giveZ.on('pointerdown', (_p: unknown, _x: unknown, _y: unknown, ev: Phaser.Types.Input.EventData) => { ev?.stopPropagation?.(); sfx.init(); this.askGiveUp(); });
+    R.add(this.giveZ);
     this.paxG = this.add.graphics(); R.add(this.paxG);
     this.paxT = this.txt(30 * u, 0, '', 15, '#ffffff'); R.add(this.paxT);
     this.paxSub = this.txt(30 * u, 0, '', 13, '#bcd2ff', false); R.add(this.paxSub);
@@ -699,7 +754,14 @@ export class UIScene extends Phaser.Scene {
       this.last.job = jkey;
       this.jobG.clear();
       // an illegal load says so, and what its papers say (#63); a favour then takes the bonus line's place
-      const shady = job?.illegal, h = (job ? 104 : 54) * u + (shady ? CARD_EXTRA * u : fav ? 22 * u : 0);
+      const shady = job?.illegal, give = job && w.mp ? giveRow(u) : 0, h = (job ? 104 : 54) * u + (shady ? CARD_EXTRA * u : fav ? 22 * u : 0) + give;
+      this.giveT.setVisible(!!give);
+      this.giveZ.input!.enabled = !!give;
+      if (give) {
+        this.giveT.setText(patrolCompact(this.scale.width, this.scale.height) ? '✕ Tap to give up' : `✕ Give up job  (${GIVE_UP_KEY.toUpperCase()})`);
+        this.giveT.setY(94 * u + h - give);
+        this.giveZ.setSize(300 * u, h); this.giveZ.input!.hitArea.setSize(300 * u, h);
+      }
       this.jobG.fillStyle(0x000000, 0.25); this.jobG.fillRoundedRect(17 * u, 98 * u, 300 * u, h, 12 * u);
       this.jobG.fillStyle(PANEL, 0.88); this.jobG.fillRoundedRect(14 * u, 94 * u, 300 * u, h, 12 * u);
       this.jobG.lineStyle(2 * u, job ? 0xffd23c : EDGE, 0.9); this.jobG.strokeRoundedRect(14 * u, 94 * u, 300 * u, h, 12 * u);
@@ -716,14 +778,14 @@ export class UIScene extends Phaser.Scene {
       }
     }
     // passengers card, tucked under the job card
-    const pk = `${G.pax}:${job ? 1 : 0}${job?.illegal ? 'i' : ''}:${G.mode}:${w.pstate}:${G.pax > 0 ? w.nextStationName() : ''}`;
+    const pk = `${G.pax}:${job ? 1 : 0}${w.mp ? 'm' : ''}${job?.illegal ? 'i' : ''}:${G.mode}:${w.pstate}:${G.pax > 0 ? w.nextStationName() : ''}`;
     if (this.last.pax !== pk) {
       this.last.pax = pk;
       this.paxG.clear();
       const show = G.mode === 'drive' && (G.pax > 0 || w.pstate === 'parked');
       this.paxT.setVisible(show); this.paxSub.setVisible(show);
       if (show) {
-        const y = (94 + (job ? 104 : 54) + (job?.illegal ? CARD_EXTRA : 0) + 8) * u, h = 56 * u;
+        const y = (94 + (job ? 104 : 54) + (job?.illegal ? CARD_EXTRA : 0) + 8) * u + (job && w.mp ? giveRow(u) : 0), h = 56 * u;
         this.paxG.fillStyle(0x000000, 0.25); this.paxG.fillRoundedRect(17 * u, y + 4 * u, 300 * u, h, 12 * u);
         this.paxG.fillStyle(PANEL, 0.88); this.paxG.fillRoundedRect(14 * u, y, 300 * u, h, 12 * u);
         this.paxG.lineStyle(2 * u, G.pax > 0 ? 0x7ff0c0 : EDGE, 0.9); this.paxG.strokeRoundedRect(14 * u, y, 300 * u, h, 12 * u);
@@ -732,6 +794,11 @@ export class UIScene extends Phaser.Scene {
         this.paxT.setPosition(30 * u, y + 9 * u).setText(G.pax > 0 ? `Passengers ${G.pax}/${PAX_MAX}` : 'No passengers aboard');
         this.paxSub.setPosition(30 * u, y + 31 * u).setText(G.pax > 0 ? `Drop at next station: ${w.nextStationName()} · ${money(G.pax * PAX_PAY)} on arrival` : `Hitch-hikers at lay-bys pay ${money(PAX_PAY)} each`);
       }
+    }
+    // the question about giving up follows the job: gone with it, and asked afresh if the load goes aboard
+    if (this.giveAsk) {
+      if (!job || !this.mayGiveUp()) this.closeGiveUp();
+      else if (this.giveAsk.key !== `${job.id}:${job.stage}`) { this.closeGiveUp(); this.askGiveUp(); }
     }
     // fuel
     const fk = Math.round(G.fuel * 200) + (w.pstate === 'fuel' ? 'f' : '');
