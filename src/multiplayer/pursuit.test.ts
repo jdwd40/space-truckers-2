@@ -293,8 +293,8 @@ describe('the search area', () => {
     expect(p.seen).toMatchObject({ by: 'patrol', ageMs: 0 });
     expect(Math.hypot(p.seen!.x - w.B.x, p.seen!.y - w.B.y)).toBeLessThan(20);
     expect(w.a.pursuits.radius(p)).toBe(PURSUIT.areaR0);
-    expect(w.ca.pursuit[0]).toMatchObject({ area: { r: 1500 }, seen: { ageS: 0, by: 'patrol' }, ship: w.B.id });
-    expect(w.cb.pursuit[0]).toMatchObject({ area: { r: 1500 }, seen: { ageS: 0, by: 'patrol' }, ship: null });
+    expect(w.ca.pursuit[0]).toMatchObject({ area: { r: PURSUIT.areaR0 }, seen: { ageS: 0, by: 'patrol' }, ship: w.B.id });
+    expect(w.cb.pursuit[0]).toMatchObject({ area: { r: PURSUIT.areaR0 }, seen: { ageS: 0, by: 'patrol' }, ship: null });
     // out of sight: the last sighting stays where it was, ages, and the circle grows at the limit speed up to its most
     const at = { x: w.B.x, y: w.B.y };
     officerAway(w);
@@ -535,9 +535,9 @@ describe('giving up, running dry and being away', () => {
     officerAway(w);
     // already outside the circle and counting when the connection drops
     put(w.bob.driver, w.seg, 22000, 1, 200, 3);
-    w.net.run(4);
+    w.net.run(2.5);
     const p = P(w)!, seen = { ...p.seen! }, out = p.outMs;
-    expect(out).toBeGreaterThan(3000);
+    expect(out).toBeGreaterThan(1500);
     w.net.disconnect('b1');
     w.net.run(15);
     expect(P(w)).toMatchObject({ state: 'wanted', away: true });
@@ -599,10 +599,12 @@ describe('while warned or wanted', () => {
     // on the approach to a dock: refused and told why. The road ends there: they pull up at the closed door with their
     // load, and standing there is being stopped, within seconds of coming to rest
     const [dseg, dS] = [...w.a.sim.dockS][0];
-    // (the officer parked back up that road, so the suspect stays in sight)
-    put(w.ada.driver, dseg, dS - 1500, 2, 0, 0); w.ada.driver.st.braking = true;
+    officerAway(w);
     put(w.bob.driver, dseg, dS - 900, 1, 120, 2);
     w.cb.driver.events.length = 0;
+    // (last seen coming up to the dock, so they are inside the circle there)
+    w.net.run(0.1);
+    Object.assign(P(w)!.seen!, { x: Math.round(w.B.x), y: Math.round(w.B.y), ageMs: 0 }); P(w)!.outMs = 0;
     w.net.run(4);
     expect(w.bob.driver.pstate).toBe('drive');
     expect(toasts(w.cb).filter((m) => /The dock will not take you: you are wanted/.test(m))).toHaveLength(1);

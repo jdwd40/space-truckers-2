@@ -30,7 +30,9 @@ const TAILED = 900;
 
 /** the rule of `Pursuits.chase` on a recording: seconds wanted until the escape, or null when there was none */
 export function score(frames: Frame[], k: Tuning): number | null {
-  let seen: { x: number; y: number; t: number; v: number } | null = null, out = 0, last = frames[0]?.t ?? 0;
+  // (wanted starts with a sighting: the officer whose order was refused is there)
+  const f0 = frames[0];
+  let seen: { x: number; y: number; t: number; v: number } | null = f0 ? { x: f0.x, y: f0.y, t: f0.t, v: f0.limit } : null, out = 0, last = f0?.t ?? 0;
   for (const f of frames) {
     const dt = f.t - last; last = f.t;
     if (f.cam) { seen = { ...f.cam, t: f.t, v: f.limit }; out = 0; }
