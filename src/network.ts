@@ -219,7 +219,8 @@ export class Seg {
   limits: Int8Array = new Int8Array(1);
   road = '';
   /** closed lanes; `warn` is how far before s0 a signed closure already counts as closed, for merging and spawning */
-  blocks: { lane: number; s0: number; s1: number; inc: unknown; warn?: number }[] = [];
+  /** `wave`: an officer is managing the queue at this closure (#71), so a ship stopped at its cones is let across at once */
+  blocks: { lane: number; s0: number; s1: number; inc: unknown; warn?: number; wave?: boolean }[] = [];
   localOK = false;
   /** a motorway within this distance of a station centre is posted at 3 */
   stationZone = 3300;
