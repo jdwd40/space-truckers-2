@@ -32,6 +32,13 @@ export function dutyCard(s: DutyRec | null, short: boolean, narrow = false): { t
   return { title, sub: short ? `Not counting${narrow ? '\n' : ': '}${why.replace(/^no control used for (\d+) minutes$/, 'idle $1 min').replace(/^you are not connected$/, 'offline')}` : `Not counting: ${why}\nTap for the statement (${DUTY_KEY.toUpperCase()})`, paused: true };
 }
 
+/** how long the card says a shift is over, before the job card comes back */
+export const OVER_MS = 60_000;
+/** the card once a shift has ended: its total, and the way to the statement. Nothing opens over a moving truck */
+export function overCard(s: DutyStatement, short: boolean, narrow = false): { title: string; sub: string; paused: boolean } {
+  return { title: `${narrow ? 'Over' : 'Shift over'} ${signed(s.total)}`, sub: short ? 'Statement ▸' : `Statement ▸  (${DUTY_KEY.toUpperCase()})`, paused: false };
+}
+
 /** one row of a statement: the words, what it paid and what it did to reputation */
 export interface Row { text: string; pay: string; rep: string }
 
