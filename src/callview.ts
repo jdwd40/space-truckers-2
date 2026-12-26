@@ -30,7 +30,7 @@ export function respondersText(c: CallView, me: string): string {
 export function callList(rec: DispatchRec, me: string, away: (c: CallView) => number | null, /** wanted ships (#69), which stand first */ wanted: { id: number; label: string }[] = []): { title: string; sub: string; rows: { id: number; label: string; wanted?: true }[] } {
   const first = wanted.slice(0, 2), shown = rec.calls.slice(0, LIST_MAX - first.length), more = rec.calls.length + wanted.length - shown.length - first.length;
   return {
-    title: wanted.length ? `Wanted: ${wanted.length} · calls: ${rec.calls.length}` : rec.calls.length ? `Dispatch calls: ${rec.calls.length}` : 'No dispatch calls',
+    title: wanted.length ? `Calls: ${rec.calls.length + wanted.length}, ${wanted.length} wanted` : rec.calls.length ? `Dispatch calls: ${rec.calls.length}` : 'No dispatch calls',
     sub: !rec.calls.length && !wanted.length ? 'New calls are told on the road' : `Most urgent first${more > 0 ? `, ${more} more not shown` : ''}`,
     rows: [...first.map((w) => ({ ...w, wanted: true as const })), ...shown.map((c) => ({ id: c.id, label: `P${c.priority} ${CALL_NAMES[c.type]}${rec.mine?.id === c.id ? ' (yours)' : ''} · ${short(away(c))}\n${c.road} · ${respondersText(c, me)}` }))],
   };

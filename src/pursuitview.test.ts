@@ -21,12 +21,22 @@ describe('the suspect', () => {
   });
   it('is shown the level, the way out and how far it is, and what last raised the level', () => {
     const c = suspectCard(view(), me, false);
-    expect(c).toMatchObject({ title: 'Wanted: level 2 of 5', lines: ['Leave the search area unseen, or stop off the road to give up', 'Drove past the stopping place'], clock: '2.0\u00a0km to its edge', button: 'surrender', live: false, bar: null });
-    expect(suspectCard(view({ raised: 'ran a red light' }), me, false).lines[1]).toBe('Raised: ran a red light');
-    expect(suspectCard(view(), me, true)).toMatchObject({ live: true, lines: ['Give up, or leave the search area unseen', 'Drove past the stopping place'] });
+    expect(c).toMatchObject({ title: 'Wanted: level 2 of 5', lines: ['Leave the area unseen, or stop', 'Drove past the stopping place'], clock: '2.0\u00a0km to its edge', button: 'surrender', live: false, bar: null });
+    expect(suspectCard(view({ raised: 'ran a red light' }), me, false).lines[1]).toBe('Ran a red light');
+    expect(suspectCard(view(), me, true)).toMatchObject({ live: true, lines: ['Give up, or get away unseen', 'Drove past the stopping place'] });
   });
   it('is told how long they have been out of it unseen, as a number and a bar', () => {
-    expect(suspectCard(view({ outS: 4, area: { x: 0, y: 9000, r: 3000 } }), me, false)).toMatchObject({ lines: ['Outside the search area: stay unseen', 'Drove past the stopping place'], clock: '4 of 10 s unseen', bar: 0.4 });
+    expect(suspectCard(view({ outS: 4, area: { x: 0, y: 9000, r: 3000 } }), me, false)).toMatchObject({ lines: ['Outside the area: stay unseen'], clock: '4 of 10 s unseen', bar: 0.4 });
+  });
+  it('has every line in one row beside a button, in the narrowest place it stands', () => {
+    // 844x390: 62 px above the button, so four rows of 10 px type, or three and the bar; about 34 letters each
+    for (const rest of [true, false]) for (const v of [view(), view({ raised: 'driving on the hard shoulder' }), view({ outS: 4 }), warning(), warning({ wait: 'held up in a queue' })]) {
+      const c = suspectCard(v, me, rest);
+      if (!c.button) continue;
+      const rows = [c.title, ...c.lines, c.clock];
+      expect(rows.length).toBeLessThanOrEqual(c.bar === null ? 4 : 3);
+      for (const r of rows) expect(r.length, r).toBeLessThanOrEqual(34);
+    }
   });
   it('is told how it ended, and what fleeing cost', () => {
     const end = (e: PursuitEnd, charge = 0) => { const c = suspectCard(view({ state: 'ended', end: e, charge }), me, true); expect(c.button).toBeNull(); return [c.title, ...c.lines]; };
@@ -66,7 +76,7 @@ describe('the officer', () => {
   it('has wanted ships first in the list of calls', () => {
     const calls = Array.from({ length: 5 }, (_, i) => ({ id: i, type: 'collision' as const, priority: 1 as const, x: 0, y: 0, road: 'R', towards: null, state: 'open' as const, responders: [] }));
     const l = callList({ calls, mine: null }, 'ada', () => 0, [{ id: 9, label: 'w' }]);
-    expect([l.title, l.sub, l.rows.length, l.rows[0]]).toEqual(['Wanted: 1 · calls: 5', 'Most urgent first, 1 more not shown', 5, { id: 9, label: 'w', wanted: true }]);
+    expect([l.title, l.sub, l.rows.length, l.rows[0]]).toEqual(['Calls: 6, 1 wanted', 'Most urgent first, 1 more not shown', 5, { id: 9, label: 'w', wanted: true }]);
   });
 });
 

@@ -48,11 +48,12 @@ export function suspectCard(v: PursuitView, me: { x: number; y: number }, rest: 
       : ['The pursuit is over', ['You are no longer wanted'], true] as const;
     return { title, lines: [...lines], clock: '', tone: good ? 0x4fd68a : 0xffb04a, ...none };
   }
-  if (v.state === 'warning') return { title: 'Last warning: stop now', lines: [capital(v.why), 'Stop off the road, on the shoulder or in a lay-by'], clock: v.wait ? `Clock stopped: ${v.wait}` : `${v.leftS} s before you are wanted`, tone: 0xff7a5a, button: rest ? 'surrender' : null, live: rest, bar: null };
+  if (v.state === 'warning') return { title: 'Last warning: stop now', lines: rest ? [...(v.wait ? [] : [capital(v.why)]), 'Give up, or pull off the road'] : [capital(v.why), 'Stop off the road, on the shoulder or in a lay-by'], clock: v.wait ? `Clock stopped: ${v.wait}` : `${v.leftS} s before you are wanted`, tone: 0xff7a5a, button: rest ? 'surrender' : null, live: rest, bar: null };
   const out = v.outS > 0, edge = Math.round(toEdge(v, me) / 50) * 50; // (in steps, so the card is not drawn afresh every frame)
   return {
     title: `Wanted: ${levelText(v)}`,
-    lines: [out ? 'Outside the search area: stay unseen' : rest ? 'Give up, or leave the search area unseen' : 'Leave the search area unseen, or stop off the road to give up', `${v.raised ? `Raised: ${v.raised}` : capital(v.why)}`],
+    // (beside the sat-nav on a phone held sideways there is room for four short lines, or three and a bar)
+    lines: out ? ['Outside the area: stay unseen'] : [rest ? 'Give up, or get away unseen' : 'Leave the area unseen, or stop', capital(v.raised ?? v.why)],
     clock: out ? `${v.outS} of ${v.needS} s unseen` : edge > 0 ? `${far(edge)} to its edge` : 'At its edge', tone: 0xff7a5a,
     button: 'surrender', live: rest, bar: out ? Math.min(1, v.outS / v.needS) : null,
   };
