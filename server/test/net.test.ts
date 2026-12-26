@@ -131,7 +131,7 @@ describe("the bundled engine", () => {
 describe("network settings", () => {
   const base = { ST_ORIGINS: "http://127.0.0.1:8787" };
   it("binds to loopback and needs explicit origins", () => {
-    expect(loadNetConfig(base)).toMatchObject({ host: "127.0.0.1", port: 8787, admissionCapacity: 8, tickHz: 50, snapshotHz: 20, connectionTimeoutSeconds: 5 });
+    expect(loadNetConfig(base)).toMatchObject({ host: "127.0.0.1", port: 8787, admissionCapacity: 6, tickHz: 50, snapshotHz: 20, connectionTimeoutSeconds: 5 });
     expect(() => loadNetConfig({})).toThrow(ConfigError);
     expect(() => loadNetConfig({ ST_ORIGINS: "http://x.example/path" })).toThrow(ConfigError);
     expect(() => loadNetConfig({ ST_ORIGINS: "not a url" })).toThrow(ConfigError);

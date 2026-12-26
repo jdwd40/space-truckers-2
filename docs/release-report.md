@@ -44,7 +44,7 @@ The `playtest:` scripts are in [scripts/playtest](../scripts/playtest/README.md)
 | Check | Final build | Earlier |
 | --- | --- | --- |
 | Every ordered colony pair has a route | **passed** in CI (automated test) on `9239bfb` | automated test in CI |
-| Loaded truck from the far lane to the exit, both sides, desktop | eastbound **passed** on `e064dd0` and `9d33f7e`; westbound **passed** on `9d33f7e`. One run each. M1 has exits on the right only | passed (#83); one run of the eastbound exit left early and was not explained |
+| Loaded truck from the far lane to the exit, both sides, desktop | eastbound **passed** on `e064dd0` and `9d33f7e`; westbound **passed** on `9d33f7e`. One run each. M1 has exits on the right only | passed (#83); on 24 December, 2 of 3 eastbound desktop runs left early, not explained |
 | The same on portrait touch | eastbound **passed** on `e064dd0` and `9d33f7e`; westbound **passed** on `9d33f7e` (390x844, simulated, one run each) | passed (#83) |
 | Missed turn and reroute | **passed** on `9d33f7e` (desktop, eastbound) | passed (#83) |
 | Return by a narrow shortcut | not run (script fault) | not tried |
@@ -90,7 +90,7 @@ The `playtest:` scripts are in [scripts/playtest](../scripts/playtest/README.md)
 | --- | --- |
 | Driving feel at 50, 100 and 200 ms (#43) | open |
 | Play on a real phone | not run |
-| #127: confirm the place where the truck looked drawn over a bridge | not confirmed; level junctions were redrawn (#132) as our reading of the report |
+| #127: confirm the place where the truck looked drawn over a bridge | confirmed by the operator: it was the redrawn level junction (#132) |
 
 ## Known defects and risks
 
@@ -108,7 +108,7 @@ Recorded during development and not known to be fixed. Each needs a check on the
 | Choosing a speed then changing lane while parking in a lay-by parks in the running lane | low | browser check of #116 |
 | Sat-nav banner covers most of the passengers card on an upright phone | low | browser check of #102 |
 | Gantry and sat-nav count exits differently ("2nd" and "3rd") | low | driving trial of #83 |
-| Unexplained early exit in one eastbound desktop trial | unknown | driving trial of #83 |
+| Unexplained early exit in 2 of 3 eastbound desktop trials on 24 December; not seen in two runs since | unknown | driving trial of #83 |
 | Most live traffic evidence uses seed 11 | risk | reviews |
 | Real network, power cut and full disk were not tried | risk | #128, review of #130 |
 | No trial on a real phone | risk | all browser runs |

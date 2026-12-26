@@ -39,7 +39,7 @@ export const NET_DEFAULTS = {
   host: "127.0.0.1",
   port: 8787,
   enginePath: "dist-sim/engine.mjs",
-  admissionCapacity: 8,
+  admissionCapacity: 6,
   tickHz: 50,
   snapshotHz: 20,
   connectionTimeoutSeconds: 5,
