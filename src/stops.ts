@@ -15,6 +15,7 @@ import type { Crime, Risk } from './crime';
 import type { Aux, Network, Seg } from './network';
 import type { Traffic, Veh } from './traffic';
 import type { WorldSystem } from './multiplayer/lifecycle';
+import { DOCK_APPROACH } from './sim/dock';
 import type { Sighting } from './sim/sightings';
 import type { StopDir, StopPlaceKind, StopPlaceView, StopState, StopView } from './sim/stop';
 
@@ -84,7 +85,7 @@ export interface StopRecord {
   orderedMs: number; decidedMs: number | null; stoppedMs: number | null; endedMs: number | null;
   /** clock left to comply, and whether it is standing still (no safe place in reach, a queue, a slip road, somebody away) */
   leftMs: number; waiting: boolean;
-  /** how long the driver has been under the order: for the delivery clock of a driver held for nothing (#68) */
+  /** how long the driver has been kept standing: from coming to rest, never while still driving. Added to the delivery clock of a driver who is let go (#68) */
   heldMs: number;
   /** how long the officer has been away from the vehicle */
   absentMs: number;
@@ -106,9 +107,12 @@ export interface StopRecord {
 }
 
 export interface StopOfficer { key: string; veh: Veh; road: boolean }
-export interface StopDriver { key: string; veh: Veh; road: boolean; officer: boolean }
+/** `docking`: on the approach to a station's dock, or in it */
+export interface StopDriver { key: string; veh: Veh; road: boolean; officer: boolean; docking: boolean }
 export interface StopWorld {
   net: Network; traffic: Traffic; crime: Crime;
+  /** where rigs stop at a station's dock, by its arrival road */
+  dockS: ReadonlyMap<Seg, number>;
   officers(): StopOfficer[];
   drivers(): StopDriver[];
   /** whether `key` still has a place in the world: connected, or away within the grace period */
@@ -117,7 +121,16 @@ export interface StopWorld {
   onDuty(key: string): boolean;
   /** officer `key`'s lookups of ship `ship` and their pinned sightings */
   evidence(key: string, ship: number): StopRecord['evidence'];
+  /** a stop has ended, however it did (#68); `v` is its vehicle, while there is one */
+  ended(r: StopRecord, v: Veh | null): void;
+  /**
+   * the driver of `r` has given up their place in the world: true when that is dealt with (an arrest on evidence already
+   * found, #68), or has to wait; false, and the stop is cancelled
+   */
+  left(r: StopRecord): boolean;
 }
+/** a stop's name for good: its number alone can come round again after a crash, as the world restarts from its last save */
+export const stopKey = (r: Pick<StopRecord, 'id' | 'orderedMs'>) => `stop:${r.id}:${r.orderedMs}`;
 
 export interface StopsCheckpoint { v: number; next: number; open: StopRecord[]; closed: StopRecord[] }
 export const STOPS_VERSION = 1;
@@ -190,6 +203,24 @@ export class Stops implements WorldSystem {
     return null;
   }
 
+  /** end the stop of a stopped vehicle as `state` (#68); false when it is over already */
+  finish(id: number, state: 'released' | 'arrested', why: string): boolean {
+    const r = this.open.find((x) => x.id === id && x.state === 'stopped');
+    if (!r) return false;
+    this.close(r, state, why);
+    return true;
+  }
+  /** the server has put `key`'s stopped rig down elsewhere: it has not driven off, and is held where it is now (#68) */
+  moved(key: string): void {
+    const r = this.open.find((x) => x.state === 'stopped' && x.target.kind === 'driver' && x.target.key === key), v = r && this.vehicle(r.id);
+    if (r && v) r.restS = v.s;
+  }
+  /** after a restart: stops that ended after the save the world came back from, as the kept seats tell (#68), end as they did */
+  reconcile(how: (r: StopRecord) => { state: StopState; why: string } | null): void {
+    for (const r of [...this.open]) { const e = how(r); if (e) this.close(r, e.state, e.why); }
+    for (const r of this.closed) { const e = how(r); if (e) { r.state = e.state; r.why = e.why; } }
+  }
+
   /** the safe places ahead of ship `shipId` that an officer could choose from; empty when it cannot be stopped by them */
   options(officerKey: string, shipId: number): StopPlace[] {
     const o = this.world.officers().find((x) => x.key === officerKey), t = this.world.traffic.vs.find((v) => v.id === shipId && !v.dead);
@@ -203,6 +234,7 @@ export class Stops implements WorldSystem {
     if (t.isPlayer) {
       const d = this.world.drivers().find((x) => x.veh === t);
       if (!d || d.officer) return 'that is not a vehicle you can stop';
+      if (d.docking) return 'that vehicle is docking';
       if (!d.road) return 'that vehicle cannot be stopped now';
     } else if (t.state !== 'drive') return 'that vehicle cannot be stopped now';
     if (t.seg.kind !== 'motorway' || t.lane < 0 || t.lane >= t.seg.lanes) return 'that vehicle cannot be stopped here';
@@ -223,7 +255,7 @@ export class Stops implements WorldSystem {
 
   /** whether a ship may come to rest on the shoulder of `seg` between `s0` and `s1` */
   private shoulderClear(seg: Seg, s0: number, s1: number, but?: Veh): boolean {
-    if (seg.kind !== 'motorway' || !seg.shoulder || s0 < STOP.clear || s1 > seg.len - STOP.clear) return false;
+    if (seg.kind !== 'motorway' || !seg.shoulder || s0 < STOP.clear || s1 > seg.len - STOP.clear || s1 > (this.world.dockS.get(seg) ?? Infinity) - DOCK_APPROACH) return false;
     const a = s0 - STOP.clear, b = s1 + STOP.clear;
     if (seg.aux.some((z) => z.side === 1 && z.s1 > a && z.s0 < b)) return false;
     if (seg.blocks.some((k) => k.s1 > a - 300 && k.s0 < b + 300)) return false;
@@ -294,11 +326,15 @@ export class Stops implements WorldSystem {
       const t = r.target.kind === 'ai' ? this.held.get(r.target.ship) ?? null : d?.veh ?? null;
       // somebody has gone for good: the stop is over, and it is nobody's compliance, refusal or escape
       if (!this.world.holdsSlot(r.officer)) { this.close(r, 'cancelled', 'the officer left'); continue; }
-      if (r.target.kind === 'driver' && !this.world.holdsSlot(r.target.key)) { this.close(r, 'cancelled', 'the driver left'); continue; }
+      if (r.target.kind === 'driver' && !this.world.holdsSlot(r.target.key)) { if (!this.world.left(r)) this.close(r, 'cancelled', 'the driver left'); continue; }
       if (r.target.kind === 'driver' && d?.officer) { this.close(r, 'cancelled', 'the driver went on duty'); continue; }
       // an officer who has ended the shift can no longer end the stop: it ends with the shift
       if (!this.world.onDuty(r.officer)) { this.close(r, r.state === 'stopped' ? 'released' : 'cancelled', 'the officer went off duty'); continue; }
       if (!t || t.dead) { this.close(r, 'cancelled', 'the vehicle is gone'); continue; }
+      // the dock came first: an order not yet obeyed ends there, as nobody's refusal, and a delivery stands (#68)
+      if (d?.docking && r.state !== 'stopped') { this.close(r, 'cancelled', 'the vehicle reached the dock first'); continue; }
+      // a stopped driver stays stopped while the officer is away too: nothing under inspection gets to a dock
+      if (r.state === 'stopped' && d?.road && this.droveOff(r, t)) continue;
       // somebody is away for now (disconnected within the grace period, or their rig is held): everything waits
       const away = !o || (r.target.kind === 'driver' && !d!.road);
       // an officer who has left the vehicle to itself, or is not on the road, for long enough: the driver is free.
@@ -306,9 +342,14 @@ export class Stops implements WorldSystem {
       const absent = !o || !o.road || Math.hypot(o.veh.x - t.x, o.veh.y - t.y) > STOP.near;
       r.absentMs = absent && (o || r.target.kind === 'ai') ? r.absentMs + ms : 0;
       if (r.absentMs >= STOP.absentS * 1000) { this.close(r, r.state === 'stopped' ? 'released' : 'cancelled', 'the officer did not come'); continue; }
-      if (away && !(r.target.kind === 'ai' && !o)) { this.wait(r, !o ? 'the officer is away' : 'the driver is away'); continue; }
-      r.heldMs += ms;
-      if (r.state === 'stopped') { this.hold(r, t); continue; }
+      if (away && !(r.target.kind === 'ai' && !o)) {
+        // (a stopped driver on the road waits for an officer who is away, and that is time held as well)
+        if (r.state === 'stopped' && d?.road) r.heldMs += ms;
+        this.wait(r, !o ? 'the officer is away' : 'the driver is away'); continue;
+      }
+      // (a driver under way loses nothing by an order, and a job's clock stands still in a crash)
+      if (r.state === 'stopped' && t.state !== 'crashed') r.heldMs += ms;
+      if (r.state === 'stopped') { this.go(r); this.hold(r, t); continue; }
       if (r.target.kind === 'ai') this.driveAi(r, t, o?.veh ?? null, now, ms);
       else this.judge(r, t, o?.veh ?? null, ms);
     }
@@ -500,11 +541,15 @@ export class Stops implements WorldSystem {
   /** when each officer last gave an order */
   private ordered = new Map<string, number>();
 
-  /** a stopped vehicle stays put; a human who drives off has refused */
+  /** a stopped vehicle stays put */
   private hold(r: StopRecord, v: Veh): void {
-    if (r.target.kind === 'ai') { v.stopT = 1e9; v.wait = 1e9; return; }
-    v.goShoulder = true;
-    if (r.restS !== null && (Math.abs(v.s - r.restS) > STOP.driveOff || !offRunning(v)) && v.v > STOP.queueV) this.close(r, 'refused', 'drove off');
+    if (r.target.kind === 'ai') { v.stopT = 1e9; v.wait = 1e9; } else v.goShoulder = true;
+  }
+  /** a stopped human who drives off has refused, at whatever speed they creep away */
+  private droveOff(r: StopRecord, v: Veh): boolean {
+    if (r.restS === null || !(Math.abs(v.s - r.restS) > STOP.driveOff || (!offRunning(v) && v.v > STOP.queueV))) return false;
+    this.close(r, 'refused', 'drove off');
+    return true;
   }
 
   private letGo(v: Veh, key: string | null): void {
@@ -518,7 +563,7 @@ export class Stops implements WorldSystem {
   }
 
   private close(r: StopRecord, state: StopState, why: string): void {
-    const now = this.nowMs();
+    const now = this.nowMs(), vehicle = this.vehicle(r.id);
     r.state = state; r.why = why; r.endedMs = now; r.waiting = false;
     if (r.target.kind === 'ai') {
       const v = this.held.get(r.target.ship);
@@ -536,6 +581,7 @@ export class Stops implements WorldSystem {
     this.followT.delete(r.id);
     this.closed = trimmed(this.closed);
     this.v++;
+    this.world.ended(r, vehicle);
   }
 
   // ---------- what is shown and kept ----------
@@ -549,6 +595,21 @@ export class Stops implements WorldSystem {
   /** a record by its id, open or finished. Server only */
   record(id: number): Readonly<StopRecord> | null { return this.open.find((r) => r.id === id) ?? this.closed.find((r) => r.id === id) ?? null; }
   records(): readonly StopRecord[] { return [...this.open, ...this.closed]; }
+  /** the vehicle of an open stop, AI ship or human's rig; null once it has ended or while its driver has none on the road (#67) */
+  vehicle(id: number): Veh | null {
+    const r = this.open.find((x) => x.id === id);
+    if (!r) return null;
+    if (r.target.kind === 'ai') return this.held.get(r.target.ship) ?? null;
+    const key = r.target.key;
+    return this.world.drivers().find((x) => x.key === key)?.veh ?? null;
+  }
+  /** give an open stop to another officer (#67), who must have none; the record is the same one, evidence included */
+  transfer(id: number, to: string): boolean {
+    const r = this.open.find((x) => x.id === id);
+    if (!r || this.openFor(to)) return false;
+    r.officer = to; r.absentMs = 0; this.v++;
+    return true;
+  }
   /** the ship a record's AI target is driving, while the stop is open */
   shipOf(id: number): Veh | null { const r = this.open.find((x) => x.id === id); return r?.target.kind === 'ai' ? this.held.get(r.target.ship) ?? null : null; }
 

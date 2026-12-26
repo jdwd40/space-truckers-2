@@ -88,6 +88,25 @@ export type EngineOutcome = (
       readonly reason: string;
       /** underworld standing lost with it (#63), negative */
       readonly standing?: number;
+      /** ended by an arrest (#68): the fine charged, and legitimate reputation lost (negative) */
+      readonly fine?: number;
+      readonly legit?: number;
+    }
+  | {
+      /** an officer's arrest (#68), once per stop; `key` is the officer, `subject` the seat arrested (null for an AI driver) */
+      readonly t: "arrest";
+      readonly key: string;
+      readonly eventId: string;
+      readonly tick: number;
+      readonly arrest: {
+        readonly id: string; readonly kind: "capture" | "wrongful"; readonly atMs: number; readonly by: string;
+        /** everyone who finished a check at the stop, for the shared reward (#72) */
+        readonly attended: readonly string[];
+        readonly contractId: string | null;
+      };
+      readonly subject: string | null;
+      /** professional reputation lost by a wrongful arrest, negative */
+      readonly reputation?: number;
     }
   | {
       /** a career change at the Police HQ desk (#60): a shift started in department vehicle `vehicle`, or ended */

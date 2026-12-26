@@ -11,6 +11,7 @@
 
 import { CALL_DOS, type CallDo, type CallType, type DispatchRec } from '../sim/dispatch';
 import { STOP_DIRS, type StopDir, type StopPlaceView, type StopView } from '../sim/stop';
+import { CHECKS, type CheckKind, type InspectView, type TakeOver } from '../sim/inspection';
 import { ROUTE_POLICIES, type RoutePolicy } from '../network';
 import { PATROL_MOVES, type PatrolMove } from '../sim/patrol';
 
@@ -99,6 +100,17 @@ export type Action =
   /** officer-only (#66): end the officer's stop: cancel an order not yet obeyed, release a stopped vehicle */
   | { k: 'stopEnd' }
   /**
+   * officer-only (#67, src/sim/inspection.ts), at the officer's own stopped vehicle and parked beside it: run a check.
+   * One at a time; it stands still while the officer is away and goes on when they are back
+   */
+  | { k: 'check'; check: CheckKind }
+  /** officer-only (#67): offer the officer's stop to whichever officer comes for it, or withdraw the offer */
+  | { k: 'handOver'; on: boolean }
+  /** officer-only (#67): take over the stop of ship `ship`, offered or left by the officer who had it */
+  | { k: 'takeOver'; ship: number }
+  /** officer-only (#68): arrest the driver of the officer's own stopped vehicle, on what the inspection has found. Without that it is a wrongful arrest */
+  | { k: 'arrest' }
+  /**
    * officer-only (#71, src/sim/dispatch.ts): `accept` dispatch call `id`, `handback` the officer's own call, or `assist`
    * the stranded ship of their call (arrange its recovery). `id` is the call for `accept`; the others act on the
    * officer's own call and take none
@@ -185,6 +197,10 @@ function parseAction(a: unknown): Action | string {
     }
     case 'stopPlaces': return extra(['ship']) ?? (isInt(a.ship, 1, LIMITS.maxSeq) ? { k: 'stopPlaces', ship: a.ship } : 'stopPlaces needs a ship id');
     case 'stopEnd': return extra([]) ?? { k: 'stopEnd' };
+    case 'check': return extra(['check']) ?? (typeof a.check === 'string' && (CHECKS as readonly string[]).includes(a.check) ? { k: 'check', check: a.check as CheckKind } : `check must be one of ${CHECKS.join(', ')}`);
+    case 'handOver': return extra(['on']) ?? (typeof a.on === 'boolean' ? { k: 'handOver', on: a.on } : 'handOver on must be true or false');
+    case 'takeOver': return extra(['ship']) ?? (isInt(a.ship, 1, LIMITS.maxSeq) ? { k: 'takeOver', ship: a.ship } : 'takeOver needs a ship id');
+    case 'arrest': return extra([]) ?? { k: 'arrest' };
     case 'call': {
       const bad = extra(['do', 'id']);
       if (bad) return bad;
@@ -287,6 +303,10 @@ export interface SelfRec {
    * every snapshot while it is open and for a few seconds after it ends, absent otherwise
    */
   stop?: StopView;
+  /** the roadside inspection at that stop (#67): once the vehicle has stopped, then only in the snapshot after it changed; null when it is over */
+  inspect?: InspectView | null;
+  /** a stopped vehicle beside this on-duty officer that they may take over now (#67): in every snapshot while it can be, absent otherwise */
+  takeOver?: TakeOver;
   /** the dispatch calls this on-duty officer is shown, and their own (#71): on joining or starting a shift, then only in a snapshot after it changed; null once when the shift ends */
   dispatch?: DispatchRec | null;
 }

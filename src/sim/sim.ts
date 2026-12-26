@@ -15,7 +15,7 @@ import type { HQDesk } from './fleet';
 import { PATROL_CAR, type PatrolMoveRules } from './patrol';
 import type { CameraFine, Registration } from './sightings';
 import { PatrolRules, keepsStrip, onStrip, stripLimit } from './patrol-rules';
-import { edgeS, STATION_R } from './dock';
+import { DOCK_APPROACH, edgeS, STATION_R } from './dock';
 import { SPEEDS, CLASSES, RANKS, FUEL_PRICE, PAX_MAX, PAX_PAY, CARGO, rankOf, money, tankMultOf, cabSpeedOf, cabAccelOf, type Job, type Upgrades } from './rules';
 
 /** the world's fixed simulation step, in seconds (50 Hz) */
@@ -843,6 +843,23 @@ export class Driver implements PlayerCtl {
     this.emit({ kind: 'board', station: this.station!, jobs: this.makeJobs(this.station!), result: null });
   }
 
+  /**
+   * Put the rig down at `at`'s dock with the job board open, wherever it was (#68: back to the depot after an arrest).
+   * Nothing is landed, paid or charged by it, and passengers stay aboard.
+   */
+  putAtDock(at: Station) {
+    const s = this.st, p = this.veh, seg = at.dep[0];
+    if (this.laybySlot) this.laybySlot.occ = null;
+    this.laybySlot = null; this.leavingLayby = false; this.autoHold = false; this.armed = null; this.squeezeOffer = null;
+    this.pending = []; this.waypoint = null; this.fuelTarget = null; this.repairTarget = null; this.dropChoices();
+    p.seg = seg; p.s = 140; p.lane = seg.lanes - 1; p.lat = seg.laneLat(p.lane); p.v = 0; p.pend = null; p.sig = 0; p.state = 'drive';
+    p.goShoulder = false; p.route = [];
+    p.resetTrail(); p.prevSeg = seg; p.prevS = p.s; p.enterS = p.s;
+    this.station = at; this.pstate = 'docked';
+    s.braking = true; s.speedSet = 0;
+    this.openFirstBoard();
+  }
+
   // ----------------------------------------------------------- police
   private pullOver(reason: 'speed' | 'red') {
     const s = this.st, p = this.veh;
@@ -930,7 +947,7 @@ export class Driver implements PlayerCtl {
     // docking
     const dS = this.sim.dockS.get(seg);
     // (never against the traffic, #61: that section is only where the car is indexed, not the road it is on)
-    if (dS !== undefined && this.pstate === 'drive' && p.s > dS - 1300 && !isAcross(p)) {
+    if (dS !== undefined && this.pstate === 'drive' && p.s > dS - DOCK_APPROACH && !isAcross(p)) {
       this.pstate = 'docking';
       this.toast(`Docking at ${seg.arrStation!.name}…`, '#9fe9ff', 2500);
     }

@@ -16,6 +16,7 @@
  *
  * Nothing in this module touches Phaser or the browser: the same client runs in Node tests over an in-memory link.
  */
+import type { InspectView, TakeOver } from '../sim/inspection';
 import { keepsStrip } from '../sim/patrol-rules';
 import { Sim, STEP, type Driver, type DriverState, type SimEvent, type RepairQuote } from '../sim/sim';
 import type { Job } from '../sim/rules';
@@ -65,6 +66,35 @@ export class MirrorSim extends Sim {
 }
 
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
+
+/**
+ * What the driver is told when the authority refuses one of these controls. `why`: its reason, whatever the refusal.
+ * `plain`: its reason if the rules forbade it, and plain words if the message was late, repeated or one too many.
+ * One entry a line, so that branches adding controls do not collide.
+ */
+const REFUSED: Partial<Record<Action['k'], 'why' | 'plain'>> = {
+  // patrol controls (#61) and backup (#62); the lights and siren keep showing the authority's state
+  lights: 'why',
+  siren: 'why',
+  move: 'why',
+  backup: 'why',
+  // registration checks and sightings (#65)
+  lookup: 'plain',
+  pin: 'plain',
+  dismiss: 'plain',
+  // traffic stops (#66)
+  stop: 'why',
+  stopEnd: 'why',
+  stopPlaces: 'why',
+  // inspections (#67)
+  check: 'why',
+  handOver: 'why',
+  takeOver: 'why',
+  // arrests (#68)
+  arrest: 'why',
+  // dispatch calls (#71)
+  call: 'why',
+};
 
 export class NetClient {
   readonly sim: MirrorSim;
@@ -118,6 +148,10 @@ export class NetClient {
   intel: IntelRec | null = null;
   /** the traffic stop this driver is party to (#66), as the authority last reported it; null with none */
   stop: StopView | null = null;
+  /** the roadside inspection at that stop (#67); null with none */
+  inspect: InspectView | null = null;
+  /** a stopped vehicle this officer may take over (#67); null with none */
+  takeOver: TakeOver | null = null;
   /** the dispatch calls this officer is shown, and their own (#71), as the authority last reported them; null off duty */
   dispatch: DispatchRec | null = null;
   private stopShoulder = false;
@@ -305,14 +339,9 @@ export class NetClient {
           if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard && this.authorityMode === 'board' && !this.choosing()) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
           // giving a job up (#104)
           if (was?.a.k === 'cancel') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
-          // a patrol control the authority refused (#61, backup #62): say why; the lights and siren keep showing its state
-          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move' || was?.a.k === 'backup') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
-          // a registration check, or a sighting kept or dropped (#65): a control that came too late is said in plain words
-          if (was?.a.k === 'lookup' || was?.a.k === 'pin' || was?.a.k === 'dismiss') this.driver.events.push({ kind: 'toast', msg: msg.code === 'illegal' ? msg.why : 'That did not get through. Please try again.', color: '#ffb4a0', dur: 3500 });
-          // the same for a traffic stop (#66)
-          if (was?.a.k === 'stop' || was?.a.k === 'stopEnd' || was?.a.k === 'stopPlaces') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
-          // and for a dispatch call (#71)
-          if (was?.a.k === 'call') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
+          // an officer's control the authority refused: say why
+          const late = was && REFUSED[was.a.k];
+          if (late) this.driver.events.push({ kind: 'toast', msg: late === 'why' || msg.code === 'illegal' ? msg.why : 'That did not get through. Please try again.', color: '#ffb4a0', dur: 3500 });
           // a shift the desk would not start or end: say why, and show the desk again (#60)
           if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
             this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
@@ -346,6 +375,7 @@ export class NetClient {
     if (snap.me.underworld) this.underworld = snap.me.underworld;
     if (snap.me.intel) this.intel = snap.me.intel;
     if (!snap.me.duty) this.intel = null;
+    if (snap.me.inspect !== undefined) this.inspect = snap.me.inspect;
     for (const e of snap.ev) { const s = this.event(e); if (s) this.driver.events.push(s); }
     // what a ship looks like is sent once, when it first comes into view: keep it even from a snapshot skipped over
     for (const m of snap.meta) this.meta.set(m[0], m);
@@ -426,6 +456,7 @@ export class NetClient {
     if (ordered || this.stopShoulder) d.veh.goShoulder = ordered;
     this.stopShoulder = ordered;
     this.stop = stop;
+    this.takeOver = me.takeOver ?? null;
     if (me.dispatch !== undefined) this.dispatch = me.dispatch;
     // a shift started or ended at HQ: the same ship, now the patrol car or the truck again (#60)
     if ((me.duty ?? null) !== (d.duty?.vehicle ?? null)) {

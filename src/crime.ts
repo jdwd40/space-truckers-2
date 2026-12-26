@@ -78,6 +78,8 @@ export interface Identity {
   manifest: Load;
   /** what is aboard beyond the papers; null on an honest ship */
   hidden: Load | null;
+  /** the hidden load is more of what the papers declare, and not something else (#67) */
+  short?: boolean;
   /** what the hidden load is worth to the driver; 0 on an honest ship */
   value: number;
   /** an officer has engaged this ship (#66): it is kept alive and saved */
@@ -249,6 +251,16 @@ export class Crime implements WorldSystem {
     for (const r of this.hauls.values()) if (r.identity.key === key) r.identity.known = false;
     this.kept.delete(key);
   }
+  /**
+   * An arrest has taken what a ship, or the identity kept under a key, carried beyond its papers (#68): it is an honest
+   * ship from here on, with the same driver. Its declared freight is not touched.
+   */
+  confiscate(what: Veh | string): void {
+    const ids = typeof what === 'string'
+      ? [...this.ids.values(), ...[...this.hauls.values()].map((r) => r.identity), ...this.kept.values()].filter((id) => id.key === what)
+      : [this.ids.get(what)];
+    for (const id of ids) if (id) { id.guilty = false; id.hidden = null; id.value = 0; delete id.short; }
+  }
   /** the identity of an engaged ship that is off the road, by its key */
   keptIdentity(key: string): Readonly<Identity> | null { return this.kept.get(key) ?? null; }
   /** give a ship put back on the road the identity kept under `key`; it is engaged still, and kept alive */
@@ -320,26 +332,30 @@ export class Crime implements WorldSystem {
 
   private draw(type: VType, sector: number, seg?: object, personality?: Personality): Identity {
     const guilty = this.unit() < this.chance(sector, seg);
-    const units = CARGO_UNITS[type] ?? 4, qty = Math.max(1, Math.round(units * (0.5 + 0.5 * this.unit())));
+    const units = CARGO_UNITS[type] ?? 4, fill = this.unit();
     const goods: Commodity = type === 'tanker' ? 'water' : (['water', 'ore', 'gold', 'food'] as const)[Math.floor(this.unit() * 4)];
     const p = personality ?? PERSONALITIES[Math.floor(this.unit() * PERSONALITIES.length)], nerve = this.unit();
-    let manifest: Load = { label: cargoLabel(goods, qty), qty }, hidden: Load | null = null, value = 0;
+    // honest papers run from a nearly empty hold to a full one, so a small figure on them is not a sign of a false one (#67)
+    const load = (least: number) => Math.max(1, Math.round(units * (least + (1 - least) * fill)));
+    let qty = load(0.2), hidden: Load | null = null, value = 0, short = false;
     if (guilty) {
       if (this.unit() < 0.5) {
         // more aboard than the papers own up to
-        const shown = Math.max(1, Math.round(qty * UNDERWORLD.shortManifest)), extra = Math.max(1, qty - shown);
-        manifest = { label: cargoLabel(goods, shown), qty: shown };
+        const aboard = load(0.5);
+        qty = Math.max(1, Math.round(aboard * UNDERWORLD.shortManifest));
+        const extra = Math.max(1, aboard - qty);
         hidden = { label: cargoLabel(goods, extra), qty: extra };
-        value = extra * Math.round(100 + 80 * this.unit());
+        value = extra * Math.round(100 + 80 * this.unit()); short = true;
       } else {
         const n = 1 + Math.floor(this.unit() * 4), what = UNDERWORLD.contraband[Math.floor(this.unit() * UNDERWORLD.contraband.length)];
         hidden = { label: `${what} ×${n}`, qty: n };
         value = n * Math.round(350 + 500 * this.unit());
       }
     }
+    const manifest: Load = { label: cargoLabel(goods, qty), qty };
     // the counts move at once, so that a convoy created together is steered ship by ship
     this.now[sector].elig++; if (guilty) this.now[sector].guilty++;
-    return { guilty, personality: p, nerve, manifest, hidden, value, known: false, key: null };
+    return { guilty, personality: p, nerve, manifest, hidden, ...(short && { short }), value, known: false, key: null };
   }
 
   private haulOf(v: Veh): string | null {
@@ -371,10 +387,11 @@ export class Crime implements WorldSystem {
       if (rec) identity.nerve = rec.identity.nerve;
       // its papers are its contract's, and true: a criminal haulier carries something more beside its freight
       const c = h.contractId === null ? null : this.world.hauliers.freight.contract(h.contractId);
-      if (!c) { identity.guilty = false; identity.hidden = null; identity.value = 0; identity.manifest = { label: 'Empty', qty: 0 }; }
+      if (!c) { identity.guilty = false; identity.hidden = null; delete identity.short; identity.value = 0; identity.manifest = { label: 'Empty', qty: 0 }; }
       else {
         identity.manifest = { label: cargoLabel(c.commodity, c.qty), qty: c.qty };
         if (identity.guilty) {
+          delete identity.short;
           const n = 1 + Math.floor(this.unit() * 4), what = UNDERWORLD.contraband[Math.floor(this.unit() * UNDERWORLD.contraband.length)];
           identity.hidden = { label: `${what} ×${n}`, qty: n };
           identity.value = n * Math.round(350 + 500 * this.unit());
@@ -483,7 +500,7 @@ export class Crime implements WorldSystem {
   }
 }
 
-const strip = (id: Identity): Identity => ({ guilty: id.guilty, personality: id.personality, nerve: id.nerve, manifest: { ...id.manifest }, hidden: id.hidden ? { ...id.hidden } : null, value: id.value, known: id.known, key: id.key ?? null });
+const strip = (id: Identity): Identity => ({ guilty: id.guilty, personality: id.personality, nerve: id.nerve, manifest: { ...id.manifest }, hidden: id.hidden ? { ...id.hidden } : null, ...(id.short && { short: true }), value: id.value, known: id.known, key: id.key ?? null });
 const valid = (x: unknown): x is Identity => {
   const i = x as Identity;
   return !!i && typeof i.guilty === 'boolean' && PERSONALITIES.includes(i.personality) && typeof i.nerve === 'number' && !!i.manifest && typeof i.value === 'number';

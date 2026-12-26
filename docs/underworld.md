@@ -32,7 +32,7 @@ Underworld standing is a balance of the trucker career (`underworld_reputation`)
 
 - `truth`: what is aboard.
 - `declared`: what the manifest says. It always names the depot's own export, bound for a colony that uses it.
-- `manifest`: `short` (the right goods, but fewer than are aboard) or `forged` (another load altogether).
+- `manifest`: `short` (the right goods, but fewer than are aboard: any figure below the true one that a legal load on that trailer could have) or `forged` (another load altogether).
 - `compartment`: whether the load is hidden from a look into the trailer.
 
 `declarationOf(contract)` gives an officer's view of the papers. It has the same fields for a legal load and says nothing about which it is. Inspections should read this, and get at the truth only through the authority's own checks.
@@ -50,7 +50,7 @@ Underworld standing is a balance of the trucker career (`underworld_reputation`)
 
 ## Confiscation
 
-`Authority.confiscate(key)` takes an illegal load off a driver's rig. The contract fails unpaid with reason `confiscated`, standing falls, and the driver carries on empty. It returns what was taken, or null if there is nothing to take: a legal load, one not yet collected, or one already delivered or confiscated. Whichever of delivery and confiscation the server handles first stands. Nothing calls it yet: arrests, fines and the return to the depot belong to the police issues.
+`Authority.confiscate(key)` takes an illegal load off a driver's rig. The contract fails unpaid with reason `confiscated`, standing falls, and the driver carries on empty. It returns what was taken, or null if there is nothing to take: a legal load, one not yet collected, or one already delivered or confiscated. Whichever of delivery and confiscation the server handles first stands. An arrest on evidence calls it, and adds the fine, the loss of legitimate reputation and the return to the depot ([arrests.md](arrests.md)).
 
 ## Who is told what
 

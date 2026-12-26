@@ -18,12 +18,14 @@ export interface FleetVehicle {
   role: string;
   minRank: number;
   minReputation: number;
+  /** its scanner sees into hidden compartments (#67) */
+  deepScan?: boolean;
 }
 
 export const FLEET: readonly FleetVehicle[] = [
   { id: 'patrol', name: 'Patrol car', role: 'General patrol', minRank: 0, minReputation: 0 },
   { id: 'interceptor', name: 'Interceptor', role: 'Interception', minRank: 2, minReputation: 50 },
-  { id: 'inspection', name: 'Inspection unit', role: 'Specialist inspection', minRank: 3, minReputation: 100 },
+  { id: 'inspection', name: 'Inspection unit', role: 'Specialist inspection', minRank: 3, minReputation: 100, deepScan: true },
   { id: 'heavy', name: 'Heavy response', role: 'Heavy response', minRank: 4, minReputation: 150 },
 ];
 
@@ -36,7 +38,8 @@ export interface OfficerStanding { rank: number; reputation: number }
 export function lockedReason(v: FleetVehicle, o: OfficerStanding): string | null {
   const why: string[] = [];
   if (o.rank < v.minRank) why.push(`needs rank ${rankName(v.minRank)} (you are ${rankName(o.rank)})`);
-  if (o.reputation < v.minReputation) why.push(`needs professional reputation ${v.minReputation} (you have ${o.reputation})`);
+  // (a vehicle that asks for none is open to an officer whose reputation has fallen below 0: nobody is suspended by it, #68)
+  if (v.minReputation > 0 && o.reputation < v.minReputation) why.push(`needs professional reputation ${v.minReputation} (you have ${o.reputation})`);
   return why.length ? why.join('; ') : null;
 }
 

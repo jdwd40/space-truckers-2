@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { COLONIES } from './colonies';
 import { Economy } from './economy';
-import { FREIGHT, Freight, lotMax, type Contract, type FreightRoads } from './freight';
+import { FREIGHT, Freight, lotMax, lotMin, type Contract, type FreightRoads } from './freight';
 import { Rng } from './sim/rng';
 import type { Job } from './sim/rules';
 import { contactsFor, declarationOf, UNDERWORLD, Underworld, type ShadyViewer } from './underworld';
@@ -100,6 +100,22 @@ describe('illegal offers', () => {
 });
 
 describe('what a load is, and what its papers say', () => {
+  it('short papers name a figure a legal load on the same trailer could have (#67)', () => {
+    const seen = new Set<string>();
+    for (let seed = 1; seed < 60; seed++) {
+      const w = world(seed);
+      for (const { station } of COLONIES) for (const j of w.shady.board(station, who(99, 0))) {
+        const x = j.illegal!;
+        if (x.source !== 'board') continue;
+        seen.add(`${j.cls}`);
+        expect(x.declared.qty).toBeGreaterThanOrEqual(lotMin(j.cls));
+        expect(x.declared.qty).toBeLessThan(x.truth.qty);
+        expect(x.truth.qty).toBeLessThanOrEqual(lotMax(j.cls));
+      }
+    }
+    expect(seen.size).toBeGreaterThan(1);
+  });
+
   it('declares an ordinary load and never what is aboard', () => {
     const w = world();
     for (const source of ['board', 'market', 'contact']) {
