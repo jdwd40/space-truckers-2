@@ -96,6 +96,8 @@ interface Call extends CallState {
   eta: number;
   /** units that could not get through */
   tried: string[];
+  /** wants a unit chosen: done one call a tick, because choosing searches a route for every free unit */
+  due: boolean;
 }
 
 export interface PatrolsCheckpoint { v: number; units: UnitState[]; calls: CallState[]; stamps: Record<string, number>; nextCall: number }
@@ -326,6 +328,9 @@ export class Patrols implements WorldSystem, Responders {
       } else if (!this.toRoad(u)) u.place!.ms += ms;
     }
     if (now % PATROL_AI.beatMs < ms) this.beat(now, true);
+    // one call a tick is given its unit, however many are waiting
+    const due = this.calls.find((c) => c.due);
+    if (due) this.dispatch(due);
   }
 
   /** a quiet step, ending now: the authority never steps past a beat, so one is taken only at the end */
@@ -368,7 +373,7 @@ export class Patrols implements WorldSystem, Responders {
 
   private callFor(inc: Incident): Call {
     let c = this.calls.find((x) => x.inc === inc);
-    if (!c) { c = { id: this.nextCall++, officers: [], inc, unit: null, crew: null, state: 'pending', why: '', eta: 0, tried: [] }; this.calls.push(c); }
+    if (!c) { c = { id: this.nextCall++, officers: [], inc, unit: null, crew: null, state: 'pending', why: '', eta: 0, tried: [], due: false }; this.calls.push(c); }
     return c;
   }
 
@@ -382,7 +387,7 @@ export class Patrols implements WorldSystem, Responders {
     return v;
   }
   /** a traffic stop, a crash or a breakdown has this ship */
-  private busy(v: Veh): boolean { return v.state !== 'drive' || !!v.partner || v.emergency; }
+  private busy(v: Veh): boolean { return v.state !== 'drive' || v.emergency; }
 
   /** the free unit that can reach `goal` soonest, with the seconds it needs; `skip` lists units not to send */
   private nearest(goal: Goal, skip: readonly string[] = []): { u: Unit; eta: number } | null {
@@ -425,6 +430,7 @@ export class Patrols implements WorldSystem, Responders {
   }
 
   alert(inc: Incident): Veh | null {
+    this.absorb(inc);
     const call = this.callFor(inc), net = this.world.net;
     if (call.unit) return call.unit === 'crew' ? call.crew : this.vehOf(call.unit);
     const goal = net.place(inc.seg, inc.rear - 120);
@@ -461,9 +467,7 @@ export class Patrols implements WorldSystem, Responders {
   /** the call an officer at `o` would share: an incident they are at, or another officer's backup close by */
   private sceneAt(o: Veh): Call | null {
     for (const inc of this.world.inc.list) {
-      if (inc.done || inc.phase === 'clear') continue;
-      const at = this.along(inc.seg, o);
-      if (at !== null && at > inc.rear - PATROL_AI.scene && at - o.totLen < inc.front + PATROL_AI.scene) return this.callFor(inc);
+      if (this.atScene(inc, o)) return this.callFor(inc);
     }
     for (const c of this.calls) {
       if (c.inc) continue;
@@ -474,6 +478,41 @@ export class Patrols implements WorldSystem, Responders {
     return null;
   }
 
+  /** whether `o` is at the scene of `inc`: one that has settled, so its extent is known, and is not yet cleared */
+  private atScene(inc: Incident, o: Veh): boolean {
+    if (inc.done || inc.phase === 'clear' || inc.phase === 'stopping') return false;
+    if (inc.cas.includes(o)) return true;
+    const at = this.along(inc.seg, o);
+    return at !== null && at > inc.rear - PATROL_AI.scene && at - o.totLen < inc.front + PATROL_AI.scene;
+  }
+
+  /**
+   * One call per scene, whenever the scene and the call came about: a backup call whose officer is at `inc` becomes
+   * part of that incident's call. Its unit goes to the scene if the scene has no police yet, and is freed otherwise.
+   */
+  private absorb(inc: Incident): void {
+    if (inc.done || inc.phase === 'clear' || inc.phase === 'stopping') return;
+    for (const c of [...this.calls]) {
+      if (c.inc) continue;
+      const lead = this.lead(c);
+      if (!lead || !this.atScene(inc, lead.veh)) continue;
+      const into = this.callFor(inc), u = this.units.find((x) => x.id === c.unit);
+      for (const k of c.officers) if (!into.officers.includes(k)) into.officers.push(k);
+      c.officers = [];
+      this.unassign(c, 'pending', '');
+      this.calls = this.calls.filter((x) => x !== c);
+      this.stats.joined++;
+      const v = u?.veh;
+      if (!u || !v || v.dead || into.unit || inc.police || v.state !== 'drive') continue;
+      // the unit that was coming to the officer is the scene's police: it is already on its way here
+      const goal = this.world.net.place(inc.seg, inc.rear - 120);
+      const r = this.world.net.route(v.seg, v.s, [goal], v.lane >= v.seg.lanes ? 1 : v.lane < 0 ? -1 : 0);
+      if (!r) continue;
+      inc.police = this.assign(into, u, goal, r.cost / PATROL_AI.haste);
+      this.stats.incidentUnit++;
+    }
+  }
+
   /** the officer a backup call is driven to: the first of its officers whose car is on the road */
   private lead(c: Call): Officer | null {
     for (const k of c.officers) { const o = this.officer(k); if (o?.road) return o; }
@@ -482,7 +521,7 @@ export class Patrols implements WorldSystem, Responders {
 
   /**
    * An officer asks for backup. Null when the call is open (a new one, or the one for the scene they are at); otherwise
-   * why not. The unit is chosen on the next beat at the latest, and at once when one is free.
+   * why not. The unit is chosen on a following tick, one call a tick.
    */
   request(key: string): string | null {
     const o = this.officer(key);
@@ -491,9 +530,9 @@ export class Patrols implements WorldSystem, Responders {
     this.stats.requested++;
     const shared = this.sceneAt(o.veh);
     if (shared) { shared.officers.push(key); this.stats.joined++; return null; }
-    const call: Call = { id: this.nextCall++, officers: [key], inc: null, unit: null, crew: null, state: 'pending', why: '', eta: 0, tried: [] };
+    const call: Call = { id: this.nextCall++, officers: [key], inc: null, unit: null, crew: null, state: 'pending', why: '', eta: 0, tried: [], due: false };
+    call.due = true;
     this.calls.push(call);
-    this.dispatch(call);
     return null;
   }
 
@@ -520,6 +559,8 @@ export class Patrols implements WorldSystem, Responders {
 
   /** find a unit for a backup call that has none */
   private dispatch(call: Call): void {
+    call.due = false;
+    if (call.unit) return;
     const lead = this.lead(call);
     if (!lead) { call.state = 'pending'; call.why = ''; return; }
     const goal = this.goalBehind(lead.veh), best = this.nearest(goal, call.tried);
@@ -532,6 +573,8 @@ export class Patrols implements WorldSystem, Responders {
     if (call.state !== 'unavailable') this.stats.unavailable++;
     call.state = 'unavailable';
     call.why = call.tried.length ? 'the way to you is blocked' : best ? 'no unit can reach you in time' : this.units.some((u) => this.free(u)) ? 'no unit can reach you' : 'every unit is busy';
+    // every unit has been tried: the road may clear, so they are all tried again from the next beat
+    call.tried = [];
   }
 
   private stateOfCall(c: Call): BackupState {
@@ -568,13 +611,16 @@ export class Patrols implements WorldSystem, Responders {
       }
       if (!live) continue;
       const lead = this.lead(c), u = this.units.find((x) => x.id === c.unit);
+      // the officer is at a scene now (it happened beside them, or they drove up to it): that scene's call is theirs
+      const scene = lead && this.world.inc.list.find((i) => this.atScene(i, lead.veh));
+      if (scene) { this.absorb(scene); continue; }
       if (!lead) {
         // the officers are off the road (disconnected, within their grace period): the unit is free for other work
         if (u) this.unassign(c, 'pending', '');
         else { c.state = 'pending'; c.why = ''; }
         continue;
       }
-      if (!u) { this.dispatch(c); continue; }
+      if (!u) { c.due = true; continue; }
       const v = u.veh!;
       if (v.emergency) continue;
       // the officer has moved: drive to where they are now
@@ -582,7 +628,7 @@ export class Patrols implements WorldSystem, Responders {
       this.world.traffic.reroute(v);
       const r = this.world.net.route(v.seg, v.s, [v.target], v.lane >= v.seg.lanes ? 1 : v.lane < 0 ? -1 : 0);
       if (r) c.eta = Math.round(r.cost / PATROL_AI.haste);
-      else { c.tried.push(u.id); this.unassign(c, 'pending', ''); this.dispatch(c); }
+      else { c.tried.push(u.id); this.unassign(c, 'pending', ''); c.due = true; }
     }
   }
 
@@ -640,7 +686,7 @@ export class Patrols implements WorldSystem, Responders {
     const inc = call.inc;
     this.unassign(call, 'pending', '');
     if (inc) { if (inc.police === u.veh) { inc.police = null; inc.policeHere = false; } return; }
-    this.dispatch(call);
+    call.due = true;
   }
 
   // ------------------------------------------------------------------ on the road
@@ -745,7 +791,7 @@ export class Patrols implements WorldSystem, Responders {
       const inc = call.inc;
       this.unassign(call, 'pending', '');
       if (inc && inc.police === v) { inc.police = null; inc.policeHere = false; }
-      else if (!inc) this.dispatch(call);
+      else if (!inc) call.due = true;
     }
     if (dock && dock.id === u.to) { this.arrive(u, now); return; }
     // through another station on the way, or gone from the road: it sets off again from a station
@@ -798,7 +844,7 @@ export class Patrols implements WorldSystem, Responders {
     for (const c of Array.isArray(d.calls) ? d.calls : []) {
       if (!c || !Number.isSafeInteger(c.id) || !Array.isArray(c.officers)) continue;
       const officers = c.officers.filter((k): k is string => typeof k === 'string');
-      if (officers.length) this.calls.push({ id: c.id, officers, inc: null, unit: null, crew: null, state: 'pending', why: '', eta: 0, tried: [] });
+      if (officers.length) this.calls.push({ id: c.id, officers, inc: null, unit: null, crew: null, state: 'pending', why: '', eta: 0, tried: [], due: false });
     }
     this.nextCall = Math.max(count(d.nextCall), 1, ...this.calls.map((c) => c.id + 1));
     this.beats.forEach((b, i) => { this.stamps[i] = count(d.stamps?.[`${b.a}|${b.b}`]); });

@@ -30,7 +30,7 @@ A human officer on duty counts as one unit on the beat they are driving, so AI u
 
 | Unit | Meaning |
 | --- | --- |
-| `patrol` | on its beat; free for a call unless its ship is on a traffic stop or in a crash |
+| `patrol` | on its beat; free for a call unless its ship is making a traffic stop or is in a crash |
 | `assigned` | driving to a call, siren on |
 | `scene` | at the call |
 
@@ -54,7 +54,7 @@ An officer on duty, driving, sends `{ k: 'backup', on: true }`. The authority an
 
 | State | Meaning |
 | --- | --- |
-| `pending` | asked for; a unit is chosen within one 6 s beat |
+| `pending` | asked for; a unit is chosen on a following tick (one call per tick, as choosing searches a route for every free unit) |
 | `assigned` | a unit is coming: its ship id, name (`Unit 3`) and seconds away |
 | `arrived` | the unit is behind the officer, in their lane or on their strip, and stays |
 | `unavailable` | no unit can come, with the reason; tried again every beat until cancelled |
@@ -63,10 +63,10 @@ An officer on duty, driving, sends `{ k: 'backup', on: true }`. The authority an
 
 Rules:
 
-- **One call per scene.** An officer within 600 units of an incident joins that incident's call and sees its unit or crew; nobody else is sent. An officer within 600 units of another officer's open call joins it. Otherwise the call is their own. An officer has one call at a time.
+- **One call per scene.** An officer within 600 units of an incident joins that incident's call and sees its unit or crew; nobody else is sent. An officer within 600 units of another officer's open call joins it. Otherwise the call is their own. An officer has one call at a time. This holds whenever the scene comes about: if an incident happens beside an officer who is already waiting for backup, or they drive up to one, their call becomes part of the incident's call within a beat. The unit that was coming becomes the scene's police if it has none, and is freed otherwise.
 - **Routing.** The unit drives from its own place by the ordinary router at 1.3 times the posted limit, siren on. It never turns across the road or drives against the traffic. Close behind the officer (450 units) it takes their lane, the shoulder and the emergency lane included, and stops 24 units behind them. If the officer drives on, it follows.
 - **Unreachable.** No free unit: `every unit is busy`. No route: `no unit can reach you`. More than 240 s away: `no unit can reach you in time`.
-- **Blocked.** A unit standing still for 30 s on the way is taken off and the next nearest is tried. When none is left: `the way to you is blocked`.
+- **Blocked.** A unit standing still for 30 s on the way is taken off and the next nearest is tried. When none is left: `the way to you is blocked`, and from the next beat every unit is tried again.
 - **Officers who go away.** While the officer's car is off the road (disconnected, in their grace period) the call is kept and its unit is free for other work. Back on the road, the call gets a unit again. An officer who ends the shift, times out or is removed leaves the call; a call nobody holds ends.
 
 ## Saving and restoring

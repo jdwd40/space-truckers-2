@@ -53,10 +53,10 @@ function place(w: { a: Authority }, id: string, seg: World['seg'], s: number, la
   w.a.sim.traffic.reroute(v);
   return v;
 }
-/** the far road: units parked out of reach of the scene under test */
+/** the far road: units out of the scene under test, each standing broken down so it cannot be sent anywhere */
 function away(w: World, ...ids: string[]) {
   const far = w.a.sim.net.roads.find((r) => r.name !== 'Polar Express' && r.f[0].kind === 'motorway' && r.f[0].len > 6000)!.f[0];
-  ids.forEach((id, i) => { const v = place(w, id, far, 1500 + i * 600); v.partner = v; });
+  ids.forEach((id, i) => { const v = place(w, id, far, 1500 + i * 600); v.state = 'broken'; v.v = 0; });
 }
 const control = (w: World, c: NetClient, on: boolean) => {
   const before = c.stats.refused;
@@ -243,7 +243,7 @@ describe('backup', () => {
 
   it('is unavailable with a reason when every unit is busy or none can reach, and is given a unit when one frees', () => {
     const w = world();
-    away(w, 'u1', 'u2', 'u3'); // each held on a stop of its own
+    away(w, 'u1', 'u2', 'u3'); // none can be sent
     expect(control(w, w.ca, true)).toBe(true);
     expect(w.ca.backup).toMatchObject({ state: 'unavailable', why: 'every unit is busy', unit: 0 });
     expect(backupLine(w.ca.backup)).toBe('No unit available: every unit is busy');
@@ -251,7 +251,7 @@ describe('backup', () => {
     const reach = PATROL_AI.reachS;
     (PATROL_AI as { reachS: number }).reachS = 1;
     try {
-      for (const id of ['u1', 'u2', 'u3']) w.a.patrols.vehOf(id)!.partner = null;
+      for (const id of ['u1', 'u2', 'u3']) w.a.patrols.vehOf(id)!.state = 'drive';
       w.net.run(PATROL_AI.beatMs / 1000 + 1);
       expect(w.ca.backup).toMatchObject({ state: 'unavailable', why: 'no unit can reach you in time' });
       expect(w.a.patrols.states().every((u) => u.task === 'patrol' && u.call === null)).toBe(true);
@@ -278,7 +278,29 @@ describe('backup', () => {
     expect(w.a.patrols.stats.reassigned).toBe(1);
     expect(u1.s).toBeLessThan(9000);
     expect(u2.s).toBeLessThan(9000);
+    // the road clears: the units that were blocked are tried again, and one comes
+    for (const o of w.a.sim.traffic.vs) if (o.state === 'broken' && o.type === 'long') o.dead = true;
+    expect(runUntil(w, 30, () => w.ca.backup?.state === 'assigned', [u1, u2]), 'tried again once the road is clear').toBe(true);
+    expect(runUntil(w, 90, () => w.ca.backup?.state === 'arrived', [u1, u2])).toBe(true);
   }, 120_000);
+
+  it('a unit whose traffic stop was given up is free again, and many calls at once are given units one a tick', () => {
+    const w = world({ both: true });
+    stand(w.bob.driver, w.seg, 4000, 1);
+    const u1 = place(w, 'u1', w.seg, 9000), u2 = place(w, 'u2', w.seg, 1000);
+    away(w, 'u3');
+    // what the traffic leaves behind when a stop is abandoned: driving again, the other ship still noted
+    u1.partner = npc(w.a.sim, w.seg, 20000, 0);
+    expect(w.a.patrols.request('a1')).toBeNull();
+    expect(w.a.patrols.request('b1')).toBeNull();
+    // nothing is searched for in the request itself
+    expect(w.a.patrols.openCalls().map((c) => c.unit)).toEqual([null, null]);
+    w.a.step();
+    expect(w.a.patrols.openCalls().map((c) => c.unit)).toEqual(['u1', null]);
+    w.a.step();
+    expect(w.a.patrols.openCalls().map((c) => c.unit)).toEqual(['u1', 'u2']);
+    void u2;
+  });
 });
 
 describe('one scene, one call, one unit', () => {
@@ -348,7 +370,7 @@ describe('one scene, one call, one unit', () => {
     const w = world();
     stand(w.ada.driver, w.seg, 11700, 2);
     away(w, 'u1', 'u2', 'u3');
-    for (const id of ['u1', 'u2', 'u3']) w.a.patrols.vehOf(id)!.partner = null; // free, but far away
+    for (const id of ['u1', 'u2', 'u3']) w.a.patrols.vehOf(id)!.state = 'drive'; // free, but far away
     const inc = breakdown(w, 12000);
     w.net.run(1);
     expect(inc.police).toBeNull();
@@ -368,6 +390,68 @@ describe('one scene, one call, one unit', () => {
     expect(w.a.patrols.openCalls()).toEqual([]);
     expect(w.a.patrols.stats).toMatchObject({ incidentUnit: 0, incidentCrew: 1 });
   }, 120_000);
+
+  it('backup asked for before a scene exists joins that scene: its unit becomes the scene’s police, and no second one is sent', () => {
+    const w = world();
+    stand(w.ada.driver, w.seg, 11700, 2);
+    const u1 = place(w, 'u1', w.seg, 9000), u2 = place(w, 'u2', w.seg, 6500);
+    away(w, 'u3');
+    expect(control(w, w.ca, true)).toBe(true);
+    expect(w.a.patrols.openCalls()).toMatchObject([{ incident: null, unit: 'u1', officers: ['a1'] }]);
+    // a wreck 300 ahead of the officer, after the call
+    const inc = breakdown(w, 12000);
+    w.net.run(1);
+    expect(inc.phase).toBe('wait');
+    expect(w.a.patrols.openCalls()).toMatchObject([{ incident: inc.id, unit: 'u1', officers: ['a1'] }]);
+    expect(inc.police).toBe(u1);
+    expect(unit(w, 'u2')).toMatchObject({ task: 'patrol', call: null });
+    expect(runUntil(w, 60, () => inc.policeHere, [u1, u2]), 'police reach the scene').toBe(true);
+    expect(policeAt(w, inc)).toEqual([u1]);
+    const t0 = w.net.t;
+    expect(runUntil(w, 90, () => inc.done, [u1, u2])).toBe(true);
+    expect(w.net.t - t0).toBeLessThan(60);
+    expect(w.a.patrols.openCalls()).toEqual([]);
+    expect(w.a.patrols.states().every((u) => u.task === 'patrol' && u.call === null)).toBe(true);
+  }, 120_000);
+
+  it('an officer whose own car breaks down with backup on the way gets that one unit as the scene’s police', () => {
+    const w = world();
+    stand(w.ada.driver, w.seg, 12000, 1);
+    const u1 = place(w, 'u1', w.seg, 9000), u2 = place(w, 'u2', w.seg, 6500);
+    away(w, 'u3');
+    expect(control(w, w.ca, true)).toBe(true);
+    w.net.run(1);
+    const inc = w.a.sim.inc.playerBreakdown(w.A)!;
+    expect(inc).toBeTruthy();
+    expect(runUntil(w, 20, () => inc.phase === 'wait')).toBe(true);
+    w.net.run(0.2);
+    expect(w.a.patrols.openCalls()).toMatchObject([{ incident: inc.id, unit: 'u1', officers: ['a1'] }]);
+    expect(inc.police).toBe(u1);
+    expect(runUntil(w, 60, () => inc.policeHere, [u1, u2])).toBe(true);
+    expect(policeAt(w, inc)).toEqual([u1]);
+    expect(unit(w, 'u2')).toMatchObject({ task: 'patrol', call: null });
+    expect(runUntil(w, 120, () => inc.done, [u1, u2])).toBe(true);
+    expect(w.a.patrols.openCalls()).toEqual([]);
+  }, 120_000);
+
+  it('an officer who drives up to a scene with a call open joins it, and the unit that was coming is freed', () => {
+    const w = world();
+    stand(w.ada.driver, w.seg, 9000, 2);
+    place(w, 'u2', w.seg, 4000);
+    const u1 = place(w, 'u1', w.seg, 10500);
+    away(w, 'u3');
+    const inc = breakdown(w, 12000);
+    w.net.run(1);
+    expect(inc.police).toBe(u1); // the scene has its own unit; the officer is too far back to be at it
+    expect(control(w, w.ca, true)).toBe(true);
+    expect(w.a.patrols.openCalls().length).toBe(2);
+    expect(unit(w, 'u2').task).toBe('assigned');
+    stand(w.ada.driver, w.seg, 11650, 2); // now at the scene
+    w.net.run(PATROL_AI.beatMs / 1000 + 1);
+    expect(w.a.patrols.openCalls()).toMatchObject([{ incident: inc.id, unit: 'u1', officers: ['a1'] }]);
+    expect(unit(w, 'u2')).toMatchObject({ task: 'patrol', call: null });
+    expect(policeAt(w, inc)).toEqual([u1]);
+  }, 60_000);
 
   it('police reach a scene about as soon with the roster as without it', () => {
     const arrival = (patrols: number, unitAt: number | null) => {
