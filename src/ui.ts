@@ -162,6 +162,8 @@ export class UIScene extends Phaser.Scene {
       if (k === 'n' || k === 'escape' || k === 'backspace' || k === 'enter' || k === GIVE_UP_KEY) { this.closeGiveUp(); return; }
     }
     if (k === GIVE_UP_KEY && this.mayGiveUp()) { this.askGiveUp(); return; }
+    // (Esc shuts the choices for a ship ahead before it pauses)
+    if (k === 'escape' && this.shipOpen) { this.shipOpen = false; return; }
     if (k === 'escape' || k === 'p') { this.togglePause(); return; }
     if (this.board) { this.boardKey(k); return; }
     if (this.modal) {
@@ -574,10 +576,9 @@ export class UIScene extends Phaser.Scene {
   /** the keys of a stop; true when the key was one of them */
   private shipKey(k: string, repeat: boolean): boolean {
     const p = (PLACE_KEYS as readonly string[]).indexOf(k), open = this.shipOpen;
-    if (k !== STOP_KEY && k !== NEXT_SHIP_KEY && !(open && (k === FOLLOW_KEY || k === 'escape' || p >= 0))) return false;
+    if (k !== STOP_KEY && k !== NEXT_SHIP_KEY && !(open && (k === FOLLOW_KEY || p >= 0))) return false;
     if (repeat) return true;
     if (k === NEXT_SHIP_KEY) this.shipChoice('next');
-    else if (k === 'escape') this.shipOpen = false;
     else if (k === FOLLOW_KEY) this.shipChoice('follow');
     else if (p >= 0) this.shipChoice(`place${p}` as ShipChoice);
     else if (open) this.shipChoice('nearest');
