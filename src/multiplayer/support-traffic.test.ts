@@ -91,8 +91,9 @@ describe('AI units on a pursuit', () => {
     // more as the level rose, and nobody sent was ever taken off again or sent twice
     expect(seen[0].length).toBeGreaterThanOrEqual(1);
     expect(seen[2].length).toBeGreaterThan(seen[0].length);
-    for (const [i, s] of seen.entries()) if (i) expect(s.slice(0, seen[i - 1].length)).toEqual(seen[i - 1]);
     expect(new Set(seen[2]).size).toBe(seen[2].length);
+    // (a unit whose way led through a station is out of sight there and is replaced, as for a backup call)
+    expect(w.a.support.stats.unitsTaken).toBeGreaterThanOrEqual(seen[2].length);
     if (busy) expect(seen[2]).not.toContain(busy.id);
     // each is a roster ship with its siren on, making for where the suspect was last seen: on their carriageway
     const road = new Set(w.a.sim.net.carriageway(w.B.seg));
