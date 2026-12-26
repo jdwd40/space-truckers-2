@@ -1,24 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { CAUTION, MARKER_PX, ageText, answerLines, compareLine, descText, markerAt, markers, matches, shipCard, shipToCheck, sightingCard, type Near } from './intelview';
+import { CAUTION, MARKER_PX, ageText, answerLines, compareLine, descText, markerAt, markers, matches, shipCard, sightingCard } from './intelview';
 import { compare, type Registration, type Sighting } from './sim/sightings';
 
 const reg: Registration = { plate: 'KX419T', kind: 'tanker', colour: 'silver', trailers: 1, keeper: 'Corsair Haulage', offences: [] };
 const seen = (id: number, o: Partial<Sighting['desc']> = {}, s: Partial<Sighting> = {}): Sighting => ({
   id, source: 'report', atMs: 1000, x: 0, y: 0, h: 0, road: 'M1', towards: 'Vesta', dest: null, speed: null, limit: null, pinned: false,
   desc: { kind: 'tanker', colour: 'silver', trailers: 1, plate: 'K?4??T', ...o }, ...s,
-});
-const ship = (id: number, x: number, o: Partial<Near> = {}): Near => ({ id, x, y: 0, h: 0, type: 'rig', isPlayer: false, livery: 'truck', dead: false, seg: { road: 'M1' }, ...o });
-
-describe('the ship a check asks about', () => {
-  const me = ship(1, 0, { isPlayer: true, livery: 'patrol' });
-  it('is the nearest cargo ship or driver ahead on the same carriageway', () => {
-    expect(shipToCheck(me, [me, ship(2, 300), ship(3, 200)])?.id).toBe(3);
-    expect(shipToCheck(me, [ship(4, 100, { type: 'player', isPlayer: true })])?.id).toBe(4);
-  });
-  it('is never one that cannot be looked up', () => {
-    const no = [ship(2, -50), ship(3, 100, { type: 'taxi' }), ship(4, 100, { type: 'police' }), ship(5, 100, { isPlayer: true, livery: 'patrol' }), ship(6, 100, { h: Math.PI }), ship(7, 100, { seg: { road: 'M2' } }), ship(8, 440), ship(9, 100, { dead: true })];
-    expect(shipToCheck(me, no)).toBeNull();
-  });
 });
 
 describe('what the screens say', () => {

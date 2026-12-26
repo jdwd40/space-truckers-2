@@ -11,14 +11,15 @@
 import { ARREST } from './arrest';
 import type { ServiceRec } from './sim/dispatch';
 import { CALL_NAMES } from './sim/dispatch';
-import type { DutyLine, DutyRec, DutyStatement } from './sim/duty';
+import { newWork, type CareerWork } from './sim/career';
+import { PAY_RATE, type DutyLine, type DutyRec, type DutyStatement } from './sim/duty';
 import type { OfficerStanding } from './sim/fleet';
 import type { ArrestCase, WorldSystem } from './multiplayer/lifecycle';
 import { CANCELLED_BY_OFFICER, stopKey, type StopRecord } from './stops';
 
 export const DUTY = {
   /** salary for each whole paid minute, and how many are paid at a time */
-  rate: 100, everyMin: 5,
+  rate: PAY_RATE, everyMin: 5,
   /** time counts while the officer has used a control that did something within this long */
   activeMs: 3 * 60_000,
   /** the share of salary kept back below a reputation, worst first */
@@ -120,6 +121,8 @@ interface Timer {
 export interface DutyCheckpoint { v: number; timers: [string, Timer][] }
 export const DUTY_VERSION = 1;
 
+/** the work an officer is credited with (#73), kept in step with the ledger entries it is read back from */
+const workOf = (a: DutyAccount): CareerWork => (a.standing.work ??= newWork());
 const minutes = (ms: number) => Math.floor(ms / 60_000);
 export const trimOf = (reputation: number) => DUTY.trims.find((t) => reputation < t.below)?.share ?? 0;
 
@@ -173,7 +176,7 @@ export class Duty implements WorldSystem {
     if (!s || !due) return;
     const base = due * DUTY.rate, trim = Math.round(base * trimOf(a.standing.reputation));
     s.settledMin += due; s.payments++; s.base += base; s.adjustment -= trim; s.total += base - trim;
-    this.fund(a, base - trim);
+    this.fund(a, base - trim); workOf(a).salary += base;
     const entries: DutyEntry[] = [{ balance: 'funds', amount: base, reason: REASON.salary }];
     if (trim) entries.push({ balance: 'funds', amount: -trim, reason: REASON.trim });
     if (a.standing.reputation >= 0) a.book.recovered = 0;
@@ -187,6 +190,9 @@ export class Duty implements WorldSystem {
     }
     this.world.commit({ key: a.key, eventId: `duty:${s.id}:${s.payments}`, entries });
   }
+
+  /** pays the whole minutes so far: an officer's career is about to be looked at (#73) */
+  settle(key: string): void { const a = this.world.account(key); if (a) this.pay(a); }
 
   private close(a: DutyAccount, now: number): void {
     this.pay(a);
@@ -283,7 +289,7 @@ export class Duty implements WorldSystem {
     const each = Math.floor(DUTY.capture.pay / shares.length), rest = DUTY.capture.pay - each * shares.length;
     for (const a of shares) {
       const first = a.key === c.by, pay = each + (first ? rest : 0);
-      this.write(a, shares.length > 1 ? `Capture, shared by ${shares.length}` : 'Capture', pay, DUTY.capture.reputation);
+      this.write(a, shares.length > 1 ? `Capture, shared by ${shares.length}` : 'Capture', pay, DUTY.capture.reputation); workOf(a).captures++;
       this.world.commit({
         key: a.key, eventId: `bonus:${c.id}:${a.key}`, capture: { id: c.id, first },
         entries: [{ balance: 'funds', amount: pay, reason: REASON.capture }, { balance: 'reputation', amount: DUTY.capture.reputation, reason: REASON.capture }],
@@ -310,6 +316,7 @@ export class Duty implements WorldSystem {
     const name = `${CALL_NAMES[s.type]} call finished`;
     if (!this.service.fresh) { this.write(a, `${name}: no reputation, a driver counts once in 6 hours`, 0, 0); return; }
     this.write(a, name, 0, DUTY.service.reputation);
+    if (s.type === 'stranded') workOf(a).motorists++; else if (s.type === 'collision') workOf(a).collisions++;
     this.world.commit({ key, eventId: `${id}:${key}`, entries: [{ balance: 'reputation', amount: DUTY.service.reputation, reason: `${REASON.service}: ${s.type}` }] });
   }
 
@@ -359,7 +366,7 @@ export class Duty implements WorldSystem {
     // a complete inspection of a vehicle let go earns nothing: a record of it is kept for a career's achievements (#73)
     const a = this.world.account(r.officer);
     if (!a || !clean || marks.size || again || !f.complete || r.state !== 'released' || !this.fresh('inspection', r.target.kind === 'driver' ? [r.target.key] : [])) return;
-    this.write(a, 'Inspection complete', 0, 0);
+    this.write(a, 'Inspection complete', 0, 0); workOf(a).inspections++;
     this.world.commit({ key: a.key, eventId: `inspection:${id}:${a.key}`, entries: [], inspection: true });
   }
 

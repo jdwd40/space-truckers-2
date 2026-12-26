@@ -21,7 +21,9 @@ import { SectorView } from './sectorview';
 import type { SectorMapScene } from './sectormap';
 import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type RepairQuote, type RouteComparison, type RoutePlans } from './sim/sim';
 import { cameraLine, type Registration } from './sim/sightings';
-import { shipToCheck } from './intelview';
+import { canCheck, openStop, shipChosen, shipsAhead } from './stopview';
+import type { StopDir, StopPlaceView } from './sim/stop';
+import type { CheckKind } from './sim/inspection';
 import { STATION_R } from './sim/dock';
 import { mpSession, createClient } from './multiplayer/session';
 import type { NetClient } from './multiplayer/client';
@@ -597,6 +599,7 @@ export class WorldScene extends Phaser.Scene {
       case 'board': if (!(this.mp && G.mode === 'title')) bus.emit('board', e.station, e.jobs, e.result, e.illegal); break;
       case 'police': bus.emit('police', e.reason, e.fine); this.showEscort(); break;
       case 'lookup': this.checked = e.reg ? { ship: e.ship, reg: e.reg, at: performance.now() } : this.checked; bus.emit('lookup', e.reg); break;
+      case 'stopPlaces': this.stopPlaces = { ship: e.ship, places: e.places }; break;
       case 'camera': toast(cameraLine(e), '#ffd27a', 5000); break;
       case 'repairQuote': bus.emit('repairQuote', e.quote); break;
       // like the board, the desk waits behind the title screen, so a key pressed there never answers it (openFirstBoard)
@@ -674,6 +677,8 @@ export class WorldScene extends Phaser.Scene {
   get siren(): boolean { return this.driver.veh.siren; }
   /** the backup this officer has asked for (#62), as the authority last reported it */
   get backup() { return this.mp?.backup ?? null; }
+  /** the duty statement (#72), of the shift under way or the one just finished */
+  get statement() { return this.mp?.statement ?? null; }
   /** ask the authority to switch the lights or siren, or for a patrol manoeuvre: it answers with the new state or a refusal */
   patrolControl(a: { k: 'lights'; on: boolean } | { k: 'siren'; on: boolean } | { k: 'backup'; on: boolean } | { k: 'move'; m: PatrolMove }) {
     if (!this.onPatrol || !this.mp) return;
@@ -683,7 +688,50 @@ export class WorldScene extends Phaser.Scene {
   checked: { ship: number; reg: Registration; at: number } | null = null;
   /** the ship a check would ask about now: bracketed on the road, so the officer knows which it is */
   get checkTarget(): Veh | null {
-    return this.onPatrol ? shipToCheck(this.player, this.traffic.vs) : null;
+    if (!this.onPatrol) return null;
+    const s = this.stop;
+    // with a stop open there is only the one vehicle
+    if (openStop(s)) return this.traffic.vs.find((v) => v.id === s!.ship && !v.dead) ?? null;
+    return shipChosen(this.player, this.traffic.vs, this.chosen);
+  }
+  /** whether that ship can be looked up: cargo ships and drivers' rigs can */
+  get checkable(): boolean { const v = this.checkTarget; return !!v && canCheck(v); }
+  /** the traffic stop this driver is party to (#66), from either side; null with none */
+  get stop() { return this.mp?.stop ?? null; }
+  /** the inspection at that stop (#67), as this party may see it; null with none */
+  get inspect() { return this.mp?.inspect ?? null; }
+  /** a stop beside this officer that they may take over (#67) */
+  get takeOver() { return this.onPatrol ? this.mp?.takeOver ?? null : null; }
+  /** run a check, hand a stop over, take one over, or arrest its driver (#67, #68) */
+  inspectControl(a: { k: 'check'; check: CheckKind } | { k: 'handOver'; on: boolean } | { k: 'takeOver'; ship: number } | { k: 'arrest' }) {
+    if (!this.onPatrol || !this.mp) return;
+    this.mp.control(a); this.drainEvents();
+  }
+  /** the ship the officer picked themselves; it stands while that ship is still ahead */
+  private chosen: number | null = null;
+  /** the safe places last offered for a ship */
+  stopPlaces: { ship: number; places: StopPlaceView[] } | null = null;
+  /** go on to the next ship ahead; false when there is no other */
+  nextShip(): boolean {
+    const list = shipsAhead(this.player, this.traffic.vs), i = list.findIndex((v) => v.id === this.checkTarget?.id);
+    if (!this.onPatrol || openStop(this.stop) || list.length < 2) return false;
+    this.chosen = list[(i + 1) % list.length].id;
+    return true;
+  }
+  /** pick the ship under a tap on the road, `reach` screen pixels around it */
+  chooseShipAt(x: number, y: number, reach: number): boolean {
+    if (!this.onPatrol || openStop(this.stop)) return false;
+    const cam = this.cameras.main, at = cam.getWorldPoint(x, y);
+    const near = shipsAhead(this.player, this.traffic.vs).map((v) => ({ v, d: Math.hypot(v.x - Math.cos(v.h) * v.totLen / 2 - at.x, v.y - Math.sin(v.h) * v.totLen / 2 - at.y) - v.totLen / 2 }))
+      .filter((o) => o.d * cam.zoom < reach).sort((a, b) => a.d - b.d)[0];
+    if (!near) return false;
+    this.chosen = near.v.id;
+    return true;
+  }
+  /** order the ship to stop, ask where it could, or end the stop (#66) */
+  stopControl(a: { k: 'stop'; ship: number; dir: StopDir; place?: number } | { k: 'stopPlaces'; ship: number } | { k: 'stopEnd' }) {
+    if (!this.onPatrol || !this.mp) return;
+    this.mp.control(a); this.drainEvents();
   }
   /** ask for a ship's registration, or keep or drop a sighting (#65) */
   intelControl(a: { k: 'lookup'; ship: number } | { k: 'pin'; id: number; on: boolean } | { k: 'dismiss'; id: number }) {
@@ -694,8 +742,9 @@ export class WorldScene extends Phaser.Scene {
     const g = this.checkG;
     if (!g) return;
     g.clear();
-    if (!this.onPatrol) { this.checked = null; return; }
-    const v = this.checkTarget;
+    if (!this.onPatrol) { this.checked = null; this.chosen = null; this.stopPlaces = null; }
+    // a driver told to stop sees the same corners round the patrol car
+    const st = this.stop, v = this.onPatrol ? this.checkTarget : openStop(st) ? this.traffic.vs.find((o) => o.id === st!.ship && !o.dead) : null;
     if (!v || v.alpha < 0.3) return;
     // four corners round the cab, white on a dark edge so they read on any road
     const L = 46, W = v.w / 2 + 7, k = 11, c = Math.cos(v.h), s = Math.sin(v.h);

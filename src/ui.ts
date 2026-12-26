@@ -4,9 +4,14 @@ import { GIVE_UP_KEY, GIVE_YES_KEY, giveRow, giveTextWidth, giveUpBox, giveUpLin
 import type { UnderworldRec } from './multiplayer/protocol';
 import { backupButton, backupLine } from './sim/backup';
 import { ANSWER_MS, CHECK_KEY, INTEL_KEY, NEWS_MS, answerLines, descText } from './intelview';
+import { END_GUARD_MS, FOLLOW_KEY, NEXT_SHIP_KEY, PLACE_KEYS, SHIP_CHOICES, STOP_KEY, choiceGrid, openStop, placeFace, shipChoiceLayout, shipName, stopCard, stopCardLayout, type ShipChoice } from './stopview';
+import { INSPECT_CHOICES, INSPECT_KEY, arrestAsk, arrestCost, choiceFace, choiceLive, driverCard, pagesOf, recordCard, recordLayout, takeOverCard, type InspectChoice } from './inspectview';
+import type { OfficerInspection } from './sim/inspection';
 import { LOOKUP, type Registration } from './sim/sightings';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
 import Phaser from 'phaser';
+import { DUTY_KEY, dutyCard, dutyCardBox, dutyLayout, dutySheet, overCard, OVER_MS, pastButton, type SheetButton } from './dutyview';
+import type { DutyStatement } from './sim/duty';
 import { boardStillWanted } from './boardgate';
 import { dockStockLine, emptyBoardText, landedLine } from './marketview';
 import type { Landed, MarketWire } from './market';
@@ -43,7 +48,7 @@ export class UIScene extends Phaser.Scene {
   laneBtns: Btn[] = [];
   /** patrol controls (#61): shown only on a shift in a department car */
   patrolC!: Phaser.GameObjects.Container; patrolT!: Phaser.GameObjects.Text; patrolU = 1;
-  patrolBtns: { lights?: Btn; siren?: Btn; /** on a phone: opens and closes the manoeuvres */ more?: Btn; backup?: Btn; check?: Btn; moves: Partial<Record<PatrolMove, Btn>> } = { moves: {} };
+  patrolBtns: { lights?: Btn; siren?: Btn; /** on a phone: opens and closes the manoeuvres */ more?: Btn; backup?: Btn; check?: Btn; /** desktop: orders or ends a stop */ stop?: Btn; /** the choices for the ship ahead (#66) */ ship?: Partial<Record<ShipChoice, Btn>>; /** the choices at a stopped vehicle (#67) */ inspect?: Partial<Record<InspectChoice, Btn>>; moves: Partial<Record<PatrolMove, Btn>> } = { moves: {} };
   /** on a phone, whether the manoeuvres are open */
   patrolOpen = false;
   /** the backup status line (#62): its text and, on a phone, the chip behind it */
@@ -74,6 +79,14 @@ export class UIScene extends Phaser.Scene {
   board: { jobs: Job[]; rows: string; since: number; market: MarketWire | null } | null = null;
   /** the Police HQ desk on screen, if any (#60): its buttons, 1–4, Enter, A/D and Esc answer it */
   hqDesk: HQDesk | null = null;
+  /** the duty statement on screen, if any (#72): the shifts it can show, which one and which page, and the HQ desk it lies over */
+  sheet: { list: DutyStatement[] | null; at: number; page: number; desk: HQDesk | null; seen: string } | null = null;
+  /** the shift last seen under way, and one that has ended and whose statement has not been shown yet */
+  private shiftSeen: number | null = null; private shiftOver = false;
+  /** a shift just ended, told on the job card: since when (browser time) */
+  private over: { at: number } | null = null;
+  /** the job card is showing duty pay, or that a shift is over */
+  private cardOnDuty = false;
   navC = { x: 0, y: 0, R: 100 };
   banner = { x: 0, y: 0, w: 0, h: 0 };
   /** the sat-nav banner's own scale: larger than the rest of the HUD on a narrow portrait screen, where it would be unreadable (#54) */
@@ -118,12 +131,16 @@ export class UIScene extends Phaser.Scene {
     bus.on('sectormap', (open: boolean) => this.root.setVisible(!open));
     bus.on('lookup', (reg: Registration | null) => { if (!reg) this.showToast('No answer: that ship is out of reach now', '#ffd27a', 3000); });
     bus.on('police', (reason: string, fine: number) => this.showToast(fine > 0 ? `🚓 Pulled over: ${reason} — fined ${money(fine)}` : `🚓 Pulled over: ${reason} — just a warning this time!`, '#ffb4b4', 5000));
+    // a tap on a ship on the road picks it, for an officer
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer, over: unknown[]) => { if (!over.length && !this.modal && !this.world.sectorOpen && this.world.chooseShipAt(p.x, p.y, TOUCH_MIN / 2)) { sfx.click(); this.askPlaces(); } });
     const kb = this.input.keyboard!;
     kb.on('keydown', (e: KeyboardEvent) => this.onKey(e));
     this.showTitle();
   }
 
   private onKey(e: KeyboardEvent) {
+    // (on the road the statement takes only its closing keys: the rest still drive)
+    if (this.sheet && this.sheetKey(e.key.toLowerCase())) return;
     if (this.hqDesk) {
       const d = this.hqDesk, k = e.key.toLowerCase();
       const takeable = (i: number) => d.role === 'trucker' && !d.blockers.length && d.fleet[i] && !d.fleet[i].locked;
@@ -144,6 +161,7 @@ export class UIScene extends Phaser.Scene {
       return;
     }
     const k = e.key.toLowerCase();
+    if (k === DUTY_KEY && this.over) { this.openSheet(); return; }
     // the sector map takes the keys while it is open: M, Esc or P close it, everything else waits
     if (this.world.sectorOpen) {
       if (k === 'm' || k === 'escape' || k === 'p') this.world.closeSectorMap();
@@ -159,9 +177,15 @@ export class UIScene extends Phaser.Scene {
       if (k === 'n' || k === 'escape' || k === 'backspace' || k === 'enter' || k === GIVE_UP_KEY) { this.closeGiveUp(); return; }
     }
     if (k === GIVE_UP_KEY && this.mayGiveUp()) { this.askGiveUp(); return; }
+    if (this.arrestQ) {
+      if (k === 'enter') { this.arrest(e.timeStamp); return; }
+      if (k === 'escape' || k === 'backspace' || k === 'n') { this.closeArrest(); return; }
+    }
+    // (Esc shuts the open choices before it pauses)
+    if (k === 'escape' && (this.shipOpen || this.checksOpen)) { this.shipOpen = this.checksOpen = false; return; }
     if (k === 'escape' || k === 'p') { this.togglePause(); return; }
     if (this.board) { this.boardKey(k); return; }
-    if (this.modal) {
+    if (this.modal && !this.sheet) {
       if ((e.key === 'Enter' || e.key === ' ') && G.mode === 'title') this.startGame();
       return;
     }
@@ -170,8 +194,10 @@ export class UIScene extends Phaser.Scene {
       const a = patrolKey(k, this.world, this.patrolWait, this.time.now);
       if (a) { this.patrol(a); return; }
       if (k === LIGHTS_KEY || k === SIREN_KEY) return;
+      if (this.inspectKey(k, e.repeat) || this.shipKey(k, e.repeat)) return;
       if (k === CHECK_KEY) { if (!e.repeat) this.checkShip(); return; }
       if (k === INTEL_KEY) { this.openIntel(); return; }
+      if (k === DUTY_KEY) { if (!e.repeat) this.openSheet(); return; }
     }
     if (k >= '1' && k <= '5') bus.emit('speed', Number(k));
     else if (k === 'b' || k === ' ') bus.emit('brake');
@@ -198,8 +224,16 @@ export class UIScene extends Phaser.Scene {
     const job = G.job;
     if (this.giveAsk || !job || !this.mayGiveUp()) return;
     sfx.click();
+    const keys = !patrolCompact(this.scale.width, this.scale.height);
+    const box = this.question(['Give up this job?', ...giveUpLines(job, this.world.mp!.underworld?.standing ?? 0)],
+      keys ? 'Keep job  (Esc)' : 'Keep job', () => this.closeGiveUp(), keys ? `Give up  (${GIVE_YES_KEY.toUpperCase()})` : 'Give up', (t) => this.giveUp(t));
+    const ask = this.giveAsk = { key: `${job.id}:${job.stage}`, shown: null as number | null, box };
+    this.whenDrawn((at) => { ask.shown = at; });
+  }
+  /** a question over the cards, clear of the road: `keep` changes nothing, `yes` is told when it was pressed */
+  private question(lines: string[], keep: string, onKeep: () => void, yes: string, onYes: (pressed: number) => void): Phaser.GameObjects.Container {
     const W = this.scale.width, H = this.scale.height, u = this.u, box = this.add.container(0, 0);
-    const words = this.txt(0, 0, ['Give up this job?', ...giveUpLines(job, this.world.mp!.underworld?.standing ?? 0)].join('\n'), 14, '#ffffff', false)
+    const words = this.txt(0, 0, lines.join('\n'), 14, '#ffffff', false)
       .setFontSize(Math.max(12, Math.round(15 * u))).setLineSpacing(3).setWordWrapWidth(giveTextWidth(W, H, u));
     const l = giveUpBox(W, H, u, words.height);
     const bg = this.add.graphics();
@@ -208,16 +242,14 @@ export class UIScene extends Phaser.Scene {
     // presses on the panel stop here: nothing under it is meant
     bg.setInteractive(new Phaser.Geom.Rectangle(l.panel.x, l.panel.y, l.panel.w, l.panel.h), Phaser.Geom.Rectangle.Contains);
     box.add([bg, words.setPosition(l.text.x, l.text.y)]);
-    const keys = !patrolCompact(W, H);
     const add = (q: Rect, label: string, run: (t: number) => void, fill: number, stroke: number) => {
       const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, 15, () => run(this.input.activePointer.downTime), fill, stroke);
       b.t.setFontSize(14); box.add(b.c);
     };
-    add(l.keep, keys ? 'Keep job  (Esc)' : 'Keep job', () => this.closeGiveUp(), 0x1f8a5a, 0x7ff0c0);
-    add(l.give, keys ? `Give up  (${GIVE_YES_KEY.toUpperCase()})` : 'Give up', (t) => this.giveUp(t), 0x5a1f28, 0xff6b6b);
+    add(l.keep, keep, () => onKeep(), 0x1f8a5a, 0x7ff0c0);
+    add(l.give, yes, onYes, 0x5a1f28, 0xff6b6b);
     this.root.add(box);
-    const ask = this.giveAsk = { key: `${job.id}:${job.stage}`, shown: null as number | null, box };
-    this.whenDrawn((at) => { ask.shown = at; });
+    return box;
   }
   private closeGiveUp() { this.giveAsk?.box.destroy(true); this.giveAsk = null; }
   /** `pressed`: when the finger or key went down. Taken only once the question has been on screen long enough to read */
@@ -227,6 +259,122 @@ export class UIScene extends Phaser.Scene {
     sfx.click();
     this.closeGiveUp();
     this.world.giveUpJob(job.stage !== 'pickup');
+  }
+
+  // ------------------------------------------------------------------ duty pay (#72)
+  /** the job card's place while on duty: the shift's pay, and whether time is counting */
+  private drawDutyCard() {
+    const u = this.u, short = patrolCompact(this.scale.width, this.scale.height), box = dutyCardBox(this.scale.width, u, short), s = this.world.statement, card = this.over && s ? overCard(s, short, box.narrow) : dutyCard(s, short, box.narrow);
+    this.cardOnDuty = true;
+    const key = `duty:${card.title}:${card.sub}`;
+    if (this.last.job === key) return;
+    this.last.job = key;
+    const { x, y, w, h } = box, edge = card.paused ? 0xffb04a : CYAN;
+    this.jobG.clear();
+    this.jobG.fillStyle(0x000000, 0.25); this.jobG.fillRoundedRect(x + 3 * u, y + 4 * u, w, h, 12 * u);
+    this.jobG.fillStyle(PANEL, 0.88); this.jobG.fillRoundedRect(x, y, w, h, 12 * u);
+    this.jobG.lineStyle(2 * u, edge, 0.9); this.jobG.strokeRoundedRect(x, y, w, h, 12 * u);
+    this.giveT.setVisible(false);
+    this.giveZ.input!.enabled = !!this.world.statement;
+    this.giveZ.setSize(w, Math.max(TOUCH_MIN, h)); this.giveZ.input!.hitArea.setSize(w, Math.max(TOUCH_MIN, h));
+    const pad = short ? 6 : 16 * u;
+    const fit = (t: Phaser.GameObjects.Text) => t.setScale(Math.min(1, (w - pad - 4) / Math.max(1, t.width)));
+    fit(this.jobT.setPosition(x + pad, y + (short ? (box.narrow ? 1 : 4) : 10 * u)).setFontSize(short ? 13 : Math.round(17 * u)).setScale(1).setText(card.title));
+    fit(this.jobSub.setPosition(x + pad, y + (short ? (box.narrow ? 16 : 22) : 34 * u)).setFontSize(short ? (box.narrow ? 10 : 11) : Math.round(14 * u)).setLineSpacing(short ? 0 : 4 * u).setScale(1).setColor(card.paused ? '#ffd27a' : '#bcd2ff').setText(card.sub));
+  }
+  /** the job card's text goes back to where and how the HUD built it */
+  private restoreJobCard() {
+    const u = this.u;
+    this.jobT.setPosition(30 * u, 104 * u).setFontSize(Math.round(17 * u)).setScale(1);
+    this.jobSub.setPosition(30 * u, 128 * u).setFontSize(Math.round(14 * u)).setLineSpacing(4 * u).setColor('#bcd2ff').setScale(1);
+  }
+  /** parked at Police HQ */
+  private parkedAtDesk(): boolean { return this.world.pstate === 'hq'; }
+  /**
+   * A shift that ends while it is being watched: the truck leaves HQ at once, so the job card says so and offers the
+   * statement. It opens by itself only over the HQ desk, where the truck is parked.
+   */
+  private watchShift() {
+    const w = this.world, s = w.statement;
+    if (s && s.endedMs === null) { this.shiftSeen = s.startedMs; this.over = null; }
+    // (the statement can say the shift is over before the page hears that the duty and the parking are)
+    else if (s && s.startedMs === this.shiftSeen) { this.shiftSeen = null; this.shiftOver = true; this.over = { at: performance.now() }; this.last.job = ''; }
+    if (this.over && (G.job || performance.now() - this.over.at > OVER_MS)) this.over = null;
+    if (!this.over) this.shiftOver = false;
+    if (!w.duty && !this.over && this.cardOnDuty) { this.cardOnDuty = false; this.last.job = ''; this.giveZ.input!.enabled = false; this.restoreJobCard(); }
+    const open = this.sheet;
+    // one opened on the running shift follows it
+    if (open && !open.list && s && open.seen !== JSON.stringify(s)) this.drawSheet();
+    // the desk on screen is the proof of a parked truck: it is closed by the answer that ends a shift
+    if (this.shiftOver && s && this.hqDesk && !this.quoteOpen && !w.sectorOpen && !G.paused) { this.shiftOver = false; this.openSheet(); }
+  }
+  /** the statement of the shift under way or just over; given `list`, the HQ desk's past shifts instead */
+  openSheet(list: DutyStatement[] | null = null) {
+    if (!(list?.length || this.world.statement) || this.quoteOpen || this.world.sectorOpen || G.paused || (this.modal && !this.hqDesk && !this.sheet)) return;
+    const desk = this.hqDesk ?? this.sheet?.desk ?? null;
+    sfx.click();
+    this.closeGiveUp();
+    this.sheet = { list, at: 0, page: 0, desk, seen: '' };
+    if (!list) this.over = null;
+    this.hqDesk = null;
+    this.drawSheet();
+  }
+  private drawSheet() {
+    const open = this.sheet!, s = open.list ? open.list[open.at] : this.world.statement!;
+    const c = this.dim();
+    this.sheet = open; // (dim closed the statement drawn before)
+    // on the road nothing behind it is shut off: what can still be seen can still be pressed
+    const moving = !this.parkedAtDesk() && !open.desk;
+    if (moving) (c.list[0] as Phaser.GameObjects.Graphics).disableInteractive().setAlpha(0.5);
+    open.seen = open.list ? '' : JSON.stringify(s);
+    const sheet = dutySheet(s, open.list ? open.at : 0), W = this.scale.width, H = this.scale.height;
+    const l = dutyLayout(W, H, sheet.rows.length, open.list?.length ?? 1, sheet.foot.length);
+    open.page = clamp(open.page, 0, l.pages - 1);
+    const text = (x: number, y: number, str: string, color = '#ffffff', bold = false, origin: [number, number] = [0, 0], size = l.font) => { const t = this.txt(x, y, str, 14, color, bold, origin).setFontSize(size); c.add(t); return t; };
+    const back = this.panel(l.panel.x, l.panel.y, l.panel.w, l.panel.h, 0.98);
+    // (a press on the statement is never a press on what is under it)
+    if (moving) back.setInteractive(new Phaser.Geom.Rectangle(l.panel.x, l.panel.y, l.panel.w, l.panel.h), Phaser.Geom.Rectangle.Contains);
+    c.add(back);
+    text(l.title.x, l.title.y, sheet.title, '#ffffff', true, [0, 0], l.font + 4);
+    if (l.pages > 1) text(l.title.x + l.list.w, l.title.y + 4, `Page ${open.page + 1} of ${l.pages}`, '#8fa6d8', false, [1, 0]);
+    sheet.head.forEach((r, i) => {
+      const q = l.head[i], total = i === 2;
+      text(q.x, q.y, r.text, total ? '#ffe27a' : '#cfe0ff', total);
+      text(q.x + q.w, q.y, r.rep ? `${r.rep} · ${r.pay}` : r.pay, total ? '#ffe27a' : '#ffffff', true, [1, 0]);
+    });
+    const line = this.add.graphics(); line.lineStyle(1, EDGE, 0.8); line.lineBetween(l.list.x, l.list.y - 4, l.list.x + l.list.w, l.list.y - 4); c.add(line);
+    sheet.rows.slice(open.page * l.perPage, (open.page + 1) * l.perPage).forEach((r, i) => {
+      const y = l.list.y + i * l.rowH, right = l.list.x + l.list.w;
+      text(l.list.x, y, r.text, '#cfe0ff').setWordWrapWidth(l.list.w - 7 * l.font).setLineSpacing(0).setMaxLines(2);
+      text(right, y, r.pay, r.pay.startsWith('−') ? '#ffb4a0' : '#b8ffd8', true, [1, 0]);
+      text(right, y + l.font + 4, r.rep, '#8fa6d8', false, [1, 0]);
+    });
+    sheet.foot.forEach((f, i) => { const t = text(l.foot.x, l.foot.y + i * (l.font + 5), f, '#9fe9ff'); t.setScale(Math.min(1, l.foot.w / Math.max(1, t.width))); });
+    const label: Record<SheetButton, string> = { older: '◀ Older shift', newer: 'Newer shift ▶', prev: '▲ Earlier', next: '▼ Later', close: patrolCompact(W, H) ? 'Close' : 'Close  (Esc)' };
+    for (const [k, q] of Object.entries(l.buttons) as [SheetButton, Rect][]) {
+      const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label[k], 14, () => this.sheetPress(k), k === 'close' ? 0x1f8a5a : 0x1c2a52, k === 'close' ? 0x7ff0c0 : EDGE);
+      b.t.setFontSize(l.font); c.add(b.c);
+    }
+  }
+  /** whether the statement took the key */
+  private sheetKey(k: string): boolean {
+    const closing = k === 'escape' || k === 'enter' || k === 'backspace' || k === DUTY_KEY;
+    if (closing) { this.sheetPress('close'); return true; }
+    // on the road the arrows are lanes and speeds, and every other key is the drive's too
+    if (!this.parkedAtDesk() && !this.sheet!.desk) return false;
+    const press: Record<string, SheetButton> = { arrowleft: 'older', arrowright: 'newer', arrowup: 'prev', arrowdown: 'next' };
+    if (press[k]) this.sheetPress(press[k]);
+    return true;
+  }
+  private sheetPress(k: SheetButton) {
+    const open = this.sheet;
+    if (!open) return;
+    sfx.click();
+    if (k === 'close') { this.closeModal(); if (open.desk) this.openHQ(open.desk); return; }
+    if (k === 'prev') open.page--;
+    else if (k === 'next') open.page++;
+    else if (open.list) { open.at = clamp(open.at + (k === 'older' ? 1 : -1), 0, open.list.length - 1); open.page = 0; }
+    this.drawSheet();
   }
 
   // ------------------------------------------------------------------ pause
@@ -291,11 +439,12 @@ export class UIScene extends Phaser.Scene {
     this.jobG = this.add.graphics(); R.add(this.jobG);
     this.jobT = this.txt(30 * u, 104 * u, '', 17, '#ffffff'); R.add(this.jobT);
     this.jobSub = this.txt(30 * u, 128 * u, '', 14, '#bcd2ff', false); this.jobSub.setLineSpacing(4 * u); R.add(this.jobSub);
-    this.giveAsk = null;
+    this.giveAsk = null; this.arrestQ = null;
     // in multiplayer the whole job card opens the question; nothing is given up without the answer
     this.giveT = this.txt(30 * u, 0, '', 14, '#ffb4a0').setFontSize(Math.max(11, Math.round(14 * u))).setVisible(false); R.add(this.giveT);
     this.giveZ = this.add.zone(14 * u, 94 * u, 300 * u, 104 * u).setOrigin(0).setInteractive(); this.giveZ.input!.enabled = false;
-    this.giveZ.on('pointerdown', (_p: unknown, _x: unknown, _y: unknown, ev: Phaser.Types.Input.EventData) => { ev?.stopPropagation?.(); sfx.init(); this.askGiveUp(); });
+    // on duty the card shows the pay, and opens the statement
+    this.giveZ.on('pointerdown', (_p: unknown, _x: unknown, _y: unknown, ev: Phaser.Types.Input.EventData) => { ev?.stopPropagation?.(); sfx.init(); if (this.world.onPatrol || this.over) this.openSheet(); else this.askGiveUp(); });
     R.add(this.giveZ);
     this.paxG = this.add.graphics(); R.add(this.paxG);
     this.paxT = this.txt(30 * u, 0, '', 15, '#ffffff'); R.add(this.paxT);
@@ -470,7 +619,7 @@ export class UIScene extends Phaser.Scene {
     };
     if (phone) {
       // no panel on a phone: the buttons alone, clear of the car and the road beside it, and each says its own state
-      const portrait = W < H, L = patrolPhoneLayout(W, H, { bottom: bottom - (portrait && !uprightPhone(W, H) ? 14 : 0), navLeft: this.navC.x - this.navC.R, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y });
+      const portrait = W < H, room = { bottom: bottom - (portrait && !uprightPhone(W, H) ? 14 : 0), navLeft: this.navC.x - this.navC.R, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y }, L = patrolPhoneLayout(W, H, room), S = shipChoiceLayout(W, H, room), cells = choiceGrid(W, H, room);
       const at = (q: Rect, label: string, size: number, run: () => void) => {
         const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, size, run);
         b.t.setAlign('center').setWordWrapWidth(q.w - 8);
@@ -478,6 +627,9 @@ export class UIScene extends Phaser.Scene {
         c.add(b.c); return b;
       };
       this.patrolT = this.txt(0, 0, '', 12).setVisible(false); c.add(this.patrolT);
+      // upright, the choices for a ship ahead take the sat-nav banner's place
+      this.shipG = this.add.graphics().setVisible(false); c.add(this.shipG);
+      if (portrait) { const x = S.check.x - 4, b = { ...this.banner, x, w: S.follow.x + S.follow.w + 4 - x }; this.shipG.fillStyle(PANEL, 1); this.shipG.fillRoundedRect(b.x, b.y, b.w, b.h, 12); this.shipG.lineStyle(2, CYAN, 1); this.shipG.strokeRoundedRect(b.x, b.y, b.w, b.h, 12); }
       this.backupR = L.status;
       this.backupG = this.add.graphics(); c.add(this.backupG);
       this.backupT = this.txt(L.status.x + 6, L.status.y + L.status.h / 2, '', 11, '#ffffff', true, [0, 0.5]).setFontSize(11).setWordWrapWidth(L.status.w - 12); c.add(this.backupT);
@@ -486,8 +638,10 @@ export class UIScene extends Phaser.Scene {
         backup: at(L.backup, backupFace(this.world.backup), 12, () => this.patrolBackup()),
         lights: at(L.lights, 'LIGHTS\nOFF', 12, () => this.patrolToggle('lights')),
         siren: at(L.siren, 'SIREN\nOFF', 12, () => this.patrolToggle('siren')),
-        more: at(L.more, 'MOVES\n•••', 12, () => { sfx.click(); this.patrolOpen = !this.patrolOpen; }),
-        check: at(L.check, 'Check plate', 13, () => { this.patrolOpen = false; this.checkShip(); }),
+        more: at(L.more, 'MOVES\n•••', 12, () => { sfx.click(); if (this.shipOpen || this.checksOpen) this.shipOpen = this.checksOpen = false; else this.patrolOpen = !this.patrolOpen; }),
+        check: at(L.check, 'Ship ahead', 13, () => { this.patrolOpen = false; if (openStop(this.world.stop)) this.checkShip(); else this.openShip(); }),
+        ship: Object.fromEntries(SHIP_CHOICES.map((k) => [k, at(S[k], k === 'nearest' ? 'Nearest place' : k === 'follow' ? 'Follow me' : k === 'check' ? 'Check plate' : k === 'next' ? 'Next ship' : 'No other\nplace', 12, () => this.shipChoice(k))])),
+        inspect: Object.fromEntries(INSPECT_CHOICES.map((k, i) => [k, at(cells[i], k === 'cargo' ? 'Cargo\nafter papers' : 'Deep scan\nneeds a unit', 12, () => this.inspectChoice(k))])),
         moves: Object.fromEntries(PATROL_MOVES.map((m, i) => [m, at(L.moves[i], MOVE_LABEL[m], 13, () => { this.patrolOpen = false; this.patrol({ k: 'move', m }); })])),
       };
       c.setVisible(false); this.root.add(c);
@@ -511,7 +665,14 @@ export class UIScene extends Phaser.Scene {
       this.patrolBtns.moves[m] = b; c.add(b.c);
     });
     const cy = y + 3 * (rowH + gap), by = cy + rowH + gap;
-    this.patrolBtns.check = fit(this.btn(x0 + pw / 2, cy + rowH / 2, pw - pad * 2, rowH, '', 13, () => this.checkShip()), 13); c.add(this.patrolBtns.check.c);
+    this.patrolBtns.check = fit(this.btn(cx(0), cy + rowH / 2, half, rowH, '', 12, () => this.checkShip()), 12); c.add(this.patrolBtns.check.c);
+    this.patrolBtns.stop = fit(this.btn(cx(1), cy + rowH / 2, half, rowH, '', 12, () => this.stopPress()), 12); c.add(this.patrolBtns.stop.c);
+    // the choices for a stop open over the manoeuvres
+    const labels: [ShipChoice, string][] = [['nearest', `Nearest  ${STOP_KEY.toUpperCase()}`], ['follow', `Follow me  ${FOLLOW_KEY.toUpperCase()}`], ['place0', ''], ['place1', ''], ['place2', ''], ['next', `Next ship  ${NEXT_SHIP_KEY.toUpperCase()}`]];
+    this.patrolBtns.ship = Object.fromEntries(labels.map(([k, l], i) => { const b = fit(this.btn(cx(i % 2), y + Math.floor(i / 2) * (rowH + gap) + rowH / 2, half, rowH, l, 12, () => this.shipChoice(k), 0x1d3a5c, CYAN), 12); c.add(b.c); return [k, b]; }));
+    // and those at a stopped vehicle (#67): its release is the button under them, and the record is on its card
+    const at = INSPECT_CHOICES.filter((k) => k !== 'release' && k !== 'back');
+    this.patrolBtns.inspect = Object.fromEntries(at.map((k, i) => { const b = fit(this.btn(cx(i % 2), y + Math.floor(i / 2) * (rowH + gap) + rowH / 2, half, rowH, k === 'deep' ? 'Deep scan\nneeds a unit  F' : 'Cargo\nafter papers  X', 12, () => this.inspectChoice(k), 0x1d3a5c, CYAN), 12); c.add(b.c); return [k, b]; }));
     this.patrolBtns.backup = fit(this.btn(x0 + pw / 2, by + rowH / 2, pw - pad * 2, rowH, '', 13, () => this.patrolBackup()), 13); c.add(this.patrolBtns.backup.c);
     this.backupG = null;
     this.backupT = this.txt(x0 + pw / 2, by + rowH + lineH / 2, '', 12, '#ffffff', true, [0.5, 0.5]).setFontSize(Math.round(12 * pu)).setAlign('center').setWordWrapWidth(pw - pad * 2); c.add(this.backupT);
@@ -527,34 +688,178 @@ export class UIScene extends Phaser.Scene {
     if (a.k !== 'move') this.patrolWait = { k: a.k, was: a.k === 'lights' ? this.world.beacons : a.k === 'siren' ? this.world.siren : !!this.world.backup, at: this.time.now };
     this.world.patrolControl(a);
   }
+  // ------------------------------------------------------------------ traffic stops (#66)
+  /** the choices for the ship ahead are open: where to order it, and on a phone the plate check */
+  private shipOpen = false;
+  private shipG: Phaser.GameObjects.Graphics | null = null;
+  private stopAt = -Infinity; private placesAt = -Infinity; private placesFor = -1;
+  private openShip() { sfx.click(); this.patrolOpen = false; this.shipOpen = true; this.placesFor = -1; this.askPlaces(); }
+  /** where the ship ahead could stop: asked when the choices open, for another ship, and again as it drives on */
+  private askPlaces() {
+    const v = this.shipOpen ? this.world.checkTarget : null, now = performance.now();
+    // (an ask that got no answer is made again sooner)
+    if (!v || (v.id === this.placesFor && now - this.placesAt < (this.world.stopPlaces?.ship === v.id ? 3000 : 1200)) || now - this.placesAt < 400) return;
+    this.placesFor = v.id; this.placesAt = now;
+    this.world.stopControl({ k: 'stopPlaces', ship: v.id });
+  }
+  /** the stop button and its key: open the choices, or end the stop there is */
+  private stopPress() {
+    if (!openStop(this.world.stop)) { if (this.shipOpen) this.shipOpen = false; else this.openShip(); return; }
+    if (performance.now() - this.stopAt < END_GUARD_MS) return;
+    sfx.click(); this.world.stopControl({ k: 'stopEnd' });
+  }
+  private shipChoice(k: ShipChoice) {
+    const w = this.world, v = w.checkTarget;
+    if (k === 'check') { this.shipOpen = false; this.checkShip(); return; }
+    if (k === 'next') { sfx.click(); if (!w.nextShip()) this.showToast('No other ship ahead', '#ffd27a', 2000); this.askPlaces(); return; }
+    if (!v) { this.showToast('No ship close enough ahead on this road', '#ffd27a', 2500); return; }
+    const place = k.startsWith('place') ? Number(k[5]) : undefined;
+    if (place !== undefined && !(w.stopPlaces?.ship === v.id && w.stopPlaces.places[place])) return;
+    // said here, so that the choices stay open while the officer puts the lights on
+    if (!w.beacons) { this.showToast('Put your lights on first', '#ffb4a0', 2500); return; }
+    sfx.click(); this.shipOpen = false; this.stopAt = performance.now();
+    w.stopControl(place === undefined ? { k: 'stop', ship: v.id, dir: k as 'nearest' | 'follow' } : { k: 'stop', ship: v.id, dir: 'place', place });
+  }
+  /** the keys of a stop; true when the key was one of them */
+  private shipKey(k: string, repeat: boolean): boolean {
+    const p = (PLACE_KEYS as readonly string[]).indexOf(k), open = this.shipOpen;
+    if (k !== STOP_KEY && k !== NEXT_SHIP_KEY && !(open && (k === FOLLOW_KEY || p >= 0))) return false;
+    if (repeat) return true;
+    if (k === NEXT_SHIP_KEY) this.shipChoice('next');
+    else if (k === FOLLOW_KEY) this.shipChoice('follow');
+    else if (p >= 0) this.shipChoice(`place${p}` as ShipChoice);
+    else if (open) this.shipChoice('nearest');
+    else this.stopPress();
+    return true;
+  }
+  // ---- at a stopped vehicle: checks (#67) and arrest (#68)
+  /** the officer's choices at a stopped vehicle are open; they open by themselves once, when the officer is beside it */
+  private checksOpen = false;
+  private checksFor = -1;
+  private page = 0;
+  /** the inspection this officer runs, while the vehicle stands */
+  private get inspecting(): OfficerInspection | null {
+    const s = this.world.stop, i = this.world.inspect;
+    return this.world.onPatrol && s?.state === 'stopped' && i?.role === 'officer' && i.stop === s.id ? i : null;
+  }
+  private inspectChoice(k: InspectChoice) {
+    const v = this.inspecting, w = this.world, upright = this.scale.width < this.scale.height;
+    if (!v) return;
+    if (k === 'release') { this.stopPress(); return; }
+    if (k === 'back') { sfx.click(); this.checksOpen = !this.checksOpen; this.patrolOpen = false; return; }
+    if (k === 'handOver') { sfx.click(); w.inspectControl({ k, on: !v.handingOver }); return; }
+    if (k === 'arrest') { this.askArrest(v); return; }
+    if (!choiceLive(k, v)) { if (v.blocked) this.showToast(`${v.blocked[0].toUpperCase()}${v.blocked.slice(1)}`, '#ffd27a', 2500); return; }
+    // upright, the record has the choices' place, and the check runs there
+    sfx.click(); this.page = 0; if (upright && this.patrolBtns.more) this.checksOpen = false;
+    w.inspectControl({ k: 'check', check: k });
+  }
+  /** the keys at a stopped vehicle, and to take a stop over; true when the key was one of them */
+  private inspectKey(k: string, repeat: boolean): boolean {
+    const c = INSPECT_CHOICES.find((x) => INSPECT_KEY[x] === k);
+    if (!c) return false;
+    if (this.inspecting) { if (!repeat) this.inspectChoice(c); return true; }
+    if (c !== 'handOver' || !this.world.takeOver || openStop(this.world.stop)) return false;
+    if (!repeat) this.takeStop();
+    return true;
+  }
+  private takeStop() { const t = this.world.takeOver; if (t) { sfx.click(); this.world.inspectControl({ k: 'takeOver', ship: t.ship }); } }
+  private beforeArrest: { stop: number; money: number } | null = null;
+  private arrestQ: { key: string; shown: number | null; box: Phaser.GameObjects.Container } | null = null;
+  private askArrest(v: OfficerInspection) {
+    if (this.arrestQ) return;
+    if (v.blocked) { this.showToast(`${v.blocked[0].toUpperCase()}${v.blocked.slice(1)}`, '#ffd27a', 2500); return; }
+    sfx.click();
+    const keys = !patrolCompact(this.scale.width, this.scale.height);
+    const q = this.arrestQ = { key: `${v.stop}:${v.discrepancies.join()}`, shown: null as number | null, box: this.question(arrestAsk(v), keys ? 'Do not  (Esc)' : 'Do not', () => this.closeArrest(), keys ? 'Arrest  (Enter)' : 'Arrest', (t) => this.arrest(t)) };
+    this.whenDrawn((at) => { q.shown = at; });
+  }
+  private closeArrest() { this.arrestQ?.box.destroy(true); this.arrestQ = null; }
+  private arrest(pressed: number) {
+    if (!this.arrestQ || !mayTake(this.arrestQ.shown, pressed)) return;
+    this.closeArrest(); sfx.click(); this.world.inspectControl({ k: 'arrest' });
+  }
+  private stopC: Phaser.GameObjects.Container | null = null; private stopState = '';
+  /** the guidance card, over the sat-nav banner while there is a stop to show, for the officer and the driver alike */
+  private drawStop() {
+    const w = this.world, W = this.scale.width, H = this.scale.height, over = W < H && !!this.patrolBtns.more;
+    // (the choices for the next stop take the place of a card about the last one; upright, those at a stopped vehicle do too)
+    const s = G.mode === 'drive' ? w.stop : null, v = (this.shipOpen && !openStop(s)) || (this.checksOpen && over) ? null : s;
+    const mine = v && this.inspecting, theirs = v?.state === 'stopped' && w.inspect?.role === 'driver' && w.inspect.stop === v.id ? w.inspect : null;
+    const take = !openStop(s) && !this.shipOpen && G.mode === 'drive' ? w.takeOver : null;
+    // what the driver had before an arrest, to say on the depot's board what it cost
+    if (s?.role === 'driver' && s.state === 'stopped') this.beforeArrest = { stop: s.id, money: G.money };
+    const card = take ? takeOverCard(take) : mine ? recordCard(mine, w.mp!.you.name, (id) => w.net.byId[id]?.name ?? id) : theirs ? driverCard(theirs) : v && stopCard(v);
+    const key = card ? `${JSON.stringify(card)}:${this.page}:${this.checksOpen}` : '';
+    if (this.last.stop === key && (!key || this.stopC?.active)) return;
+    const was = this.stopState, now = s ? `${s.id}:${s.state}` : '';
+    if (now && now !== was) { if (s!.role === 'driver' && s!.state === 'ordered') sfx.warn(); else sfx.click(); }
+    this.last.stop = key; this.stopState = now;
+    this.stopC?.destroy(true); this.stopC = null;
+    if (!card) return;
+    const b = this.banner, c = this.stopC = this.add.container(0, 0), size = Math.max(11, Math.round(13 * this.bu)), g = this.add.graphics(), keys = !this.patrolBtns.more;
+    c.add(g);
+    const words = [card.title, ...card.lines, card.clock].map((x, i, all) => this.txt(0, 0, x, 13, i === 0 ? '#ffffff' : i === all.length - 1 && card.clock ? '#ffe27a' : x.startsWith('EVIDENCE') ? '#ffd27a' : '#cfe6ff', i === 0 || (i === all.length - 1 && !!card.clock) || x.startsWith('EVIDENCE')).setFontSize(i === 0 ? size + 3 : size).setLineSpacing(1)).filter((x) => x.text || (x.destroy(), false));
+    let shown = words, box: Rect, at: { x: number; y: number }, buttons: { q: Rect; label: string; run: () => void; end: boolean }[] = [];
+    if (mine) {
+      // the record can be longer than its place: it turns a page at a time
+      const measure = (n: number) => { const l = recordLayout(W, H, this.u, b, n), hs = words.map((x) => x.setWordWrapWidth(l.width).height); return { l, hs, pages: pagesOf(hs.slice(1), l.room - hs[0] - 3) }; };
+      let m = measure(1); if (m.pages.length > 1) m = measure(2);
+      const n = m.pages.length, page = this.page % n;
+      shown = [words[0], ...m.pages[page].map((i) => words[i + 1])];
+      for (const x of words) if (!shown.includes(x)) x.destroy();
+      box = m.l.box(shown.reduce((h, x) => h + x.height + 3, -3)); at = { x: box.x + 8, y: box.y + 8 };
+      const face = [{ label: `${this.checksOpen ? 'Close' : 'Checks'}${keys ? `  ${INSPECT_KEY.back.toUpperCase()}` : ''}`, run: () => this.inspectChoice('back') }, { label: `More ${page + 1}/${n}`, run: () => { sfx.click(); this.page = (page + 1) % n; } }];
+      buttons = m.l.buttons(box).map((q, i) => ({ q, ...face[i], end: false }));
+    } else {
+      const l = stopCardLayout(W, H, b, (width) => words.reduce((h, x) => h + x.setWordWrapWidth(width).height + 3, -3), !!card.button);
+      box = l.box; at = l.text;
+      if (l.button) buttons = [{ q: l.button, label: take && keys ? `${card.button}  ${INSPECT_KEY.handOver.toUpperCase()}` : card.button!, run: () => (take ? this.takeStop() : this.stopPress()), end: !take }];
+    }
+    g.fillStyle(PANEL, 1); g.fillRoundedRect(box.x, box.y, box.w, box.h, 12);
+    g.lineStyle(3, card.tone, 1); g.strokeRoundedRect(box.x, box.y, box.w, box.h, 12);
+    let y = at.y;
+    for (const x of shown) { x.setPosition(at.x, y); y += x.height + 3; c.add(x); }
+    for (const o of buttons) { const q = o.q, e = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, o.label, 12, o.run, ...(o.end ? [0x5a1f28, 0xff6b6b] : [])); e.t.setFontSize(12).setAlign('center').setWordWrapWidth(q.w - 6); c.add(e.c); }
+    this.root.add(c);
+    if (this.arrestQ) this.root.bringToTop(this.arrestQ.box);
+  }
+
   // ------------------------------------------------------------------ registration checks and sightings (#65)
   /** when the last check was asked (browser time): the authority takes one every two seconds */
   private checkAt = -Infinity;
   private checkWait() { return performance.now() - this.checkAt < LOOKUP.everyMs + 200; }
   private checkShip() {
     if (this.checkWait()) return;
-    const v = this.world.checkTarget;
+    const w = this.world, v = w.checkTarget;
     sfx.click();
     if (!v) { this.showToast('No ship close enough ahead on this road', '#ffd27a', 2500); return; }
+    if (!w.checkable) { this.showToast(`Only cargo ships have a registration to check: this is a ${shipName(v)}`, '#ffd27a', 3000); return; }
     this.checkAt = performance.now();
-    this.world.intelControl({ k: 'lookup', ship: v.id });
+    w.checked = null; // the last ship's answer must not stand beside this one while it is asked, or if there is none
+    w.intelControl({ k: 'lookup', ship: v.id });
   }
   /** the map, on the last answer while it shows, or else on the sightings */
   private openIntel() {
     const w = this.world, strip = this.strip();
+    if (strip?.open === 'ship') { this.openShip(); return; }
     if (this.modal || !w.openSectorMap()) return;
     if (strip?.open === 'answer') w.sectorMap?.intel.compare(); else if (strip) w.sectorMap?.intel.show(strip.open as number); else w.sectorMap?.intel.next();
   }
   private sightingsSeen = new Set<number>(); private news: { id: number; at: number } | null = null;
   /** what stands in the status line's place for a moment: the answer to a check, or a new sighting; tapped, it opens on the map */
-  private strip(): { ways: string[]; open: 'answer' | number; tone: number } | null {
+  private strip(): { ways: string[]; open: 'answer' | 'ship' | number; tone: number } | null {
     const w = this.world, now = performance.now(), list = (w.onPatrol && w.mp?.intel?.sightings) || [];
     if (!w.onPatrol) { this.sightingsSeen.clear(); this.news = null; return null; }
     for (const s of list) if (!this.sightingsSeen.has(s.id)) { this.sightingsSeen.add(s.id); if (!this.news || s.id > this.news.id) this.news = { id: s.id, at: now }; }
     const more = this.patrolBtns.more ? ' ▸' : `  (${INTEL_KEY.toUpperCase()})`;
     if (w.checked && now - w.checked.at < ANSWER_MS) { const a = answerLines(w.checked.reg, list); return { ways: a.ship.map((x) => `${x}\n${a.fit}${more}`), open: 'answer', tone: 0xffffff }; }
     const s = this.news && now - this.news.at < NEWS_MS ? list.find((x) => x.id === this.news!.id) : null;
-    if (!s) return null;
+    if (!s) {
+      // on a phone, with nothing else to say there: the ship ahead, a tap away from its choices
+      const v = this.patrolBtns.more && !w.backup && !openStop(w.stop) && !this.shipOpen ? w.checkTarget : null;
+      return v ? { ways: [`Ship ahead: ${shipName(v)} ▸\nCheck it or order a stop`], open: 'ship', tone: EDGE } : null;
+    }
     const d = { ...s.desc, trailers: null };
     return { ways: [`New sighting ${s.id}${more}\n${descText(d)}`, `New sighting ${s.id}${more}\n${descText({ ...d, colour: null })}`], open: s.id, tone: 0xffc23c };
   }
@@ -578,13 +883,24 @@ export class UIScene extends Phaser.Scene {
       this.patrolSeen = seen;
     }
     // the manoeuvres close with the shift, and in an accident, where the camera brings the car up the screen
-    if (!on || w.player.state === 'crashed') this.patrolOpen = false;
-    const strip = this.strip(), check = !on ? '' : this.checkWait() ? 'wait' : w.checkTarget ? 'ready' : 'none';
-    const key = `${on}:${lit}:${siren}:${wait}:${this.patrolOpen}:${rec?.state}:${backupLine(rec)}:${strip?.ways[0]}:${check}`;
+    if (!on || w.player.state === 'crashed') this.patrolOpen = this.shipOpen = false;
+    if (openStop(w.stop)) this.shipOpen = false;
+    const insp = this.inspecting;
+    if (!insp) this.checksOpen = false;
+    else if (!insp.blocked && this.checksFor !== insp.stop) { this.checksFor = insp.stop; this.checksOpen = true; this.patrolOpen = false; this.page = 0; }
+    // the question goes with the stop, and is asked afresh when what it rests on changes
+    if (this.arrestQ && this.arrestQ.key !== `${insp?.stop}:${insp?.discrepancies.join()}`) { this.closeArrest(); if (insp) this.askArrest(insp); }
+    if (this.patrolOpen) this.checksOpen = false;
+    this.askPlaces();
+    const strip = this.strip(), check = !on ? '' : this.checkWait() ? 'wait' : w.checkable ? 'ready' : w.checkTarget ? 'other' : 'none';
+    const ends = on && openStop(w.stop) ? (w.stop!.state === 'stopped' ? 'Release' : 'Cancel stop') : '';
+    const known = !!w.checkTarget && w.stopPlaces?.ship === w.checkTarget.id || !w.checkTarget, places = this.shipOpen && known && w.checkTarget ? w.stopPlaces!.places : [];
+    const key = `${on}:${lit}:${siren}:${wait}:${this.patrolOpen}:${rec?.state}:${backupLine(rec)}:${strip?.ways[0]}:${check}:${ends}:${this.shipOpen}:${known}:${places.map((p) => placeFace(p)).join()}:${this.checksOpen}:${insp ? INSPECT_CHOICES.map((k) => choiceFace(k, insp) + choiceLive(k, insp)).join() : ''}`;
     if (this.last.patrol === key) return;
     this.last.patrol = key;
     this.patrolC.setVisible(on);
-    if (this.patrolOpen) this.root.bringToTop(this.patrolC); // over a hint, while open
+    if (this.patrolOpen || this.shipOpen || this.checksOpen) this.root.bringToTop(this.patrolC); // over a hint, while open
+    if (this.arrestQ) this.root.bringToTop(this.arrestQ.box); // and the question over them
     if (!on) return;
     this.patrolT.setText(patrolStatus(lit, siren)).setColor(lit ? '#9fe9ff' : '#bcd2ff');
     const { lights, siren: sb, more, moves } = this.patrolBtns;
@@ -596,17 +912,36 @@ export class UIScene extends Phaser.Scene {
     sb!.draw(siren ? 0xb8282f : 0x1c2a52, siren ? 0xffffff : EDGE);
     for (const m of PATROL_MOVES) {
       const b = moves[m]!, dim = moveDimmed(m, lit);
-      if (more) b.c.setVisible(this.patrolOpen);
+      b.c.setVisible(more ? this.patrolOpen : !this.shipOpen && !this.checksOpen);
       b.draw(dim ? 0x161c30 : 0x1c2a52, dim ? 0x2a3456 : EDGE);
       b.t.setColor(dim ? '#8fa6d8' : '#ffffff');
     }
     this.drawBackup(rec, wait === 'backup', !!more, strip);
     const cb = this.patrolBtns.check!, ready = check === 'ready';
-    cb.t.setText(more ? 'Check plate' : `${check === 'wait' ? 'Checking …' : ready ? 'Check ship ahead' : 'No ship in range'}  ${CHECK_KEY.toUpperCase()}`).setColor(ready ? '#ffffff' : '#8fa6d8');
-    cb.draw(ready ? 0x1c2a52 : 0x161c30, ready ? 0xffffff : 0x2a3456);
+    const lamp = (b: Btn, live: boolean) => { b.t.setColor(live ? '#ffffff' : '#8fa6d8'); b.draw(live ? 0x1c2a52 : 0x161c30, live ? 0xffffff : 0x2a3456); };
+    cb.t.setText(more ? (ends ? 'Check plate' : 'Ship ahead') : `${check === 'wait' ? 'Checking …' : 'Check plate'}  ${CHECK_KEY.toUpperCase()}`);
+    lamp(cb, more ? check !== 'none' : ready);
     if (more) cb.c.setVisible(this.patrolOpen);
-    more?.t.setText(this.patrolOpen ? 'MOVES\n✕' : 'MOVES\n•••');
-    more?.draw(this.patrolOpen ? 0x1d3a5c : 0x1c2a52, this.patrolOpen ? CYAN : EDGE);
+    const stop = this.patrolBtns.stop, ahead = !!w.checkTarget;
+    if (stop) { stop.t.setText(`${ends || (this.shipOpen ? 'Close' : 'Order a stop')}  ${ends || !this.shipOpen ? STOP_KEY.toUpperCase() : 'Esc'}`); lamp(stop, !!ends || ahead || this.shipOpen); }
+    for (const k of SHIP_CHOICES) {
+      const b = this.patrolBtns.ship?.[k];
+      if (!b) continue;
+      b.c.setVisible(this.shipOpen);
+      const i = k.startsWith('place') ? Number(k[5]) : -1;
+      if (i >= 0) b.t.setText(`${placeFace(places[i], known)}${more || !places[i] ? '' : `  ${PLACE_KEYS[i].toUpperCase()}`}`);
+      lamp(b, i >= 0 ? !!places[i] : k === 'check' ? ready : ahead);
+    }
+    for (const k of INSPECT_CHOICES) {
+      const b = this.patrolBtns.inspect?.[k];
+      if (!b) continue;
+      b.c.setVisible(this.checksOpen);
+      if (insp) { b.t.setText(`${choiceFace(k, insp)}${more ? '' : `  ${INSPECT_KEY[k].toUpperCase()}`}`); lamp(b, choiceLive(k, insp)); }
+    }
+    const opened = this.patrolOpen || this.shipOpen || this.checksOpen;
+    if (more) this.shipG?.setVisible(this.shipOpen || this.checksOpen);
+    more?.t.setText(opened ? 'CLOSE\n✕' : 'MOVES\n•••');
+    more?.draw(opened ? 0x1d3a5c : 0x1c2a52, opened ? CYAN : EDGE);
   }
 
   /** the backup button says what it will do now, and the line under it (on a phone, under the job card) where the call is */
@@ -619,11 +954,11 @@ export class UIScene extends Phaser.Scene {
     t.setWordWrapWidth(strip ? 0 : room).setFontSize(size).setText(line);
     // two lines, said shorter and then printed smaller until they fit
     if (strip) for (let px = size, i = 0; t.width > room && (i < strip.ways.length - 1 || px > 9);) { if (i < strip.ways.length - 1) t.setText(strip.ways[++i]); else t.setFontSize(--px); }
-    this.stripZ!.input!.enabled = !!strip && !(phone && this.patrolOpen);
+    this.stripZ!.input!.enabled = !!strip && !(phone && (this.patrolOpen || this.shipOpen || this.checksOpen));
     const g = this.backupG, r = this.backupR;
     if (!g) return;
-    g.clear(); this.backupT.setVisible(!!line && !this.patrolOpen);
-    if (!line || this.patrolOpen) return;
+    g.clear(); this.backupT.setVisible(!!line && !this.patrolOpen && !this.shipOpen && !this.checksOpen);
+    if (!line || this.patrolOpen || this.shipOpen || this.checksOpen) return;
     g.fillStyle(PANEL, 0.94); g.fillRoundedRect(r.x, r.y, r.w, r.h, 8);
     g.lineStyle(2, strip?.tone ?? tone, 1); g.strokeRoundedRect(r.x, r.y, r.w, r.h, 8);
   }
@@ -809,7 +1144,9 @@ export class UIScene extends Phaser.Scene {
     const job = G.job;
     const fav = w.favours ? w.favours.hud() : '';
     const jkey = (job ? `${job.id}:${job.stage}:${Math.floor(job.elapsed)}:${Math.round(w.remain / 100)}` : 'none') + '|' + fav;
-    if (this.last.job !== jkey) {
+    this.watchShift();
+    if ((duty || this.over) && w.mp) this.drawDutyCard();
+    else if (this.last.job !== jkey) {
       this.last.job = jkey;
       this.jobG.clear();
       // an illegal load says so, and what its papers say (#63); a favour then takes the bonus line's place
@@ -836,12 +1173,12 @@ export class UIScene extends Phaser.Scene {
         this.jobSub.setText('Dock at a station to pick one' + (fav ? `\n${fav}` : ''));
       }
     }
-    // passengers card, tucked under the job card
-    const pk = `${G.pax}:${job ? 1 : 0}${w.mp ? 'm' : ''}${job?.illegal ? 'i' : ''}:${G.mode}:${w.pstate}:${G.pax > 0 ? w.nextStationName() : ''}`;
+    // passengers card, tucked under the job card (a patrol car takes none)
+    const pk = `${duty ? 'd' : ''}${this.over ? 'o' : ''}${G.pax}:${job ? 1 : 0}${w.mp ? 'm' : ''}${job?.illegal ? 'i' : ''}:${G.mode}:${w.pstate}:${G.pax > 0 ? w.nextStationName() : ''}`;
     if (this.last.pax !== pk) {
       this.last.pax = pk;
       this.paxG.clear();
-      const show = G.mode === 'drive' && (G.pax > 0 || w.pstate === 'parked');
+      const show = G.mode === 'drive' && !duty && !(this.over && !G.pax) && (G.pax > 0 || w.pstate === 'parked');
       this.paxT.setVisible(show); this.paxSub.setVisible(show);
       if (show) {
         const y = (94 + (job ? 104 : 54) + (job?.illegal ? CARD_EXTRA : 0) + 8) * u + (job && w.mp ? giveRow(u) : 0), h = 56 * u;
@@ -890,6 +1227,7 @@ export class UIScene extends Phaser.Scene {
     // between an upright phone's controls there is only room for it on two lines (#97)
     set('sp', uprightPhone(this.scale.width, this.scale.height) ? sp.replace(' · ', '\n') : sp, this.speedT);
     this.updatePatrol();
+    this.drawStop();
     // mute
     const mk = G.muted ? 'm' : 'u';
     if (this.last.mute !== mk) { this.last.mute = mk; this.muteBtn.t.setText(G.muted ? '✕' : '♪'); }
@@ -970,7 +1308,7 @@ export class UIScene extends Phaser.Scene {
   }
 
   // ------------------------------------------------------------------ modals
-  private closeModal() { this.board = null; this.shady = null; if (this.modal) { this.modal.destroy(true); this.modal = null; } }
+  private closeModal() { this.board = null; this.shady = null; this.sheet = null; if (this.modal) { this.modal.destroy(true); this.modal = null; } }
   private dim(): Phaser.GameObjects.Container {
     this.closeModal();
     const W = this.scale.width, H = this.scale.height;
@@ -1019,11 +1357,14 @@ export class UIScene extends Phaser.Scene {
     if (this.world.sectorOpen) this.world.closeSectorMap();
     // an illegal work page is open: the news is for that page (#63)
     if (this.shady && this.refreshShady()) return;
+    // the board after an arrest says what it cost, where a delivery says what it paid
+    const s = this.world.stop, had = this.beforeArrest;
+    if (!pb.summary && s?.state === 'arrested' && s.role === 'driver' && had?.stop === s.id) { pb.summary = { arrested: arrestCost(money(Math.max(0, had.money - G.money))) }; this.beforeArrest = null; }
     const { st, jobs, summary } = pb, market = this.world.mp?.market ?? null, online = !!this.world.mp;
     const W = this.scale.width, H = this.scale.height;
     const stock = dockStockLine(market, st.id), landed = summary?.landed ? landedLine(summary.landed as Landed, (id) => this.world.net.byId[id].name) : null;
     const strip = this.hasShady() ? stripText(pb.illegal, this.world.mp?.underworld?.standing ?? 0, money, W >= 640) : null;
-    const layout = boardLayout(W, H, this.u, { jobs: jobs.length, stock: !!stock, delivered: summary ? (landed ? 2 : 1) : 0, shady: !!strip });
+    const layout = boardLayout(W, H, this.u, { jobs: jobs.length, stock: !!stock, delivered: summary ? (landed || summary.arrested ? 2 : 1) : 0, shady: !!strip });
     const { narrow, u } = layout, k = u / this.u;
     const txt = (x: number, y: number, s: string, size: number, color?: string, bold?: boolean, origin?: [number, number]) => this.txt(x, y, s, size * k, color, bold, origin);
     const btn = (x: number, y: number, w: number, h: number, label: string, size: number, run: () => void, fill?: number, stroke?: number) => this.btn(x, y, w, h, label, size * k, run, fill, stroke);
@@ -1059,10 +1400,12 @@ export class UIScene extends Phaser.Scene {
     if (stockT) { stockT.setPosition(x0 + pad, y); c.add(stockT); y += stockH; }
     if (summary) {
       const sg = this.add.graphics();
-      sg.fillStyle(0x14503a, 1); sg.fillRoundedRect(x0 + pad, y, pw - 2 * pad, sumH, 10 * u);
+      const arrested: [string, string] | undefined = summary.arrested;
+      sg.fillStyle(arrested ? 0x5a1f28 : 0x14503a, 1); sg.fillRoundedRect(x0 + pad, y, pw - 2 * pad, sumH, 10 * u);
       c.add(sg);
-      const s = `Delivered ${summary.cargo}: +${money(summary.pay)}` + (summary.bonus ? `  (+${money(summary.bonus)} on-time bonus!)` : '') + (summary.rankUp ? `   ★ Promoted to ${summary.rankUp}!` : '');
-      const rows = landed ? [txt(x0 + pw / 2, y + 19 * u, s, 16, '#b8ffd8', true, [0.5, 0.5]), txt(x0 + pw / 2, y + 42 * u, landed, 13, '#e6fff2', false, [0.5, 0.5])] : [txt(x0 + pw / 2, y + 20 * u, s, 16, '#b8ffd8', true, [0.5, 0.5])];
+      const s = arrested ? arrested[0] : `Delivered ${summary.cargo}: +${money(summary.pay)}` + (summary.bonus ? `  (+${money(summary.bonus)} on-time bonus!)` : '') + (summary.rankUp ? `   ★ Promoted to ${summary.rankUp}!` : '');
+      const second = arrested ? arrested[1] : landed;
+      const rows = second ? [txt(x0 + pw / 2, y + 19 * u, s, 16, arrested ? '#ffffff' : '#b8ffd8', true, [0.5, 0.5]), txt(x0 + pw / 2, y + 42 * u, second, 13, arrested ? '#ffe3e3' : '#e6fff2', false, [0.5, 0.5])] : [txt(x0 + pw / 2, y + 20 * u, s, 16, '#b8ffd8', true, [0.5, 0.5])];
       for (const t of rows) { if (t.width > pw - 3 * pad) t.setScale((pw - 3 * pad) / t.width); c.add(t); }
       y += sumH + 12 * u;
     }
@@ -1310,6 +1653,10 @@ export class UIScene extends Phaser.Scene {
       c.add(this.btn(x0 + pw - 24 * u - bw / 2, by, bw, 46 * u, `${hq.waysOut[1]} ▶`, 13, () => bus.emit('lane', 1)).c);
     }
     c.add(this.btn(W / 2, by, bw, 46 * u, 'Drive on', 16, () => this.answerHQ({ duty: 'leave' })).c);
+    if (d.statements?.length) {
+      const q = pastButton(W, H, y0 + ph), past = d.statements;
+      c.add(this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, 'Past shifts ▸', 16, () => this.openSheet(past)).c);
+    }
     c.add(this.txt(W / 2, y0 + ph - 22 * u, officer ? 'Enter: end shift · A/D: way out · Esc: drive on' : '1–4: take a vehicle · Enter: first available · A/D: way out · Esc: drive on', 12, '#8fa6d8', false, [0.5, 0.5]));
   }
 
