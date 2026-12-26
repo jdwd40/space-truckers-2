@@ -58,7 +58,7 @@ A circle round the **last confirmed sighting**.
 
 While warned or wanted:
 
-- No dock takes the ship. The driver is told why once on each approach, and since the road ends at the dock the rig pulls up at the closed door with its load. Standing there is being stopped (above). The dock stays closed while the police hold the driver in the reopened stop, so nothing is delivered from under an inspection and nothing is both delivered and confiscated.
+- No dock takes the ship. The driver is told why once on each approach, and since the road ends at the dock the rig pulls up at the closed door with its load. Standing there is being stopped (above). The dock stays closed to any driver the police are holding in a stop (state `stopped`), so nothing is delivered from under an inspection and nothing is both delivered and confiscated.
 - The job cannot be given up, and its timeout does not fail it.
 - No police shift can be started.
 - The driver may use the hard shoulder, as an ordered driver may.
