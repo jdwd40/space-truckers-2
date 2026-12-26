@@ -1,3 +1,4 @@
+import { boardLayout } from './boardlayout';
 import Phaser from 'phaser';
 import { boardStillWanted } from './boardgate';
 import { dockStockLine, emptyBoardText, landedLine } from './marketview';
@@ -699,17 +700,17 @@ export class UIScene extends Phaser.Scene {
     if (this.world.sectorOpen) this.world.closeSectorMap();
     const { st, jobs, summary } = pb, market = this.world.mp?.market ?? null, online = !!this.world.mp;
     const W = this.scale.width, H = this.scale.height;
-    // a narrow portrait screen gets its own scale and taller rows: at the HUD's scale the small print is unreadable
-    const narrow = W < 640, u = narrow ? clamp(W / 430, 0.8, 1.2) : this.u, k = u / this.u;
+    const stock = dockStockLine(market, st.id), landed = summary?.landed ? landedLine(summary.landed as Landed, (id) => this.world.net.byId[id].name) : null;
+    const layout = boardLayout(W, H, this.u, { jobs: jobs.length, stock: !!stock, delivered: summary ? (landed ? 2 : 1) : 0 });
+    const { narrow, u } = layout, k = u / this.u;
     const txt = (x: number, y: number, s: string, size: number, color?: string, bold?: boolean, origin?: [number, number]) => this.txt(x, y, s, size * k, color, bold, origin);
     const btn = (x: number, y: number, w: number, h: number, label: string, size: number, run: () => void, fill?: number, stroke?: number) => this.btn(x, y, w, h, label, size * k, run, fill, stroke);
     const nameOf = (id: string) => this.world.net.byId[id].name;
     const was = this.board, c = this.dim();
     const pw = Math.min(W - (narrow ? 16 : 40) * u, 720 * u), pad = (narrow ? 12 : 20) * u, wrap = (t: Phaser.GameObjects.Text, w: number) => t.setWordWrapWidth(w);
-    const rh = (narrow ? 124 : 98) * u, headH = (narrow ? 128 : 86) * u, footH = 44 * u;
-    const stock = dockStockLine(market, st.id), landed = summary?.landed ? landedLine(summary.landed as Landed, nameOf) : null;
+    const rh = layout.rowH * u, headH = layout.headH * u, footH = layout.footH * u;
     const stockT = stock ? wrap(txt(0, 0, stock, 13, '#cfe0ff', false), pw - 2 * pad) : null;
-    const stockH = stockT ? stockT.height + 10 * u : 0, sumH = summary ? (landed ? 60 : 40) * u : 0;
+    const stockH = stockT ? stockT.height + 10 * u : 0, sumH = layout.sumH * u;
     const ph = headH + stockH + (summary ? sumH + 12 * u : 0) + Math.max(jobs.length * rh, 90 * u) + footH;
     const x0 = W / 2 - pw / 2, y0 = Math.max(6 * u, H / 2 - ph / 2);
     c.add(this.panel(x0, y0, pw, ph, 0.97));
@@ -774,7 +775,9 @@ export class UIScene extends Phaser.Scene {
       y += rh;
     });
     const foot = online ? 'Bigger hauls unlock as you earn. The board updates as loads are taken.' : 'Bigger hauls unlock as you earn. Spend your earnings in the Rig Garage.';
-    c.add(txt(W / 2, y0 + ph - 22 * u, foot, narrow ? 11 : 13, '#a9bce6', false, [0.5, 0.5]));
+    const footT = txt(W / 2, y0 + ph - 22 * u, foot, narrow ? 11 : 13, '#a9bce6', false, [0.5, 0.5]);
+    if (footT.width > pw - 2 * pad) footT.setScale((pw - 2 * pad) / footT.width);
+    c.add(footT);
     // the number keys take a row only once it has been on screen for a moment: 1 to 5 set the speed on the road, and a
     // refresh can put another load under the same number
     const rows = jobs.map((x) => `${x.id}:${x.pay}`).join('|');
