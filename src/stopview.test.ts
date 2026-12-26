@@ -50,6 +50,8 @@ describe('the guidance card', () => {
   });
   it('names a place on its button in two short lines', () => {
     expect(placeFace({ kind: 'layby', name: 'Dusty Rest', dist: 850 })).toBe('Lay-by\n850\u00a0m'); expect(placeFace(undefined)).toBe('No other\nplace');
+    // not known yet is not the same as none
+    expect(placeFace(undefined, false)).toBe('Asking …');
   });
 });
 

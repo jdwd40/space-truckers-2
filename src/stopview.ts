@@ -32,8 +32,8 @@ export const shipName = (v: { type: string; isPlayer: boolean }): string => v.is
 
 /** a distance; the number and its unit never part at the end of a line */
 export const far = (d: number): string => (d >= 1000 ? `${(d / 1000).toFixed(1)}\u00a0km` : `${Math.round(d)}\u00a0m`);
-/** a place on its button, in two short lines */
-export const placeFace = (p: StopPlaceView | undefined): string => (p ? `${p.kind === 'layby' ? 'Lay-by' : 'Shoulder'}\n${far(p.dist)}` : 'No other\nplace');
+/** a place on its button, in two short lines; `known` is false until the authority has answered for this ship */
+export const placeFace = (p: StopPlaceView | undefined, known = true): string => (p ? `${p.kind === 'layby' ? 'Lay-by' : 'Shoulder'}\n${far(p.dist)}` : known ? 'No other\nplace' : 'Asking …');
 
 export const openStop = (v: StopView | null): boolean => !!v && (v.state === 'ordered' || v.state === 'complying' || v.state === 'stopped');
 

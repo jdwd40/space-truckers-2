@@ -484,7 +484,7 @@ export class UIScene extends Phaser.Scene {
       this.patrolT = this.txt(0, 0, '', 12).setVisible(false); c.add(this.patrolT);
       // upright, the choices for a ship ahead take the sat-nav banner's place
       this.shipG = this.add.graphics().setVisible(false); c.add(this.shipG);
-      if (portrait) { const b = this.banner; this.shipG.fillStyle(PANEL, 1); this.shipG.fillRoundedRect(b.x, b.y, b.w, b.h, 12); this.shipG.lineStyle(2, CYAN, 1); this.shipG.strokeRoundedRect(b.x, b.y, b.w, b.h, 12); }
+      if (portrait) { const x = S.check.x - 4, b = { ...this.banner, x, w: S.follow.x + S.follow.w + 4 - x }; this.shipG.fillStyle(PANEL, 1); this.shipG.fillRoundedRect(b.x, b.y, b.w, b.h, 12); this.shipG.lineStyle(2, CYAN, 1); this.shipG.strokeRoundedRect(b.x, b.y, b.w, b.h, 12); }
       this.backupR = L.status;
       this.backupG = this.add.graphics(); c.add(this.backupG);
       this.backupT = this.txt(L.status.x + 6, L.status.y + L.status.h / 2, '', 11, '#ffffff', true, [0, 0.5]).setFontSize(11).setWordWrapWidth(L.status.w - 12); c.add(this.backupT);
@@ -548,7 +548,8 @@ export class UIScene extends Phaser.Scene {
   /** where the ship ahead could stop: asked when the choices open, for another ship, and again as it drives on */
   private askPlaces() {
     const v = this.shipOpen ? this.world.checkTarget : null, now = performance.now();
-    if (!v || (v.id === this.placesFor && now - this.placesAt < 3000) || now - this.placesAt < 400) return;
+    // (an ask that got no answer is made again sooner)
+    if (!v || (v.id === this.placesFor && now - this.placesAt < (this.world.stopPlaces?.ship === v.id ? 3000 : 1200)) || now - this.placesAt < 400) return;
     this.placesFor = v.id; this.placesAt = now;
     this.world.stopControl({ k: 'stopPlaces', ship: v.id });
   }
@@ -670,8 +671,8 @@ export class UIScene extends Phaser.Scene {
     this.askPlaces();
     const strip = this.strip(), check = !on ? '' : this.checkWait() ? 'wait' : w.checkable ? 'ready' : w.checkTarget ? 'other' : 'none';
     const ends = on && openStop(w.stop) ? (w.stop!.state === 'stopped' ? 'Release' : 'Cancel stop') : '';
-    const places = this.shipOpen && w.stopPlaces && w.stopPlaces.ship === w.checkTarget?.id ? w.stopPlaces.places : [];
-    const key = `${on}:${lit}:${siren}:${wait}:${this.patrolOpen}:${rec?.state}:${backupLine(rec)}:${strip?.ways[0]}:${check}:${ends}:${this.shipOpen}:${places.map(placeFace).join()}`;
+    const known = !!w.checkTarget && w.stopPlaces?.ship === w.checkTarget.id || !w.checkTarget, places = this.shipOpen && known && w.checkTarget ? w.stopPlaces!.places : [];
+    const key = `${on}:${lit}:${siren}:${wait}:${this.patrolOpen}:${rec?.state}:${backupLine(rec)}:${strip?.ways[0]}:${check}:${ends}:${this.shipOpen}:${known}:${places.map((p) => placeFace(p)).join()}`;
     if (this.last.patrol === key) return;
     this.last.patrol = key;
     this.patrolC.setVisible(on);
@@ -704,7 +705,7 @@ export class UIScene extends Phaser.Scene {
       if (!b) continue;
       b.c.setVisible(this.shipOpen);
       const i = k.startsWith('place') ? Number(k[5]) : -1;
-      if (i >= 0) b.t.setText(`${placeFace(places[i])}${more || !places[i] ? '' : `  ${PLACE_KEYS[i].toUpperCase()}`}`);
+      if (i >= 0) b.t.setText(`${placeFace(places[i], known)}${more || !places[i] ? '' : `  ${PLACE_KEYS[i].toUpperCase()}`}`);
       lamp(b, i >= 0 ? !!places[i] : k === 'check' ? ready : ahead);
     }
     const opened = this.patrolOpen || this.shipOpen;
