@@ -1,6 +1,6 @@
 # Pursuit support (#70)
 
-Rules and server. Code: `src/support.ts` (world system `support`), three methods on the patrol roster (`src/patrols.ts`), wire types in `src/sim/pursuit.ts`. Tests: `src/multiplayer/support.test.ts` and `support-traffic.test.ts`. The screens are separate work.
+Rules and server. Code: `src/support.ts` (world system `support`), three methods on the patrol roster (`src/patrols.ts`), wire types in `src/sim/pursuit.ts`. Tests: `src/multiplayer/support.test.ts` and `support-traffic.test.ts`. The screens: `src/supportview.ts` (wording), `src/roadblock.ts` (drawing), "On screen" below.
 
 Support is the help a pursuit (`docs/pursuit.md`) gets once the driver is wanted: AI units that come by themselves as the wanted level rises, and two things an officer may ask for. Both parties are told what is coming and how long it lasts. Everything belongs to one pursuit and ends with it, however it ends.
 
@@ -52,6 +52,14 @@ Reasons for a refusal, as the officer is also shown them beforehand:
 | roadblock | needs the Heavy response vehicle, or wanted level 4 · a roadblock is on its way / is up for this pursuit · no roadblock crew is free for N s · the road ahead of the suspect has no room for a roadblock |
 | immobiliser | needs the Interceptor · needs wanted level 3 · the immobiliser is in use on this ship · has been used on this pursuit · is ready again in N s · get closer to the suspect |
 | either | the patrol car is not on the road · there is no such pursuit · the driver is away · the suspect is not on the road |
+
+## On screen
+
+- **The driver's wanted card:** the engine's top speed and the seconds left, or that it is held; how far off the roadblock is and its time; and how many patrols are after them.
+- **The officer's pursuit card:** in the sat-nav banner's place while the suspect is in sight or the officer is inside the search area, and not on a dispatch call. It says how many units are on the pursuit and where the roadblock is, with two buttons, Roadblock (F) and Immobiliser (Z). A button that cannot be used is dimmed and has a short reason under its name; pressing it tells the whole reason. Once asked for, its time counts down there.
+- **The wanted ship's card on the map** has the same lines and the Roadblock button.
+- **The barrier:** slanted red and white boards across the closed lanes, POLICE on the road, and two patrol cars across it. Arrows point to the open lane, which is left clear; on the approach a cross marks each closed lane and an arrow the open one. Its lights flash one and a half times a second.
+- **On the sat-nav and the sector map:** a barred board where the roadblock is, hollow until it is up.
 
 ## Wire
 

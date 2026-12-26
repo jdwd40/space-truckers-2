@@ -6,6 +6,7 @@ import { sfx } from './audio';
 import { ACCEPT_KEY, CALL_KEY, HANDBACK_KEY, TAG, callCard, callList, callTags, tagAt } from './callview';
 import type { CallView, DispatchRec } from './sim/dispatch';
 import { pursuitCard, pursuitRow, wantedList } from './pursuitview';
+import { supportFace } from './supportview';
 import type { PursuitView } from './sim/pursuit';
 
 /**
@@ -45,6 +46,7 @@ export class CallMap {
       const v = find();
       return v ? { ...pursuitCard(v, this.away(v)), actions: [
         { label: 'Go there', run: () => { if (v.area && this.map.view) this.map.placeWaypoint({ x: v.area.x, y: v.area.y }, this.map.view); return false; } },
+        { label: supportFace('roadblock', v.support).label.replace('\n', ': '), run: () => { const p = find(); if (p) this.map.world.askSupport('roadblock', p); return false; } },
         { label: 'All calls', run: () => { this.list(); return false; } },
       ] } : null;
     } });

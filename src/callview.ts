@@ -65,6 +65,11 @@ export const waitingStrip = (n: number): string => `${n} dispatch call${n === 1 
 
 /** whether recovery can be arranged now: the authority's step says what is still missing, if anything */
 export const canAssist = (c: CallView, m: CallMine): boolean => c.type === 'stranded' && m.stage === 'act' && !m.step.includes(': ');
+/** whether the officer has done what earns the credit: at a queue only once they have managed it for long enough */
+export function partDone(rec: DispatchRec | null): boolean {
+  const m = rec?.mine, c = m && rec!.calls.find((x) => x.id === m.id);
+  return !!m && m.stage === 'hold' && (c?.type !== 'traffic' || (m.progress ?? 0) >= 1);
+}
 export type SceneButton = 'assist' | 'handback';
 /** the card at the scene, over the sat-nav banner: what to do, how far along it is, the time left; null on the way there */
 export function sceneCard(c: CallView, m: CallMine): (Omit<StopCard, 'button'> & { buttons: SceneButton[]; /** 0 to 1, or null with nothing to measure */ bar: number | null }) | null {
