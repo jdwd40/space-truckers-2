@@ -6,7 +6,7 @@ This report covers the [acceptance runs in the plan](highway-patrol-plan.md#acce
 
 ## Recommendation
 
-**HOLD the release sign-off.** No blocking defect was found, and the build may stay live. The sign-off waits for the checks marked not run, for the driving trial with lag (#43), for a try on a real phone, and for the operator's agreement to the capacity limits: 8 drivers spread out reach 19.3 ms of the 20 ms allowed.
+**HOLD the release sign-off.** No blocking defect was found, and the build may stay live. The sign-off waits for the checks marked not run, for the driving trial with lag (#43), and for a try on a real phone. The operator has agreed a limit of 6 drivers (8 spread out reached 19.3 ms of the 20 ms allowed).
 
 ## Build under test
 
@@ -17,7 +17,8 @@ This report covers the [acceptance runs in the plan](highway-patrol-plan.md#acce
 | Database schema | 4 migrations |
 | Seeds | duty shift 11; load runs 11; recovery rehearsal 5 |
 | Devices | Linux, Node 26.7, 4 virtual cores; headless Chromium. No real phone |
-| Deployment | this report does not itself authorise one |
+| Deployment | the multiplayer world is live on the same site as the solo game (`?mp`), put up by hand by the lead on 26 December 2026 from `7044255`. The deploy workflow publishes only the static page, so the server is updated by hand |
+| Live server | shared one-core machine, limit 6, `MemoryMax` 450M; with two test drivers p99 tick 4.8 to 14 ms; six not measured |
 
 ## Results
 
@@ -44,7 +45,7 @@ The `playtest:` scripts are in [scripts/playtest](../scripts/playtest/README.md)
 | Check | Final build | Earlier |
 | --- | --- | --- |
 | Every ordered colony pair has a route | **passed** in CI (automated test) on `9239bfb` | automated test in CI |
-| Loaded truck from the far lane to the exit, both sides, desktop | eastbound **passed** on `e064dd0` and `9d33f7e`; westbound **passed** on `9d33f7e`. One run each. M1 has exits on the right only | passed (#83); one run of the eastbound exit left early and was not explained |
+| Loaded truck from the far lane to the exit, both sides, desktop | eastbound **passed** on `e064dd0` and `9d33f7e`; westbound **passed** on `9d33f7e`. One run each. M1 has exits on the right only | passed (#83); on 24 December, 2 of 3 eastbound desktop runs left early, not explained |
 | The same on portrait touch | eastbound **passed** on `e064dd0` and `9d33f7e`; westbound **passed** on `9d33f7e` (390x844, simulated, one run each) | passed (#83) |
 | Missed turn and reroute | **passed** on `9d33f7e` (desktop, eastbound) | passed (#83) |
 | Return by a narrow shortcut | not run (script fault) | not tried |
@@ -59,7 +60,7 @@ The `playtest:` scripts are in [scripts/playtest](../scripts/playtest/README.md)
 | Quantities through cancellation, confiscation and recovery | not run | seeded books balanced (#95) |
 | Empty world, restart, two reconnects, reconciliation; lower idle cost | not run | passed in parts (#84, #95) |
 | AI criminal share with all features | not run | within tolerance on seeds 11 and 23 (#107) |
-| Capacity with 2 and 8 drivers; budgets | not run on `9239bfb`; on `6a71b6d`: all inside the proposed budgets, worst p99 tick 19.3 ms against 20 with 8 drivers spread out (#128) | budgets are proposed, not agreed by the operator |
+| Capacity with 2 and 8 drivers; budgets | not run on `9239bfb`; on `6a71b6d`: all inside the proposed budgets, worst p99 tick 19.3 ms against 20 with 8 drivers spread out (#128) | the operator has agreed a limit of 6; the other budgets are proposed |
 | Latency trials | not run | not recorded here |
 
 ### Patrol and pursuit
@@ -90,7 +91,7 @@ The `playtest:` scripts are in [scripts/playtest](../scripts/playtest/README.md)
 | --- | --- |
 | Driving feel at 50, 100 and 200 ms (#43) | open |
 | Play on a real phone | not run |
-| #127: confirm the place where the truck looked drawn over a bridge | not confirmed; level junctions were redrawn (#132) as our reading of the report |
+| #127: confirm the place where the truck looked drawn over a bridge | confirmed by the operator: it was the redrawn level junction (#132) |
 
 ## Known defects and risks
 
@@ -98,7 +99,7 @@ Recorded during development and not known to be fixed. Each needs a check on the
 
 | Item | Severity | Source |
 | --- | --- | --- |
-| With 8 drivers spread out the tick target is only just met (19.3 and 18.0 ms against 20, one seed, three minutes each); run the load test on the real machine before opening | risk | #128 |
+| With 8 drivers spread out the tick target is only just met (19.3 and 18.0 ms against 20, one seed, three minutes each); the limit is now 6, which has not been measured, and the load test has not been run on the live machine | risk | #128 |
 | The "8 together" load run had 19 hard corrections (a player's ship jumping) and 20 refused requests, against 5 or fewer and at most 1 in the other runs | low | review of #128 |
 | After the immobiliser, a driver who keeps steering away can still resist being brought to the edge | low | review of #137 |
 | After the immobiliser, where the lane beside is coned off, its message repeats every second | low | review of #137 |
@@ -108,7 +109,7 @@ Recorded during development and not known to be fixed. Each needs a check on the
 | Choosing a speed then changing lane while parking in a lay-by parks in the running lane | low | browser check of #116 |
 | Sat-nav banner covers most of the passengers card on an upright phone | low | browser check of #102 |
 | Gantry and sat-nav count exits differently ("2nd" and "3rd") | low | driving trial of #83 |
-| Unexplained early exit in one eastbound desktop trial | unknown | driving trial of #83 |
+| Unexplained early exit in 2 of 3 eastbound desktop trials on 24 December; not seen in two runs since | unknown | driving trial of #83 |
 | Most live traffic evidence uses seed 11 | risk | reviews |
 | Real network, power cut and full disk were not tried | risk | #128, review of #130 |
 | No trial on a real phone | risk | all browser runs |

@@ -1,6 +1,10 @@
 # Running the shared world: deployment, limits and recovery (#74)
 
-How to build, run, watch, back up and restore the multiplayer server, what it needs, and what was rehearsed. Nothing here has been put on the live host: the deploy workflow still publishes only the static solo game, and going live is a separate decision. Hosts, paths and domains below are examples.
+How to build, run, watch, back up and restore the multiplayer server, what it needs, and what was rehearsed. The multiplayer world is live on the same site as the solo game (open it with `?mp`). The lead put it up by hand on 26 December 2026, from `7044255`. Hosts, paths and domains below are examples.
+
+**The deploy workflow publishes only the static page. The server is updated by hand, so any change to the protocol or the roads must update the server at the same time.**
+
+The live server runs on a shared one-core machine, with a limit of 6 drivers and `MemoryMax` 450M. With two test drivers there, p99 tick was 4.8 to 14 ms. Six drivers have not been measured.
 
 Settings are listed in [server/README.md](../server/README.md), the world's rules for empty spells and restarts in [multiplayer.md](multiplayer.md#the-persistent-world-49) and [ADR 0002](adr/0002-persistent-world.md).
 
@@ -150,16 +154,16 @@ For 8 drivers on the machine the game will run on. The operator has not agreed t
 
 ### Who is let in
 
-- **Eight places, and no more** (`ST_ADMISSION_CAPACITY=8`). The ninth driver is told the world is full.
-- **Lower it to 6** and restart if `tick.p99` in `/healthz` or the `status` lines is over 20 ms in several minutes of an hour, or `lateTicks` keeps rising. The server does not do this by itself. Six was not measured: check again afterwards.
+- **Six places, and no more** (`ST_ADMISSION_CAPACITY=6`, the default). The operator set the limit on 26 December 2026: 8 drivers spread out measured only just inside the tick budget. Six itself has not been measured. The seventh driver is told the world is full.
+- **Lower it** and restart if `tick.p99` in `/healthz` or the `status` lines is over 20 ms in several minutes of an hour, or `lateTicks` keeps rising. The server does not do this by itself.
 - **Raise it** only after a load run with the new number, spread out, on that machine stays inside the budgets.
-- **A new machine** opens with 8 only if the "8 spread out" run passes there.
+- **A new machine** opens with 6; run the load test there, spread out, to see that it stays inside the budgets.
 
 ### When a limit is reached
 
 | Limit | What the server does |
 | --- | --- |
-| All places taken (`ST_ADMISSION_CAPACITY`, 8) | A new driver is told "The world is full right now" and loses nothing. Anyone connected, or away for less than two minutes, always gets back in |
+| All places taken (`ST_ADMISSION_CAPACITY`, 6) | A new driver is told "The world is full right now" and loses nothing. Anyone connected, or away for less than two minutes, always gets back in |
 | A tick takes too long | The next ones catch up, five at most at a time. After a longer stall the missed time is skipped: the world runs slow for a moment, and nothing is settled wrongly |
 | A connection cannot keep up (1 MB unsent) | Its updates are skipped until it can; the other players notice nothing |
 | A connection is silent for 5 s | It is closed, and the driver has two minutes to come back |
@@ -193,4 +197,4 @@ What it does not cover:
 ## Not done, and not to be assumed
 
 - **The driving trial by hand** at 50, 100 and 200 ms ([#43](https://github.com/jdwd40/space-truckers-2/issues/43)) is still open. It is the operator's to do. Scripted drivers cannot say how it feels.
-- **The live host:** nothing was run there. The example web server file was not run at all; the service files pass `systemd-analyze verify` only.
+- **The live host:** the recovery rehearsal and the load runs were not made there. The example web server file has not been checked as written; the example service files pass `systemd-analyze verify` only.

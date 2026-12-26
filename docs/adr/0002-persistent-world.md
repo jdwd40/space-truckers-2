@@ -70,7 +70,7 @@ Server configuration, not constants. The first build records the measure beside 
 
 | Setting | Default | Measure ([#74](https://github.com/jdwd40/space-truckers-2/issues/74)) |
 | --- | --- | --- |
-| `admissionCapacity` | 8 | p99 tick under 20 ms and resident memory under the service limit with this many drivers |
+| `admissionCapacity` | 6 | p99 tick under 20 ms and resident memory under the service limit with this many drivers |
 | `tickHz` | 50 | Late ticks per minute |
 | `snapshotHz` | 20 | Bytes per second per player |
 | `connectionTimeoutSeconds` | 5 | False disconnects per hour of play |

@@ -106,7 +106,7 @@ Deploying, watching and recovering a server, step by step: [docs/operations.md](
 | `ST_ENGINE` | `dist-sim/engine.mjs` | The bundled authority (`npm run server:engine`) |
 | `ST_STATIC_DIR` | none | Serve the built game (`dist/`) too; for local trials |
 | `ST_WORLD_SEED` | random | Fix it for repeatable trials. Only for a new world: a kept world keeps its own seed |
-| `ST_ADMISSION_CAPACITY` | 8 | Drivers connected or in a grace period at once (ADR 0002) |
+| `ST_ADMISSION_CAPACITY` | 6 | Drivers connected or in a grace period at once (ADR 0002) |
 | `ST_SNAPSHOT_HZ`, `ST_TICK_HZ` | 20, 50 | The tick is fixed at the simulation's 50 Hz |
 | `ST_CONNECTION_TIMEOUT_SECONDS` | 5 | A connection heard from for no longer than this is closed |
 | `ST_TRIAL_DELAY_MS` | 0 | Local trials only (loopback): extra one-way delay each way |
