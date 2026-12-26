@@ -3,7 +3,8 @@
  * is ordered to stop on a motorway with a patrol car on its tail, refuses, and drives on as a careful person would (top
  * speed, round slower ships, never the shoulder, off at an exit when a patrol is close). Three cases:
  * - `officer`: one human officer gives chase, with a person's reaction time, and nobody else;
- * - `backup`: the same, with the AI patrol roster on the roads as well;
+ * - `backup`: the same, with the AI patrol roster on the roads as well, its units joining by wanted level (#70), and
+ *   the officer asking for the immobiliser and a roadblock the moment each is allowed;
  * - `none`: the officer who gave the order does not follow, and there is no roster: cameras only.
  * `npm run mp:escapes -- <first seed> <how many> [seconds wanted]`. `PURSUIT_TRY` (JSON) tries other tuning values, and
  * `PURSUIT_CASES` (comma list) runs only some cases.
@@ -45,20 +46,20 @@ export function score(frames: Frame[], k: Tuning): number | null {
   return null;
 }
 
-export function chase(seed: number, mode: Case, horizon = 180, record?: Frame[]) {
+export function chase(seed: number, mode: Case, horizon = 180, record?: Frame[], car = 'patrol') {
   const outS = PURSUIT.outS;
   if (record) (PURSUIT as { outS: number }).outS = 1e9;
-  try { return run(seed, mode, horizon, record); } finally { (PURSUIT as { outS: number }).outS = outS; }
+  try { return run(seed, mode, horizon, record, car); } finally { (PURSUIT as { outS: number }).outS = outS; }
 }
 
-function run(seed: number, mode: Case, horizon: number, record?: Frame[]) {
+function run(seed: number, mode: Case, horizon: number, record: Frame[] | undefined, car: string) {
   const rng = new Rng(seed * 7919 + 3), ent = () => Math.floor(rng.next() * 4294967296);
   const a = new Authority({ seed, roadworks: true, ...(mode === 'backup' ? {} : { patrols: 0 }), crimeEntropy: ent, intelEntropy: ent });
   const net = new LocalNet(a);
   net.connect('o', 'officer', { rttMs: 60, station: 'kestrel' });
   net.connect('s', 'suspect', { rttMs: 60, station: 'kestrel' });
   const off = a.seat('o')!.driver, sus = a.seat('s')!.driver, O = off.veh, S = sus.veh;
-  off.startDuty('patrol');
+  off.startDuty(car);
   sus.st.money = 5000; sus.st.fuel = 1;
   // somewhere on a long motorway carriageway, with room ahead
   // (a road ends at a station, where no dock takes a wanted ship: the chase starts with at least 24000 of it ahead)
@@ -68,7 +69,7 @@ function run(seed: number, mode: Case, horizon: number, record?: Frame[]) {
   put(off, seg, s0 - 260, 1, 250, 4); O.beacons = true;
   net.run(0.5);
   const why = a.stops.order('o', S.id, 'nearest');
-  if (why) return { seed, mode, end: `no order: ${why}`, s: 0, level: 0, seenBy: { patrol: 0, camera: 0 }, exits: 0 };
+  if (why) return { seed, mode, end: `no order: ${why}`, s: 0, level: 0, seenBy: { patrol: 0, camera: 0, roadblock: 0 }, exits: 0, help: '' };
   (a.stops as unknown as { close(r: unknown, s: string, why: string): void }).close(a.stops.records()[0], 'refused', 'did not stop in time');
 
   // how this officer and this suspect drive: reaction time, and how late in an exit's lane the suspect leaves
@@ -85,7 +86,7 @@ function run(seed: number, mode: Case, horizon: number, record?: Frame[]) {
   const exitAhead = (p: { seg: Seg; s: number }, to?: Seg): Aux | undefined =>
     p.seg.aux.find((z) => z.type === 'exit' && z.side === 1 && z.s1 > p.s + 60 && z.s0 - p.s < 2500 && (!to || z.trans?.to === to));
 
-  let end = 'wanted', frame = 0, wasSeg = S.seg, wasS = S.s;
+  let end = 'wanted', frame = 0, frame2 = 0, wasSeg = S.seg, wasS = S.s;
   const units = (a.patrols as unknown as { states(): { id: number }[]; vehOf(id: number): typeof S | null });
   // (the warning's clock stands still at times, so the chase is timed from when the driver is wanted)
   net.run(PURSUIT.warnS + 240 + horizon, 1 / 30, () => {
@@ -103,6 +104,8 @@ function run(seed: number, mode: Case, horizon: number, record?: Frame[]) {
       }
     }
     wasSeg = S.seg; wasS = S.s;
+    // with help (#70): the officer asks for whatever they may, the moment they may
+    if (mode === 'backup' && p.state === 'wanted' && frame2++ % 30 === 0) for (const what of ['immobilise', 'roadblock'] as const) a.support.ask('o', what, p.id);
     if (p.seen && (p.seen.by !== lastBy || p.seen.ageMs < lastAge)) { if (p.seen.by !== lastBy || lastAge > 1500) seen[p.seen.by]++; lastBy = p.seen.by; }
     lastAge = p.seen?.ageMs ?? 0;
     if (S.seg !== lastSeg) { if (S.seg.kind !== 'motorway') exits++; lastSeg = S.seg; }
@@ -137,7 +140,8 @@ function run(seed: number, mode: Case, horizon: number, record?: Frame[]) {
     return undefined;
   });
   const p = a.pursuits.suspect('s') ?? a.pursuits.ended()[0]?.p;
-  return { seed, mode, end, s: wantedAt < 0 ? 0 : Math.round(net.t - wantedAt), level: p?.level ?? 0, seenBy: seen, exits };
+  const st = a.support.stats;
+  return { seed, mode, end, s: wantedAt < 0 ? 0 : Math.round(net.t - wantedAt), level: p?.level ?? 0, seenBy: seen, exits, help: `units ${st.unitsTaken}, roadblocks ${st.roadblocks}, immobiliser ${st.immobilised}` };
 }
 
 if (process.argv[1]?.includes('escapes')) {
@@ -145,6 +149,8 @@ if (process.argv[1]?.includes('escapes')) {
   // to try other values without a rebuild of the rules: PURSUIT_TRY='{"sightR":600}' and so on
   if (process.env.PURSUIT_TRY) Object.assign(PURSUIT as unknown as Record<string, unknown>, JSON.parse(process.env.PURSUIT_TRY));
   const cases = (process.env.PURSUIT_CASES?.split(',') as Case[] | undefined) ?? (['officer', 'backup', 'none'] as Case[]);
+  // the officer's vehicle: patrol, interceptor or heavy (PURSUIT_CAR)
+  const car = process.env.PURSUIT_CAR ?? 'patrol';
   const now = `sight ${PURSUIT.sightR}; circle ${PURSUIT.areaR0} to ${PURSUIT.areaMax} at ${PURSUIT.areaGrow} of the limit; ${PURSUIT.outS} s outside`;
   if (grid) {
     const recs = new Map<Case, Frame[][]>();
@@ -167,14 +173,14 @@ if (process.argv[1]?.includes('escapes')) {
       console.log(`${sightR} ${areaR0} ${areaGrow} ${areaMax} ${outS} | ${got.map((g) => g.length).join(' ')} | ${mean || '-'}`);
     }
   } else {
-    console.log(`warning ${PURSUIT.warnS} s; ${now}; watched ${horizon} s wanted`);
+    console.log(`officer in the ${car}; warning ${PURSUIT.warnS} s; ${now}; watched ${horizon} s wanted`);
     for (const mode of cases) {
       const tally: Record<string, number> = {}, times: number[] = [];
       for (let seed = first; seed < first + n; seed++) {
-        const r = chase(seed, mode, horizon);
+        const r = chase(seed, mode, horizon, undefined, car);
         tally[r.end] = (tally[r.end] ?? 0) + 1;
         if (r.end === 'escaped') times.push(r.s);
-        console.log(`  ${mode} seed ${seed}: ${r.end} after ${r.s} s, level ${r.level}, sightings patrol ${r.seenBy.patrol} camera ${r.seenBy.camera}, exits taken ${r.exits}`);
+        console.log(`  ${mode} seed ${seed}: ${r.end} after ${r.s} s, level ${r.level}, sightings patrol ${r.seenBy.patrol} camera ${r.seenBy.camera}, exits taken ${r.exits}; ${r.help}`);
       }
       const esc = tally.escaped ?? 0;
       console.log(`${mode}: escaped ${esc} of ${n} (${Math.round((100 * esc) / n)}%)${times.length ? `, in ${Math.round(times.reduce((x, y) => x + y, 0) / times.length)} s on average` : ''}; ${Object.entries(tally).map(([k, v]) => `${k} ${v}`).join(', ')}`);
