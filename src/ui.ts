@@ -7,6 +7,7 @@ import { ANSWER_MS, CHECK_KEY, INTEL_KEY, NEWS_MS, answerLines, descText } from 
 import { END_GUARD_MS, FOLLOW_KEY, NEXT_SHIP_KEY, PLACE_KEYS, SHIP_CHOICES, STOP_KEY, choiceGrid, openStop, placeFace, shipChoiceLayout, shipName, stopCard, stopCardLayout, type ShipChoice } from './stopview';
 import { INSPECT_CHOICES, INSPECT_KEY, arrestAsk, arrestCost, choiceFace, choiceLive, driverCard, pagesOf, recordCard, recordLayout, takeOverCard, type InspectChoice } from './inspectview';
 import type { OfficerInspection } from './sim/inspection';
+import { SURRENDER_KEY, endedStrip, ownPursuit, ownWarning, pursuitStrip, suspectCard, wantedList, warningCard } from './pursuitview';
 import { ASSIST_KEY, CALL_KEY, CALL_NEWS_MS, HANDBACK_KEY, canAssist, mineStrip, newsStrip, sceneCard, waitingStrip, type SceneButton } from './callview';
 import { LOOKUP, type Registration } from './sim/sightings';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
@@ -200,6 +201,7 @@ export class UIScene extends Phaser.Scene {
       if (k === INTEL_KEY) { this.openIntel(true); return; }
       if (k === DUTY_KEY) { if (!e.repeat) this.openSheet(); return; }
     }
+    if (k === SURRENDER_KEY && this.suspect) { if (!e.repeat) this.surrender(); return; }
     if (k >= '1' && k <= '5') bus.emit('speed', Number(k));
     else if (k === 'b' || k === ' ') bus.emit('brake');
     else if (k === 'a' || k === 'arrowleft') bus.emit('lane', -1);
@@ -705,6 +707,7 @@ export class UIScene extends Phaser.Scene {
   }
   /** the stop button and its key: open the choices, or end the stop there is */
   private stopPress() {
+    if (this.world.onPatrol && !openStop(this.world.stop) && ownWarning(this.world.pursuits)) { this.callOff(); return; }
     if (!openStop(this.world.stop)) { if (this.shipOpen) this.shipOpen = false; else this.openShip(); return; }
     if (performance.now() - this.stopAt < END_GUARD_MS) return;
     sfx.click(); this.world.stopControl({ k: 'stopEnd' });
@@ -792,8 +795,9 @@ export class UIScene extends Phaser.Scene {
     if (s?.role === 'driver' && s.state === 'stopped') this.beforeArrest = { stop: s.id, money: G.money };
     const stop = take ? takeOverCard(take) : mine ? recordCard(mine, w.mp!.you.name, (id) => w.net.byId[id]?.name ?? id) : theirs ? driverCard(theirs) : v && stopCard(v);
     // with no stop to show, an officer at the scene of their call has its card there (#71)
-    const own = !take && !s && !this.shipOpen && G.mode === 'drive' ? this.ownCall : null, scene = own && sceneCard(own.c, own.m), card = stop ?? scene;
-    this.sceneShown = !!scene;
+    const own = !take && !s && !this.shipOpen && G.mode === 'drive' ? this.ownCall : null, scene = own && sceneCard(own.c, own.m), chase = this.pursuitCard(), card = chase && !(openStop(s) && ownPursuit(w.pursuits)?.state !== 'ended') ? chase : stop ?? scene;
+    this.sceneShown = !!scene && card === scene;
+    this.hearPursuit();
     const key = card ? `${JSON.stringify(card)}:${this.page}:${this.checksOpen}` : '';
     if (this.last.stop === key && (!key || this.stopC?.active)) return;
     const was = this.stopState, now = s ? `${s.id}:${s.state}` : '';
@@ -804,13 +808,19 @@ export class UIScene extends Phaser.Scene {
     const b = this.banner, c = this.stopC = this.add.container(0, 0), size = Math.max(11, Math.round(13 * this.bu)), g = this.add.graphics(), keys = !this.patrolBtns.more;
     c.add(g);
     const words = [card.title, ...card.lines, card.clock].map((x, i, all) => this.txt(0, 0, x, 13, i === 0 ? '#ffffff' : i === all.length - 1 && card.clock ? '#ffe27a' : x.startsWith('EVIDENCE') ? '#ffd27a' : '#cfe6ff', i === 0 || (i === all.length - 1 && !!card.clock) || x.startsWith('EVIDENCE')).setFontSize(i === 0 ? size + 3 : size).setLineSpacing(1)).filter((x) => x.text || (x.destroy(), false));
-    let shown = words, box: Rect, at: { x: number; y: number }, buttons: { q: Rect; label: string; run: () => void; end: boolean }[] = [];
-    if (scene) {
-      const l = recordLayout(W, H, this.u, b, scene.buttons.length), high = () => words.reduce((h, x) => h + x.setWordWrapWidth(l.width).height + 3, scene.bar === null ? -3 : 6);
+    let shown = words, box: Rect, at: { x: number; y: number }, buttons: { q: Rect; label: string; run: () => void; end: boolean; dim?: boolean }[] = [];
+    // a pursuit's card and the one at the scene of a call are laid out alike: what to do, a measure, and up to two buttons
+    const face: Record<SceneButton | 'surrender' | 'callOff', string> = { assist: 'Arrange recovery', handback: 'Hand back', surrender: 'Give yourself up', callOff: 'Call off' };
+    const letter = { assist: ASSIST_KEY, handback: HANDBACK_KEY, surrender: SURRENDER_KEY, callOff: STOP_KEY };
+    const plain = card && card === chase ? { bar: chase.bar, acts: chase.button ? [chase.button] : [], live: chase.live } : card && card === scene ? { bar: scene.bar, acts: scene.buttons, live: true } : null;
+    if (plain) {
+      const l = recordLayout(W, H, this.u, b, plain.acts.length), high = () => words.reduce((h, x) => h + x.setWordWrapWidth(l.width).height + 3, plain.bar === null ? -3 : 6);
       for (let px = size; high() > l.room && px > 10;) { px--; for (const x of words) x.setFontSize(px); }
       box = l.box(high()); at = { x: box.x + 8, y: box.y + 8 };
-      const face: Record<SceneButton, string> = { assist: `Arrange recovery${keys ? `  ${ASSIST_KEY.toUpperCase()}` : ''}`, handback: `Hand back${keys ? `  ${HANDBACK_KEY.toUpperCase()}` : ''}` };
-      buttons = l.buttons(box).map((q, i) => ({ q, label: face[scene.buttons[i]], run: () => this.scenePress(scene.buttons[i]), end: false }));
+      buttons = l.buttons(box).map((q, i) => {
+        const k = plain.acts[i];
+        return { q, label: `${face[k]}${keys ? `  ${letter[k].toUpperCase()}` : ''}`, run: () => (k === 'surrender' ? this.surrender() : k === 'callOff' ? this.callOff() : this.scenePress(k)), end: false, dim: !plain.live };
+      });
     } else if (mine) {
       // the record can be longer than its place: it turns a page at a time
       const measure = (n: number) => { const l = recordLayout(W, H, this.u, b, n), hs = words.map((x) => x.setWordWrapWidth(l.width).height); return { l, hs, pages: pagesOf(hs.slice(1), l.room - hs[0] - 3) }; };
@@ -830,13 +840,42 @@ export class UIScene extends Phaser.Scene {
     g.lineStyle(3, card.tone, 1); g.strokeRoundedRect(box.x, box.y, box.w, box.h, 12);
     let y = at.y;
     for (const x of shown) { x.setPosition(at.x, y); y += x.height + 3; c.add(x); }
-    if (scene && scene.bar !== null) {
+    if (plain && plain.bar !== null) {
       const bw = words[0].style.wordWrapWidth!; // (the number is in the words too)
-      g.fillStyle(0x2a3456, 1); g.fillRect(at.x, y + 1, bw, 5); g.fillStyle(0xffffff, 1); g.fillRect(at.x, y + 1, bw * scene.bar, 5);
+      g.fillStyle(0x2a3456, 1); g.fillRect(at.x, y + 1, bw, 5); g.fillStyle(0xffffff, 1); g.fillRect(at.x, y + 1, bw * plain.bar, 5);
     }
-    for (const o of buttons) { const q = o.q, e = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, o.label, 12, o.run, ...(o.end ? [0x5a1f28, 0xff6b6b] : [])); e.t.setFontSize(12).setAlign('center').setWordWrapWidth(q.w - 6); c.add(e.c); }
+    for (const o of buttons) { const q = o.q, e = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, o.label, 12, o.run, ...(o.end ? [0x5a1f28, 0xff6b6b] : o.dim ? [0x161c30, 0x2a3456] : [])); if (o.dim) e.t.setColor('#8fa6d8'); e.t.setFontSize(12).setAlign('center').setWordWrapWidth(q.w - 6); c.add(e.c); }
     this.root.add(c);
     if (this.arrestQ) this.root.bringToTop(this.arrestQ.box);
+  }
+
+  // ------------------------------------------------------------------ pursuits (#69)
+  /** this driver's own pursuit, while the police are after them */
+  private get suspect() { const v = ownPursuit(this.world.pursuits); return v && v.state !== 'ended' ? v : null; }
+  private get resting() { return this.world.player.v <= 3; }
+  private giveUpAt = -Infinity;
+  private surrender() {
+    if (!this.suspect || performance.now() - this.giveUpAt < 1500) return;
+    if (!this.resting) { this.showToast('Stop first, then give yourself up', '#ffd27a', 2500); return; }
+    sfx.click(); this.giveUpAt = performance.now(); this.world.surrender();
+  }
+  /** the officer calls off the warning they gave */
+  private callOff() {
+    if (performance.now() - this.stopAt < END_GUARD_MS) return;
+    sfx.click(); this.stopAt = performance.now(); this.world.stopControl({ k: 'stopEnd' });
+  }
+  /** the pursuit's card, when there is one for this driver to act on or to be told of */
+  private pursuitCard() {
+    const w = this.world, own = ownPursuit(w.pursuits), warned = w.onPatrol && !openStop(w.stop) ? ownWarning(w.pursuits) : null;
+    if (G.mode !== 'drive') return null;
+    return own ? suspectCard(own, w.player, this.resting) : warned && !this.shipOpen ? warningCard(warned) : null;
+  }
+  private pursuitSeen = '';
+  /** a sound when a warning is given to this driver, and each time their wanted level rises */
+  private hearPursuit() {
+    const v = this.suspect, key = v ? `${v.id}:${v.state}:${v.level}` : '';
+    if (key && key !== this.pursuitSeen) sfx.warn();
+    this.pursuitSeen = key;
   }
 
   // ------------------------------------------------------------------ dispatch calls (#71)
@@ -861,10 +900,10 @@ export class UIScene extends Phaser.Scene {
     return true;
   }
   /** the map, on the officer's own call, or the one just told, or the list */
-  private openCalls(id = this.ownCall?.c.id ?? null) {
+  private openCalls(id = this.ownCall?.c.id ?? null, wanted?: number) {
     const w = this.world;
     if (this.modal || !w.openSectorMap()) return;
-    if (id === null) w.sectorMap?.calls.list(); else w.sectorMap?.calls.show(id);
+    if (wanted !== undefined) w.sectorMap?.calls.pursuit(wanted); else if (id === null) w.sectorMap?.calls.list(); else w.sectorMap?.calls.show(id);
   }
   private callsSeen: Set<number> | null = null; private callNews: { id: number; at: number } | null = null;
   /** the most urgent call that has come in since the last look, for a moment; not the ones there were when the shift began */
@@ -895,13 +934,13 @@ export class UIScene extends Phaser.Scene {
   private openIntel(key = false) {
     const w = this.world, now = this.strip(), strip = key && typeof now?.open === 'object' ? null : now;
     if (strip?.open === 'ship') { this.openShip(); return; }
-    if (typeof strip?.open === 'object') { this.openCalls(strip.open.call); return; }
+    if (typeof strip?.open === 'object') { this.openCalls(strip.open.call, strip.open.wanted); return; }
     if (this.modal || !w.openSectorMap()) return;
     if (strip?.open === 'answer') w.sectorMap?.intel.compare(); else if (strip) w.sectorMap?.intel.show(strip.open as number); else w.sectorMap?.intel.next();
   }
   private sightingsSeen = new Set<number>(); private news: { id: number; at: number } | null = null;
   /** what stands in the status line's place for a moment: the answer to a check, or a new sighting; tapped, it opens on the map */
-  private strip(): { ways: string[]; open: 'answer' | 'ship' | number | { call: number | null }; tone: number } | null {
+  private strip(): { ways: string[]; open: 'answer' | 'ship' | number | { call: number | null; wanted?: number }; tone: number } | null {
     const w = this.world, now = performance.now(), list = (w.onPatrol && w.mp?.intel?.sightings) || [];
     const call = this.newCall(now), own = this.ownCall;
     if (!w.onPatrol) { this.sightingsSeen.clear(); this.news = null; return null; }
@@ -909,9 +948,15 @@ export class UIScene extends Phaser.Scene {
     const more = this.patrolBtns.more ? ' ▸' : `  (${INTEL_KEY.toUpperCase()})`;
     if (w.checked && now - w.checked.at < ANSWER_MS) { const a = answerLines(w.checked.reg, list); return { ways: a.ship.map((x) => `${x}\n${a.fit}${more}`), open: 'answer', tone: 0xffffff }; }
     const jump = this.patrolBtns.more ? ' ▸' : `  (${CALL_KEY.toUpperCase()})`, told = (text: string, id: number | null) => ({ ways: [text.replace('\n', `${jump}\n`)], open: { call: id }, tone: CYAN });
+    const wanted = wantedList(w.pursuits)[0], over = w.pursuits.find((v) => v.role === 'officer' && v.state === 'ended');
+    if (over) return { ways: [endedStrip(over)], open: { call: null }, tone: over.end === 'escaped' || over.end === 'gone' ? 0xffb04a : 0x4fd68a };
     if (call) return told(newsStrip(call, w.callDistance(call)), call.id);
     const s = this.news && now - this.news.at < NEWS_MS ? list.find((x) => x.id === this.news!.id) : null;
     if (!s && own && !this.sceneShown) return told(mineStrip(own.c, own.m, w.callDistance(own.c)), own.c.id);
+    if (!s && wanted) {
+      const p = w.player, d = wanted.area ? Math.hypot(wanted.area.x - p.x, wanted.area.y - p.y) : 0;
+      return { ...told(pursuitStrip(wanted, d), null), open: { call: null, wanted: wanted.id }, tone: 0xffb04a };
+    }
     if (!s) {
       // on a phone, with nothing else to say there: the ship ahead, a tap away from its choices
       const v = this.patrolBtns.more && !w.backup && !openStop(w.stop) && !this.shipOpen ? w.checkTarget : null;

@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { Network, Seg, Trans, Services, Station, LW, Layby, Road, Goal, type RoutePolicy } from './network';
 import { Traffic, Veh, HITCH } from './traffic';
 import { easeGantry, gantryAlpha, gantryGap } from './gantry';
-import { Cullable, GantryItem, DEPTH, BAKE, strokeRoute, markRouteEnd, drawWorld, drawStation, edgeS, makeTextures, planetTex, trailerTex, STRUCT_VARIANTS, STRUCT_SIZE } from './render';
+import { Cullable, GantryItem, DEPTH, BAKE, strokeRoute, markRouteEnd, drawWorld, drawStation, edgeS, makeTextures, planetTex, trailerTex, STRUCT_VARIANTS, STRUCT_SIZE, drawSearchArea } from './render';
 import { Baker } from './bake';
 import { GlowLayer, makeGlowTextures } from './glow';
 import { angDiff, clamp, pick, rand, Pt } from './geom';
@@ -23,6 +23,7 @@ import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type R
 import { cameraLine, type Registration } from './sim/sightings';
 import { serviceLine } from './callview';
 import type { CallView } from './sim/dispatch';
+import type { PursuitView } from './sim/pursuit';
 import { canCheck, openStop, shipChosen, shipsAhead } from './stopview';
 import type { StopDir, StopPlaceView } from './sim/stop';
 import type { CheckKind } from './sim/inspection';
@@ -701,6 +702,10 @@ export class WorldScene extends Phaser.Scene {
   get checkable(): boolean { const v = this.checkTarget; return !!v && canCheck(v); }
   /** the traffic stop this driver is party to (#66), from either side; null with none */
   get stop() { return this.mp?.stop ?? null; }
+  /** the pursuits this driver is shown (#69): their own as the suspect, or for an officer those that are on */
+  get pursuits(): readonly PursuitView[] { return this.mp?.pursuit ?? []; }
+  /** the suspect gives themselves up */
+  surrender() { this.mp?.control({ k: 'surrender' }); this.drainEvents(); }
   /** the inspection at that stop (#67), as this party may see it; null with none */
   get inspect() { return this.mp?.inspect ?? null; }
   /** a stop beside this officer that they may take over (#67) */
@@ -776,13 +781,19 @@ export class WorldScene extends Phaser.Scene {
     this.followCall();
     // a driver told to stop sees the same corners round the patrol car
     const st = this.stop, v = this.onPatrol ? this.checkTarget : openStop(st) ? this.traffic.vs.find((o) => o.id === st!.ship && !o.dead) : null;
-    if (!v || v.alpha < 0.3) return;
-    // four corners round the cab, white on a dark edge so they read on any road
-    const L = 46, W = v.w / 2 + 7, k = 11, c = Math.cos(v.h), s = Math.sin(v.h);
+    // and an officer the same round a wanted ship in sight, twice over (#69)
+    const wanted = this.onPatrol ? this.pursuits.filter((q) => q.state === 'wanted' && q.ship !== null).map((q) => this.traffic.vs.find((o) => o.id === q.ship && !o.dead)) : [];
+    if (v) this.corners(g, v, 0);
+    for (const o of wanted) if (o) { this.corners(g, o, 0); this.corners(g, o, 9); }
+  }
+  /** four corners round the cab, white on a dark edge so they read on any road; `out` stands them further off */
+  private corners(g: Phaser.GameObjects.Graphics, v: Veh, out: number) {
+    if (v.alpha < 0.3) return;
+    const L = 46 + out, W = v.w / 2 + 7 + out, k = 11, c = Math.cos(v.h), s = Math.sin(v.h);
     const at = (a: number, b: number) => ({ x: v.x + a * c - b * s, y: v.y + a * s + b * c });
     for (const [w, col] of [[5, 0x0a1128], [2.5, 0xffffff]]) {
       g.lineStyle(w, col, 0.95);
-      for (const a of [8, -L]) for (const b of [W, -W]) g.strokePoints([at(a - Math.sign(a) * k, b), at(a, b), at(a, b - Math.sign(b) * k)]);
+      for (const a of [8 + out, -L]) for (const b of [W, -W]) g.strokePoints([at(a - Math.sign(a) * k, b), at(a, b), at(a, b - Math.sign(b) * k)]);
     }
   }
   chooseBay(sv: Services, bay: boolean) { this.driver.chooseBay(sv, bay); this.drainEvents(); }
@@ -1195,6 +1206,7 @@ export class WorldScene extends Phaser.Scene {
       const q = site.seg.path.at(site.s0);
       this.mapMarker.fillStyle(0xffb020, 0.9); this.mapMarker.fillCircle(q.x, q.y, 170);
     }
+    for (const v of this.pursuits) if (v.area && v.state === 'wanted') drawSearchArea(this.mapMarker, v.area, 90, 200);
     const t = p.route.find((x) => x.type === 'exit');
     if (t) {
       const q = t.from.path.at(t.fromS);
