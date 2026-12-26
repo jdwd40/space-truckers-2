@@ -9,6 +9,7 @@
  * and other drivers' rigs carry only what anyone on the road can see.
  */
 
+import { STOP_DIRS, type StopDir, type StopPlaceView, type StopView } from '../sim/stop';
 import { ROUTE_POLICIES, type RoutePolicy } from '../network';
 import { PATROL_MOVES, type PatrolMove } from '../sim/patrol';
 
@@ -83,7 +84,17 @@ export type Action =
   | { k: 'lookup'; ship: number }
   /** officer-only (#65): keep a sighting at the top of the list, or let it go; take one off the officer's own list */
   | { k: 'pin'; id: number; on: boolean }
-  | { k: 'dismiss'; id: number };
+  | { k: 'dismiss'; id: number }
+  /**
+   * officer-only (#66, src/sim/stop.ts): order ship `ship` (its id on the road), which must be close ahead on the
+   * officer's carriageway with the lights on, to stop: at the `nearest` safe place, at the safe `place` numbered
+   * `place` in the answer to `stopPlaces`, or to `follow` the patrol car. Refused with the reason when it cannot be
+   */
+  | { k: 'stop'; ship: number; dir: StopDir; place?: number }
+  /** officer-only (#66): the safe places ahead of `ship` to choose from; answered by the officer's own `stopPlaces` event */
+  | { k: 'stopPlaces'; ship: number }
+  /** officer-only (#66): end the officer's stop: cancel an order not yet obeyed, release a stopped vehicle */
+  | { k: 'stopEnd' };
 
 /**
  * `in`: one control. `seq` numbers a connection's inputs from 1 upwards; `tick` is the authority tick the client's
@@ -153,6 +164,16 @@ function parseAction(a: unknown): Action | string {
     case 'lookup': return extra(['ship']) ?? (isInt(a.ship, 1, LIMITS.maxSeq) ? { k: 'lookup', ship: a.ship } : 'lookup needs a ship id');
     case 'pin': return extra(['id', 'on']) ?? (isInt(a.id, 1, LIMITS.maxSeq) && typeof a.on === 'boolean' ? { k: 'pin', id: a.id, on: a.on } : 'pin needs a sighting id and on');
     case 'dismiss': return extra(['id']) ?? (isInt(a.id, 1, LIMITS.maxSeq) ? { k: 'dismiss', id: a.id } : 'dismiss needs a sighting id');
+    case 'stop': {
+      const bad = extra(['ship', 'dir', 'place']);
+      if (bad) return bad;
+      if (!isInt(a.ship, 1, LIMITS.maxSeq)) return 'stop needs a ship id';
+      if (typeof a.dir !== 'string' || !(STOP_DIRS as readonly string[]).includes(a.dir)) return `stop dir must be one of ${STOP_DIRS.join(', ')}`;
+      if (a.dir === 'place') return isInt(a.place, 0, 2) ? { k: 'stop', ship: a.ship, dir: 'place', place: a.place } : 'stop at a place needs its number, 0 to 2';
+      return a.place === undefined ? { k: 'stop', ship: a.ship, dir: a.dir as StopDir } : 'only a stop at a place names one';
+    }
+    case 'stopPlaces': return extra(['ship']) ?? (isInt(a.ship, 1, LIMITS.maxSeq) ? { k: 'stopPlaces', ship: a.ship } : 'stopPlaces needs a ship id');
+    case 'stopEnd': return extra([]) ?? { k: 'stopEnd' };
     default: return `unknown control ${String(a.k).slice(0, 20)}`;
   }
 }
@@ -243,6 +264,11 @@ export interface SelfRec {
   backup?: BackupRec | null;
   /** the sightings this on-duty officer is shown (#65): on joining or starting a shift, then only in the snapshot after they changed */
   intel?: IntelRec;
+  /**
+   * the traffic stop this driver is party to (#66), as the officer who ordered it or the driver ordered to stop: in
+   * every snapshot while it is open and for a few seconds after it ends, absent otherwise
+   */
+  stop?: StopView;
 }
 
 /** a driver's standing with the underworld, and the contacts who deal with them: told to nobody else */
@@ -270,6 +296,8 @@ export type EvWire =
   | ({ kind: 'camera' } & CameraFine)
   /** the answer to this officer's lookup of `ship` (#65); null when it cannot be looked up, whatever the reason */
   | { kind: 'lookup'; ship: number; reg: Registration | null }
+  /** the safe places ahead of `ship` this officer may order it to (#66), in the order `stop` numbers them; empty when there is none or it cannot be stopped */
+  | { kind: 'stopPlaces'; ship: number; places: StopPlaceView[] }
   | { kind: 'repairQuote'; quote: unknown }
   | { kind: 'hqDesk'; desk: HQDesk }
   | { kind: 'docked'; station: string }
@@ -324,3 +352,5 @@ export function netFingerprint(net: { segs: { len: number; lanes: number }[]; tr
   for (const s of net.segs) { len += s.len; lanes += s.lanes; }
   return `${net.segs.length}:${net.trans.length}:${lanes}:${Math.round(len)}`;
 }
+
+export type { StopDir, StopPlaceView, StopState, StopView } from '../sim/stop';

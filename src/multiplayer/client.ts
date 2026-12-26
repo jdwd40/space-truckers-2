@@ -25,7 +25,7 @@ import type { Incident, Block } from '../incidents';
 import { lingerSeconds } from './interest';
 import type { BoardGate } from '../boardgate';
 import type { MarketWire } from '../market';
-import type { IntelRec, UnderworldRec } from './protocol';
+import type { IntelRec, StopView, UnderworldRec } from './protocol';
 import { refusedJob } from '../boardgate';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
@@ -116,6 +116,9 @@ export class NetClient {
   underworld: UnderworldRec | null = null;
   /** the sightings an on-duty officer is shown (#65); null off duty */
   intel: IntelRec | null = null;
+  /** the traffic stop this driver is party to (#66), as the authority last reported it; null with none */
+  stop: StopView | null = null;
+  private stopShoulder = false;
   /** what decides whether a job board that waited its turn still opens */
   boardGate(): BoardGate { return { mode: this.driver.st.mode, authorityMode: this.authorityMode, choosing: this.choosing() }; }
   /** the latest job board the authority showed this driver */
@@ -299,7 +302,7 @@ export class NetClient {
           // (a late board clicked while already driving) must never bring the board back over the road (#57)
           if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard && this.authorityMode === 'board' && !this.choosing()) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
           // a patrol control the authority refused (#61, backup #62): say why; the lights and siren keep showing its state
-          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move' || was?.a.k === 'backup' || was?.a.k === 'lookup' || was?.a.k === 'pin' || was?.a.k === 'dismiss') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
+          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move' || was?.a.k === 'backup' || was?.a.k === 'lookup' || was?.a.k === 'pin' || was?.a.k === 'dismiss' || was?.a.k === 'stop' || was?.a.k === 'stopEnd' || was?.a.k === 'stopPlaces') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
           // a shift the desk would not start or end: say why, and show the desk again (#60)
           if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
             this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
@@ -408,6 +411,11 @@ export class NetClient {
     d.redAhead = me.redAhead; d.autoHold = me.autoHold; d.routeDiverted = me.routeDiverted; d.quote = me.quote as RepairQuote | null;
     d.bayDone = me.bayDone; d.hqDone = me.hqDone;
     this.backup = me.backup ?? null;
+    // a driver ordered to stop may use the hard shoulder (#66); nobody else's ship is touched
+    const stop = me.stop ?? null, ordered = !!stop && stop.role === 'driver' && (stop.state === 'ordered' || stop.state === 'complying' || stop.state === 'stopped');
+    if (ordered || this.stopShoulder) d.veh.goShoulder = ordered;
+    this.stopShoulder = ordered;
+    this.stop = stop;
     // a shift started or ended at HQ: the same ship, now the patrol car or the truck again (#60)
     if ((me.duty ?? null) !== (d.duty?.vehicle ?? null)) {
       d.duty = me.duty ? { vehicle: me.duty, truckFuel: 0 } : null;

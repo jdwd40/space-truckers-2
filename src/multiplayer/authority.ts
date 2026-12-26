@@ -21,6 +21,7 @@ import { Patrols, type Officer } from '../patrols';
 import { rankOf, type Job } from '../sim/rules';
 import { Crime } from '../crime';
 import { Intel } from '../intel';
+import { STOP, Stops } from '../stops';
 import { CAMERA } from '../sim/sightings';
 import { SPEEDS } from '../speeds';
 import { contactsFor, Underworld, type Load, type ShadyViewer } from '../underworld';
@@ -110,6 +111,8 @@ export class Seat {
   marketV = 0;
   /** the sightings this connection was last sent (#65), and the version of the list they were made from */
   intelV = 0; intelSig = '';
+  /** the traffic stop this connection was last shown (#66), and the tick until which it is still shown once ended */
+  stopId = 0; stopUntil = 0;
   /** the last speed camera fine (see `SeatState.camera`), and those of this tick not yet settled */
   camera: { id: string; odo: number } | null = null;
   cameraFines: { id: string; speed: number; limit: number }[] = [];
@@ -175,6 +178,8 @@ export class Authority {
   readonly patrols: Patrols;
   /** sightings, registrations and speed cameras (#65): kept as `intel` */
   readonly intel: Intel;
+  /** traffic stops (#66): kept as `stops` */
+  readonly stops: Stops;
 
   readonly seed: number;
 
@@ -212,6 +217,18 @@ export class Authority {
       crossed: (key, cam, speed, limit) => this.crossed(key, cam.id, speed, limit),
     }, () => this.worldMs(), this.seed, opts.intelEntropy, opts.speeders);
     this.addSystem(this.intel);
+    // in multiplayer only an officer's order stops a driver (#66)
+    this.sim.policeStops = false;
+    this.stops = new Stops({
+      net, traffic: this.sim.traffic, crime: this.crime, officers: () => this.officers(),
+      drivers: () => [...this.seats.values()].map((s) => ({ key: s.key, veh: s.driver.veh, road: !s.driver.held && s.driver.st.mode === 'drive' && s.driver.pstate !== 'docked', officer: !!s.driver.duty })),
+      holdsSlot: (key) => this.holdsSlot(key),
+      evidence: (key, ship) => ({
+        lookups: this.intel.lookupsOf(key).filter((l) => l.ship === ship).map((l) => ({ atMs: l.atMs, plate: l.plate })),
+        sightings: this.intel.sightingsFor(key).filter((s) => s.pinned).map((s) => ({ ...s, desc: { ...s.desc } })),
+      }),
+    }, () => this.worldMs());
+    this.addSystem(this.stops);
     if (opts.populate !== false) this.sim.populate();
     // every job board a driver sees here is the market's: real spare stock to real room, quoted at the stocks of the day
     this.sim.jobs = (d, st) => this.freight.board(st.id, {
@@ -389,6 +406,7 @@ export class Authority {
     this.crime.wake();
     this.hauliers.wake();
     this.patrols.wake();
+    this.stops.wake();
     this.sim.populate();
   }
 
@@ -783,6 +801,16 @@ export class Authority {
         if (!why) seat.ev.push({ kind: 'lookup', ship: a.ship, reg: this.intel.lookup(seat.key, p, a.ship) });
         break;
       }
+      case 'stop': why = this.patrolBlocker(seat) ?? this.stops.order(seat.key, a.ship, a.dir, a.place); break;
+      case 'stopEnd': why = this.patrolBlocker(seat) ?? this.stops.end(seat.key); break;
+      case 'stopPlaces': {
+        why = this.patrolBlocker(seat);
+        if (!why) {
+          const t = this.sim.traffic.vs.find((v) => v.id === a.ship && !v.dead);
+          seat.ev.push({ kind: 'stopPlaces', ship: a.ship, places: this.stops.options(seat.key, a.ship).map((pl) => this.stops.placeView(pl, t ?? null)) });
+        }
+        break;
+      }
       case 'pin': why = this.patrolBlocker(seat) ?? (this.intel.pin(seat.key, a.id, a.on) ? null : 'that sighting is gone'); break;
       case 'dismiss': why = this.patrolBlocker(seat) ?? (this.intel.dismiss(seat.key, a.id) ? null : 'that sighting is gone'); break;
       case 'move': {
@@ -1163,6 +1191,15 @@ export class Authority {
     }
     const backup = d.duty ? this.patrols.statusFor(seat.key) : null;
     if (backup) rec.backup = backup;
+    // the stop this driver is in, as officer or as the one stopped; once it ends it is shown a few seconds more
+    const stop = this.stops.openFor(seat.key);
+    if (stop) { seat.stopId = stop.id; seat.stopUntil = 0; rec.stop = this.stops.viewFor(seat.key)!; }
+    else if (seat.stopId) {
+      const last = this.stops.record(seat.stopId);
+      if (!seat.stopUntil) seat.stopUntil = this.tick + Math.round(STOP.shownS / STEP);
+      if (last && this.tick < seat.stopUntil) rec.stop = this.stops.viewFor(seat.key, last)!;
+      else { seat.stopId = 0; seat.stopUntil = 0; }
+    }
     if (!d.duty) { seat.intelV = 0; seat.intelSig = ''; }
     else if (seat.intelV !== this.intel.v) {
       seat.intelV = this.intel.v;

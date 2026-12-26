@@ -359,7 +359,8 @@ export class Incidents {
       const lim = SPEEDS[seg.limitAt(cop.s)];
       let off: Veh | null = null;
       for (const o of seg.veh) {
-        if (o.isPlayer || o.dead || o.state !== 'drive' || o.emergency || o.type === 'police' || o.type === 'tow') continue;
+        // (not a ship an officer is stopping or has engaged, #66)
+        if (o.isPlayer || o.dead || o.state !== 'drive' || o.emergency || o.type === 'police' || o.type === 'tow' || o.durable === 'case') continue;
         if (o.s > cop.s + 40 && o.s - cop.s < 1100 && o.lane >= 0 && o.lane < seg.lanes && o.v > lim * 1.02) { off = o; break; }
       }
       if (!off) continue;
