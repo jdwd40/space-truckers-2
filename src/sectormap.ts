@@ -11,6 +11,7 @@ import { SectorView } from './sectorview';
 import { toast } from './state';
 import { sfx } from './audio';
 import { RoutePanel } from './routepanel';
+import { IntelMap } from './intelmap';
 import { FONT, strokeRoute, markRouteEnd } from './render';
 
 const BG = 0x070c22;
@@ -104,6 +105,9 @@ export class SectorMapScene extends Phaser.Scene {
   blockers: ((x: number, y: number) => boolean)[] = [];
   /** tap and hover inspection; add buttons to its card through `inspector.actions` */
   inspector!: MapInspector;
+  /** an on-duty officer's sightings (#65) */
+  intel!: IntelMap;
+  private barSightings = -1;
   /** the route card (#55) */
   routePanel!: RoutePanel;
   /** called after the map is laid out for the screen (on open and resize), to rebuild chrome panels */
@@ -210,6 +214,7 @@ export class SectorMapScene extends Phaser.Scene {
       this.inspector.pickColony(now ? all[(all.indexOf(now) + 1) % all.length] : job && all.includes(job) ? job : all[0]);
       return true;
     });
+    this.intel = new IntelMap(this);
     this.routePanel = new RoutePanel(this);
     this.input.addPointer(1);
     this.input.mouse?.disableContextMenu();
@@ -260,7 +265,7 @@ export class SectorMapScene extends Phaser.Scene {
     const px = 1 / v.zoom;
     const close = v.zoom >= LANES_ZOOM;
     if (close || !this.baseZoom || Math.abs(v.zoom / this.baseZoom - 1) > 0.04) { this.drawBase(px, close); this.baseZoom = v.zoom; }
-    if (this.barWaypoint !== !!this.world.waypoint) this.buildChrome();
+    if (this.barWaypoint !== !!this.world.waypoint || this.barSightings !== this.sightings) this.buildChrome();
     this.over.clear();
     for (const o of this.overlays) o(this.over, v, px);
     const p = this.world.player;
@@ -372,6 +377,8 @@ export class SectorMapScene extends Phaser.Scene {
   /** the height of the bar along the top; the map is drawn below it */
   get insetTop() { return Math.round(56 * this.u); }
 
+  /** how many sightings the bar offers to go through, or -1 for someone not on patrol */
+  private get sightings() { return this.world?.onPatrol && this.intel ? this.intel.list.length : -1; }
   private buildChrome() {
     this.bar?.destroy(true);
     const W = this.scale.width, u = this.u;
@@ -383,7 +390,18 @@ export class SectorMapScene extends Phaser.Scene {
     c.add(g);
     const txt = (x: number, y: number, s: string, size: number, color: string, ox = 0) =>
       this.add.text(x, y, s, { fontFamily: FONT, fontSize: `${Math.round(size * u)}px`, fontStyle: 'bold', color }).setOrigin(ox, 0.5).setResolution(Math.min(2, window.devicePixelRatio || 1));
-    const title = txt(18 * u, h / 2, 'SECTOR MAP', 22, '#ffffff'); c.add(title);
+    // an officer's title is the button that goes through the sightings, one card after another
+    const seen = this.barSightings = this.sightings;
+    const title = txt((seen > 0 ? 24 : 18) * u, h / 2, seen < 0 ? 'SECTOR MAP' : seen ? `Sightings: ${seen}  ›` : 'No sightings', seen < 0 ? 22 : 17, '#ffffff'); c.add(title);
+    if (seen > 0) {
+      const tw = title.width + 24 * u, sg = this.add.graphics();
+      sg.fillStyle(0x4a3a10, 0.95); sg.fillRoundedRect(12 * u, (h - 40 * u) / 2, tw, 40 * u, 9 * u);
+      sg.lineStyle(2 * u, 0xffc23c, 1); sg.strokeRoundedRect(12 * u, (h - 40 * u) / 2, tw, 40 * u, 9 * u);
+      c.addAt(sg, 1);
+      const sz = this.add.zone(12 * u + tw / 2, 0, tw, Math.max(44, h)).setOrigin(0.5, 0).setInteractive();
+      sz.on('pointerdown', (_p: unknown, _x: unknown, _y: unknown, ev: Phaser.Types.Input.EventData) => { ev?.stopPropagation?.(); this.intel.next(); });
+      c.add(sz);
+    }
     const narrow = W < 640;
     const bw = 104 * u, bh = 40 * u, bx = W - bw / 2 - 12 * u, by = h / 2;
     const bg = this.add.graphics();
