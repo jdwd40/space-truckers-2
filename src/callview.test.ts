@@ -1,6 +1,6 @@
 /** Dispatch calls on the officer's screens (#71): the wording of the list, the cards and the lines, the keys, and where the map's tags go. */
 import { describe, expect, it } from 'vitest';
-import { ACCEPT_KEY, ASSIST_KEY, CALL_KEY, HANDBACK_KEY, LIST_MAX, TAG, callCard, callList, callTags, canAssist, mineStrip, newsStrip, sceneCard, serviceLine, tagAt, waitingStrip } from './callview';
+import { ACCEPT_KEY, ASSIST_KEY, CALL_KEY, HANDBACK_KEY, LIST_MAX, TAG, callCard, callList, callTags, canAssist, mineStrip, newsStrip, sceneCard, serviceLine, tagAt, waitingStrip, navWords } from './callview';
 import { BACKUP_KEY, LIGHTS_KEY, MOVE_KEY, PATROL_HELP, SIREN_KEY } from './patrolhud';
 import { CHECK_KEY, INTEL_KEY, NEXT_SIGHTING_KEY } from './intelview';
 import { NEXT_SHIP_KEY, STOP_KEY } from './stopview';
@@ -85,5 +85,18 @@ describe('keys and tags', () => {
       // (another road crossing there is fine; the opposite carriageway is not)
       expect(goals.filter((g) => g.seg.road === seg.road && net.describeCarriageway(g.seg).carriageway !== name).map((g) => net.describeCarriageway(g.seg).carriageway), road.name).toEqual([]);
     }
+  });
+});
+
+describe('the sat-nav', () => {
+  const nav = (title: string) => ({ title, sub: 's', dist: 5 });
+  it('names the way to a call or a waypoint, never a dock without a name', () => {
+    expect(navWords(nav('Dock at '), true, true)).toEqual({ title: 'To the call', sub: 's', dist: 5 });
+    expect(navWords(nav('Dock at '), false, false).title).toBe('Your waypoint');
+    expect(navWords(nav('Dock at Vesta Colony'), false, false).title).toBe('Dock at Vesta Colony');
+  });
+  it('offers an officer calls, not jobs', () => {
+    expect(navWords(nav('Free roam'), true, false).sub).not.toMatch(/job/);
+    expect(navWords(nav('Free roam'), false, false).title).toBe('Free roam');
   });
 });
