@@ -73,6 +73,20 @@ describe('crews on their way to a scene', () => {
     expect(p.v).toBe(0);
   });
 
+  it('get a patrol unit out of the shut lane, and round a stopped driver, once it is on its approach', () => {
+    for (const from of [0, 1]) {
+      const w = road();
+      w.standing(13700, 0);
+      const unit = w.tr.add('police', w.seg, 11500, from, 300);
+      w.inc.responders = { alert: (scene) => { w.inc.approach(scene, unit); return unit; }, crew: () => { throw new Error('no crew is wanted'); }, released: () => true };
+      const scene = w.wreck(14000, 1), done = w.clear(scene);
+      expect(scene.police).toBe(unit);
+      expect(done.police).toBeGreaterThan(0); expect(done.police).toBeLessThan(25);
+      parked(scene, unit, 52); parked(scene, scene.tow!, 110);
+      expect(done.t).toBeLessThan(75);
+    }
+  });
+
   it('work from behind the wrecks when every lane is shut', () => {
     const w = road(), scene = w.inc.pileUp(w.seg, 14000, [...Array(w.seg.lanes).keys()])!;
     const done = w.clear(scene);
