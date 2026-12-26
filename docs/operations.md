@@ -80,9 +80,19 @@ node server/src/ops.ts check <file>
 ```sh
 systemctl stop space-truckers
 node server/src/ops.ts check <file>
-node server/src/ops.ts restore <file>     # as the service's user, with its settings
+# as the service's user, with the service's settings; give the backup's full path
+systemd-run --pipe --wait --collect \
+  -p User=space-truckers -p WorkingDirectory=/opt/space-truckers/current \
+  -p EnvironmentFile=/etc/space-truckers/server.env -p UMask=0077 \
+  --setenv=ST_DB_PATH=/var/lib/space-truckers/world.db \
+  /usr/local/bin/node server/src/ops.ts restore /var/lib/space-truckers/backups/<file>
+systemctl reset-failed space-truckers
 systemctl start space-truckers
 ```
+
+Run these as root. Use the same paths as the unit. Do not run the restore itself as root: it would leave a `world.db` the service cannot open. `reset-failed` is needed after repeated failed starts: the unit allows 5 in 300 s, and `start` is refused until then.
+
+**If the restore fails on the live file** (the live database is itself damaged, so SQLite cannot open it, and the message may say it is still in use): make sure the server is stopped, move `world.db`, `world.db-wal` and `world.db-shm` aside **together** into another folder, and run the restore again. With no live file the backup is installed directly. Keep the moved files; they are the only copy of what came after the backup. This case has not been rehearsed, and the command above has not been run on a real host.
 
 - **Refused** while a server still has the database open, or if the file is damaged, newer than this server, or does not add up. The live database is then left as it was.
 - **Kept:** the database it replaces, as `world.db.before-restore-<time>.bak`. Restoring that file undoes the restore.
