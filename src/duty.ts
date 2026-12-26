@@ -35,6 +35,10 @@ export const DUTY = {
   driverMs: 6 * 3_600_000,
   /** stopping the same vehicle again, with nothing found, within this long */
   repeatMs: 30 * 60_000, repeat: 2, harassment: 5,
+  /** an order called off and given again this soon is one encounter: calling off is the only way to change an order */
+  againMs: 2 * 60_000,
+  /** calling off this many orders to one vehicle within `repeatMs` costs a little, each time it comes to that many */
+  calledOff: { orders: 4, reputation: 2 },
   /** standing with nothing being checked, beyond these; time waiting for backup that was called is left out, up to a limit */
   heldS: 90, held: 2, heldLongS: 240, heldLong: 5, backupS: 180,
   /** statements of finished shifts kept, those the HQ desk shows, and the lines each lists */
@@ -56,7 +60,11 @@ export interface Shift extends Omit<DutyStatement, 'paidMin' | 'dueMin'> {
   paidMs: number; settledMin: number; payments: number;
 }
 /** a stop this officer ordered, for judging the next one of the same vehicle */
-interface PastStop { driver: string | null; key: string | null; ship: number; session: number; atMs: number; stopped: boolean; heavy: boolean }
+interface PastStop {
+  driver: string | null; key: string | null; ship: number; session: number; atMs: number; stopped: boolean; heavy: boolean;
+  /** orders called off in this encounter that no mark has been given for */
+  off: number;
+}
 /** an officer's own books. Plain JSON, kept in the seat */
 export interface DutyBook {
   shift: Shift | null;
@@ -118,8 +126,8 @@ export const trimOf = (reputation: number) => DUTY.trims.find((t) => reputation 
 export class Duty implements WorldSystem {
   readonly name = 'duty';
   private timers = new Map<string, Timer>();
-  /** the last ship each officer touched, not kept: a restart leaves nobody touching */
-  private contacts = new Map<string, { ship: number; atMs: number; crash: boolean }>();
+  /** each officer's last contact with each ship, not kept: a restart leaves nobody touching */
+  private contacts = new Map<string, Map<number, { atMs: number; crash: boolean }>>();
   /** the last service looked at, told once for each of its officers */
   private service: { id: string; fresh: boolean } | null = null;
   /** when this server's traffic began: ship numbers from before it mean other ships */
@@ -235,17 +243,22 @@ export class Duty implements WorldSystem {
 
   /**
    * The patrol car has touched ship `ship`. One scrape is many contacts, and a bump may be the start of a crash: contacts
-   * with one ship less than `contactMs` apart are one, and a crash takes the place of the bump just before it.
+   * with one ship no more than `contactMs` apart are one, and a crash takes the place of the bump just before it.
    */
   contact(key: string, what: 'bump' | 'crash', atFault: boolean, ship: number): void {
     const a = this.world.account(key), now = this.nowMs();
     if (!a?.onDuty || !atFault) return;
-    const last = this.contacts.get(key), near = !!last && now - last.atMs < DUTY.contactMs;
-    if (near && last.ship === ship && (last.crash || what === 'bump')) { last.atMs = now; return; }
-    const was = what === 'crash' && near && !last.crash ? last : null, { pay, reputation } = DUTY[what];
-    const taken = this.charge(a, `${what}:${key}:${now}`, what === 'bump' ? 'Bump, your fault' : was ? 'The bump became a crash, your fault' : 'Crash, your fault',
+    const near = this.contacts.get(key) ?? new Map<number, { atMs: number; crash: boolean }>();
+    this.contacts.set(key, near);
+    for (const [k, c] of near) if (now - c.atMs > DUTY.contactMs) near.delete(k);
+    const last = near.get(ship);
+    if (last && (last.crash || what === 'bump')) { last.atMs = now; return; }
+    // the latest bump, with this ship or another, became this crash; it is made good once
+    const was = what === 'crash' ? [...near.values()].filter((c) => !c.crash).sort((x, y) => y.atMs - x.atMs)[0] : undefined, { pay, reputation } = DUTY[what];
+    if (was) was.crash = true;
+    const taken = this.charge(a, `${what}:${key}:${now}:${ship}`, what === 'bump' ? 'Bump, your fault' : was ? 'The bump became a crash, your fault' : 'Crash, your fault',
       REASON[what], was ? pay - DUTY.bump.pay : pay, was ? reputation - DUTY.bump.reputation : reputation);
-    this.contacts.set(key, { ship, atMs: now, crash: what === 'crash' });
+    near.set(ship, { atMs: now, crash: what === 'crash' });
     this.world.tell(key, `${what === 'bump' ? 'Bump' : 'Crash'}, your fault: ${taken} from your duty pay`, false);
   }
 
@@ -329,7 +342,8 @@ export class Duty implements WorldSystem {
     const mark = (key: string, text: string, cost: number) => { if (cost > (marks.get(key)?.cost ?? 0)) marks.set(key, { text, cost }); };
     const again = this.repeated(r, t, f, now);
     if (clean) {
-      if (again === 'harassment') mark(t.by, 'Harassment: the same vehicle stopped again and again with nothing found', DUTY.harassment);
+      if (again === 'harassment') mark(t.by, 'Harassment: the same vehicle ordered to stop again and again with nothing found', DUTY.harassment);
+      else if (again === 'calledOff') mark(t.by, `${DUTY.calledOff.orders} orders to the same vehicle called off within 30 minutes`, DUTY.calledOff.reputation);
       else if (again === 'repeat') mark(t.by, 'The same vehicle stopped twice in 30 minutes with nothing found', DUTY.repeat);
       for (const [key, ms] of Object.entries(t.idleMs)) {
         if (ms > DUTY.heldLongS * 1000) mark(key, 'Held a vehicle far longer than needed', DUTY.heldLong);
@@ -349,14 +363,21 @@ export class Duty implements WorldSystem {
     this.world.commit({ key: a.key, eventId: `inspection:${id}:${a.key}`, entries: [], inspection: true });
   }
 
-  /** whether the officer who ordered `r` had stopped that vehicle lately with nothing found and nothing new to go on; and remember this one */
-  private repeated(r: StopRecord, t: Timer, f: ReturnType<DutyWorld['found']>, now: number): 'repeat' | 'harassment' | null {
+  /**
+   * Whether the officer who ordered `r` had stopped that vehicle lately with nothing found and nothing new to go on, or
+   * keeps calling off orders to it; and remember this one.
+   */
+  private repeated(r: StopRecord, t: Timer, f: ReturnType<DutyWorld['found']>, now: number): 'repeat' | 'harassment' | 'calledOff' | null {
     const a = this.world.account(t.by), stopped = r.stoppedMs !== null;
     // an order that came to nothing through nobody's choice, or the driver's, is not counted
     if (!a || (!stopped && r.state !== 'refused' && r.why !== CANCELLED_BY_OFFICER)) return null;
     const same = (p: PastStop) => r.target.kind === 'driver' ? p.driver === r.target.key
       : p.driver === null && ((p.key !== null && p.key === r.target.key) || (p.session === this.sinceMs && p.ship === r.target.ship));
-    const book = a.book, before = book.stops.filter((p) => same(p) && r.orderedMs - p.atMs < DUTY.repeatMs), last = before[0];
+    const book = a.book, recent = book.stops.filter((p) => same(p) && r.orderedMs - p.atMs < DUTY.repeatMs);
+    // called off and given again: the order before this one was the beginning of the same encounter
+    const start = recent[0] && !recent[0].stopped && r.orderedMs - recent[0].atMs < DUTY.againMs ? recent[0] : null;
+    if (start) book.stops.splice(book.stops.indexOf(start), 1);
+    const before = start ? recent.slice(1) : recent, last = before[0];
     const excused = !!last && ((t.seenMs !== null && t.seenMs > last.atMs) || (last.heavy && f.deep));
     // something found, a driver who ran, or a new reason: the count starts afresh
     const afresh = f.grounds || r.state === 'refused' || excused;
@@ -364,9 +385,15 @@ export class Duty implements WorldSystem {
     this.world.touched(a.key);
     if (f.grounds || r.state === 'refused') return null;
     const target = r.target;
-    book.stops.unshift({ driver: target.kind === 'driver' ? target.key : null, key: target.kind === 'ai' ? target.key : null, ship: target.kind === 'ai' ? target.ship : 0, session: this.sinceMs, atMs: now, stopped, heavy: f.heavy });
-    if (afresh || !last) return null;
-    return before.length >= 2 ? 'harassment' : stopped && last.stopped ? 'repeat' : null;
+    book.stops.unshift({ driver: target.kind === 'driver' ? target.key : null, key: target.kind === 'ai' ? target.key : null, ship: target.kind === 'ai' ? target.ship : 0, session: this.sinceMs, atMs: now, stopped, heavy: f.heavy, off: (start && !afresh ? start.off : 0) + (stopped ? 0 : 1) });
+    if (!stopped) {
+      const all = book.stops.filter(same);
+      if (all.reduce((n, p) => n + p.off, 0) < DUTY.calledOff.orders) return null;
+      for (const p of all) p.off = 0;
+      return 'calledOff';
+    }
+    if (afresh || !before.some((p) => p.stopped)) return null;
+    return before.length >= 2 ? 'harassment' : 'repeat';
   }
 
   // ---------- keeping ----------
