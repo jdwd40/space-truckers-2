@@ -28,6 +28,13 @@ export function blockLine(s: SupportView | undefined, me: { x: number; y: number
   const away = far(Math.round(Math.hypot(b.x - me.x, b.y - me.y) / 100) * 100);
   return b.inS > 0 ? `Roadblock ${away} off, up in ${b.inS} s` : `Roadblock ${away} off, ${b.leftS} s left`;
 }
+/** near enough to a roadblock to tell from which side of it the driver is that they have gone by */
+const BY = 600;
+/** whether the roadblock at `b` is behind the driver at `me` heading along `to`; further off the road may bend, so what `was` known stands */
+export function blockPassed(was: boolean, b: { x: number; y: number }, me: { x: number; y: number }, to: { x: number; y: number }): boolean {
+  const x = b.x - me.x, y = b.y - me.y;
+  return Math.hypot(x, y) > BY ? was : x * to.x + y * to.y < 0;
+}
 /** " · 2 patrols": the AI units after the suspect, behind another fact */
 export const unitsAfter = (s: SupportView | undefined): string => (s?.units ? ` · ${patrols(s.units)}` : '');
 

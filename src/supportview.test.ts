@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import supportSource from './support.ts?raw';
 import { chaseCard, endedFor, pursuitCard, pursuitNear, suspectCard } from './pursuitview';
-import { SUPPORT_KEY, blockLine, engineLine, shortWhy, supportFace, supportRefusal } from './supportview';
+import { SUPPORT_KEY, blockLine, blockPassed, engineLine, shortWhy, supportFace, supportRefusal } from './supportview';
 import { blockWord } from './roadblock';
 import { partDone } from './callview';
 import type { PursuitView, SupportView } from './sim/pursuit';
@@ -26,6 +26,15 @@ describe('the suspect', () => {
     expect(suspectCard(view(sup()), me, false).clock).toBe('3.0\u00a0km to its edge · 2 patrols');
     expect(suspectCard(view(sup({ units: 1 })), me, false).clock).toMatch(/· 1 patrol$/);
     expect(suspectCard(view(sup({ units: 0 })), me, false).clock).toBe('3.0\u00a0km to its edge');
+  });
+  it('is not told of a roadblock they have passed, and gets the reason back in its place', () => {
+    const north = { x: 0, y: 1 }, b = { x: 0, y: 6500 }, at = (y: number, was = false) => blockPassed(was, b, { x: 0, y }, north);
+    expect([at(0), at(6300), at(6700)]).toEqual([false, false, true]);
+    expect(at(9000, true)).toBe(true); // it stays behind them further on
+    expect(blockPassed(true, b, { x: 0, y: 6700 }, { x: 0, y: -1 })).toBe(false); // until they come back at it
+    const v = view(sup({ roadblock: block(0) }));
+    expect(suspectCard(v, me, false).lines[1]).toMatch(/^Roadblock/);
+    expect(suspectCard(v, me, false, true).lines[1]).toBe('Drove past the stopping place');
   });
   it('has each line in one row, four rows at most, or three and the bar', () => {
     const caps = [sup(), sup({ roadblock: block(15) }), sup({ roadblock: block(0), immobiliser: { inS: 3, leftS: 20 } }), sup({ roadblock: { ...block(0), y: 12500 }, immobiliser: { inS: 0, leftS: 20 }, cap: 230 })];
@@ -64,6 +73,9 @@ describe('the officer', () => {
     expect(pursuitNear([v], me)?.id).toBe(1);
     expect(pursuitNear([v], { x: 9000, y: 0 })).toBeNull();
     expect(pursuitNear([{ ...v, ship: 5 }], { x: 9000, y: 0 })?.id).toBe(1);
+    // on a dispatch call: in sight, but not for being in its area alone
+    expect(pursuitNear([v], me, true)).toBeNull();
+    expect(pursuitNear([{ ...v, ship: 5 }], me, true)?.id).toBe(1);
   });
   it('is not told that a pursuit ended while a newer one runs', () => {
     const over = view(undefined, { role: 'officer', state: 'ended', end: 'stopped' }), on = view(sup(), { id: 2, role: 'officer' });

@@ -8,8 +8,8 @@ import { END_GUARD_MS, FOLLOW_KEY, NEXT_SHIP_KEY, PLACE_KEYS, SHIP_CHOICES, STOP
 import { INSPECT_CHOICES, INSPECT_KEY, arrestAsk, arrestCost, choiceFace, choiceLive, driverCard, pagesOf, recordCard, recordLayout, takeOverCard, type InspectChoice } from './inspectview';
 import type { OfficerInspection } from './sim/inspection';
 import { SURRENDER_KEY, endedFor, endedStrip, ownPursuit, ownWarning, pursuitStrip, suspectCard, wantedList, warningCard, chaseCard, pursuitNear, type PursuitCard } from './pursuitview';
-import { SUPPORT_KEY, SUPPORT_W, supportFace } from './supportview';
-import { SUPPORT_DOS, type SupportDo } from './sim/pursuit';
+import { SUPPORT_KEY, SUPPORT_W, blockPassed, supportFace } from './supportview';
+import { SUPPORT_DOS, type PursuitView, type SupportDo } from './sim/pursuit';
 import { ASSIST_KEY, CALL_KEY, CALL_NEWS_MS, HANDBACK_KEY, canAssist, mineStrip, newsStrip, sceneCard, waitingStrip, type SceneButton } from './callview';
 import { LOOKUP, type Registration } from './sim/sightings';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
@@ -812,8 +812,11 @@ export class UIScene extends Phaser.Scene {
     const stop = take ? takeOverCard(take) : mine ? recordCard(mine, w.mp!.you.name, (id) => w.net.byId[id]?.name ?? id) : theirs ? driverCard(theirs) : v && stopCard(v);
     // with no stop to show, an officer at the scene of their call has its card there (#71)
     const own = !take && !s && !this.shipOpen && G.mode === 'drive' ? this.ownCall : null, scene = own && sceneCard(own.c, own.m), chase = this.pursuitCard(), card = chase && !(openStop(s) && ownPursuit(w.pursuits)?.state !== 'ended') ? chase : stop ?? scene;
+    const wasScene = this.sceneShown, wasChase = this.chaseShown;
     this.sceneShown = !!scene && card === scene;
     this.chaseShown = !!chase?.asks && card === chase;
+    // where one of these cards takes the other's place, a press meant for the old one's button does nothing
+    if ((wasScene && this.chaseShown) || (wasChase && this.sceneShown)) this.askAt = this.sceneAt = performance.now();
     this.hearPursuit();
     // a pursuit's card and the one at the scene of a call are laid out alike: what to do, a measure, and up to two buttons
     const letters = !this.patrolBtns.more, plain = chase && card === chase ? { bar: chase.bar, acts: this.chaseActs(chase, letters) } : scene && card === scene ? { bar: scene.bar, acts: this.sceneActs(scene.buttons, letters) } : null;
@@ -892,13 +895,22 @@ export class UIScene extends Phaser.Scene {
   private pursuitCard() {
     const w = this.world, own = ownPursuit(w.pursuits), warned = w.onPatrol && !openStop(w.stop) ? ownWarning(w.pursuits) : null;
     if (G.mode !== 'drive') return null;
-    if (own) return suspectCard(own, w.player, this.resting);
+    if (own) return suspectCard(own, w.player, this.resting, this.wentBy(own));
     if (!w.onPatrol || openStop(w.stop) || this.shipOpen) return null;
-    const near = this.ownCall ? null : this.pursued; // (one on a call keeps its card, and the way to it)
+    const near = this.pursued;
     return warned ? warningCard(warned) : near ? chaseCard(near) : null;
   }
   /** the pursuit this officer is on, whose support they can ask for (#70) */
-  private get pursued() { return this.world.onPatrol ? pursuitNear(this.world.pursuits, this.world.player) : null; }
+  private get pursued() { return this.world.onPatrol ? pursuitNear(this.world.pursuits, this.world.player, !!this.ownCall) : null; }
+  private by = { key: '', passed: false };
+  /** the suspect has passed the roadblock set for them, so it is no longer on their way */
+  private wentBy(v: PursuitView): boolean {
+    const b = v.support?.roadblock, p = this.world.player, key = b ? `${v.id}:${b.x}:${b.y}` : '';
+    if (key !== this.by.key) this.by = { key, passed: false };
+    if (!b) return false;
+    const q = p.seg.path.at(p.s), r = p.seg.path.at(p.s + 10);
+    return (this.by.passed = blockPassed(this.by.passed, b, p, { x: r.x - q.x, y: r.y - q.y }));
+  }
   private askAt = -Infinity; private chaseShown = false;
   private askSupport(what: SupportDo) {
     const v = this.pursued;

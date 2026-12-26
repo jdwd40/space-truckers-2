@@ -9,8 +9,8 @@ const apart = (a: Rect, b: Rect) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y 
 describe('giving up a job (#104)', () => {
   it('is not offered while wanted or during a stop, and the card says why in its one row', () => {
     expect(giveBarred(false, false)).toBeNull();
-    expect(giveBarred(true, false)).toMatch(/wanted/);
-    expect(giveBarred(false, true)).toMatch(/stopped/);
+    expect(giveBarred(true, false)).toMatch(/police stop/);
+    expect(giveBarred(false, true)).toMatch(/police stop/);
   });
   it('says what it costs before loading and after', () => {
     expect(giveUpLines(job('pickup'), 0).join(' ')).toMatch(/stay at the depot.*costs no money.*not affected/);

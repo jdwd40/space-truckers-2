@@ -55,8 +55,8 @@ Reasons for a refusal, as the officer is also shown them beforehand:
 
 ## On screen
 
-- **The driver's wanted card:** the engine's top speed and the seconds left, or that it is held; how far off the roadblock is and its time; and how many patrols are after them.
-- **The officer's pursuit card:** in the sat-nav banner's place while the suspect is in sight or the officer is inside the search area, and not on a dispatch call. It says how many units are on the pursuit and where the roadblock is, with two buttons, Roadblock (F) and Immobiliser (Z). A button that cannot be used is dimmed and has a short reason under its name; pressing it tells the whole reason. Once asked for, its time counts down there.
+- **The driver's wanted card:** the engine's top speed and the seconds left, or that it is held; how far off the roadblock is and its time, until they have passed it; and how many patrols are after them.
+- **The officer's pursuit card:** in the sat-nav banner's place while the suspect is in sight or the officer is inside the search area. On a dispatch call it comes up only while the suspect is in sight, in place of the call's card or the way there; the call can still be handed back from the map. It says how many units are on the pursuit and where the roadblock is, with two buttons, Roadblock (F) and Immobiliser (Z). A button that cannot be used is dimmed and has a short reason under its name; pressing it tells the whole reason. Once asked for, its time counts down there.
 - **The wanted ship's card on the map** has the same lines and the Roadblock button.
 - **The barrier:** slanted red and white boards across the closed lanes, POLICE on the road, and two patrol cars across it. Arrows point to the open lane, which is left clear; on the approach a cross marks each closed lane and an arrow the open one. Its lights flash one and a half times a second.
 - **On the sat-nav and the sector map:** a barred board where the roadblock is, hollow until it is up.

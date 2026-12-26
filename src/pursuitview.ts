@@ -37,7 +37,7 @@ export const toEdge = (v: PursuitView, me: { x: number; y: number }): number => 
 export interface PursuitCard extends Omit<StopCard, 'button'> { /** what the button does; null with none */ button: 'surrender' | 'callOff' | null; /** the pursuit whose support the officer's two buttons ask for */ asks?: PursuitView; /** the button can be used now */ live: boolean; /** 0 to 1, or null with nothing to measure */ bar: number | null }
 
 /** the suspect's card. `rest`: their ship stands still, so they can give themselves up where they are */
-export function suspectCard(v: PursuitView, me: { x: number; y: number }, rest: boolean): PursuitCard {
+export function suspectCard(v: PursuitView, me: { x: number; y: number }, rest: boolean, passed = false): PursuitCard {
   const none = { button: null, live: false, bar: null };
   if (v.state === 'ended') {
     const cost = v.charge ? [`Fleeing cost you ¢${v.charge}`] : [];
@@ -51,7 +51,7 @@ export function suspectCard(v: PursuitView, me: { x: number; y: number }, rest: 
   }
   if (v.state === 'warning') return { title: 'Last warning: stop now', lines: rest ? [...(v.wait ? [] : [capital(v.why)]), 'Give up, or pull off the road'] : [capital(v.why), 'Stop off the road, on the shoulder or in a lay-by'], clock: v.wait ? `Clock stopped: ${v.wait}` : `${v.leftS} s before you are wanted`, tone: 0xff7a5a, button: rest ? 'surrender' : null, live: rest, bar: null };
   // what is done to their ship and to their road comes before what they knew already
-  const engine = engineLine(v.support), block = blockLine(v.support, me);
+  const engine = engineLine(v.support), block = passed ? null : blockLine(v.support, me);
   const out = v.outS > 0, edge = Math.round(toEdge(v, me) / 50) * 50; // (in steps, so the card is not drawn afresh every frame)
   return {
     title: `Wanted: ${levelText(v)}`,
@@ -66,17 +66,17 @@ export function suspectCard(v: PursuitView, me: { x: number; y: number }, rest: 
 export function warningCard(v: PursuitView): PursuitCard {
   return { title: 'Final warning given', lines: [capital(v.why)], clock: v.away ? 'Away: connection lost' : v.wait ? `Clock stopped: ${v.wait}` : `${v.leftS} s left to stop`, tone: 0xffb04a, button: 'callOff', live: true, bar: null };
 }
-/** the pursuit an officer is on: the first of `wantedList` that is in sight, or in whose search area they are */
-export const pursuitNear = (list: readonly PursuitView[], me: { x: number; y: number }): PursuitView | null => wantedList(list).find((v) => v.ship !== null || toEdge(v, me) > 0) ?? null;
+/** the pursuit an officer is on: the first of `wantedList` that is in sight, or in whose search area they are; on a dispatch call only one in sight takes the place of the call's card or the way there */
+export const pursuitNear = (list: readonly PursuitView[], me: { x: number; y: number }, onCall = false): PursuitView | null => wantedList(list).find((v) => v.ship !== null || (!onCall && toEdge(v, me) > 0)) ?? null;
 /** the officer's card for it (#70): the help on it, with a button for each thing they can ask for */
 export function chaseCard(v: PursuitView): PursuitCard {
   return { title: `Pursuit: ${levelText(v)}`, lines: v.away ? ['Away: connection lost'] : supportLines(v.support), clock: '', tone: 0xffb04a, button: null, live: true, bar: null, asks: v };
 }
 /** the officer's two lines on the driving screen for a pursuit that is on */
 export const pursuitStrip = (v: PursuitView, away: number): string => `Wanted: ${levelText(v)}${v.away ? ' · away' : v.ship !== null ? ' · in sight' : ''}\n${seenText(v)}${v.ship !== null ? '' : `, ${about(away)}`}`;
-/** and for one that has just ended */
 /** the pursuit whose end an officer is told of; not once a newer one runs, such as a driver who stopped and drove off again */
 export const endedFor = (list: readonly PursuitView[]): PursuitView | null => list.find((v) => v.role === 'officer' && v.state === 'ended' && !list.some((o) => o.state === 'wanted' && o.id > v.id)) ?? null;
+/** and for one that has just ended */
 export const endedStrip = (v: PursuitView): string => `Pursuit over\n${v.end === 'escaped' ? 'The suspect got away' : v.end === 'surrendered' ? 'The suspect gave up' : v.end === 'stopped' ? 'The suspect was stopped' : v.end === 'complied' ? 'The driver stopped in time' : v.end === 'cancelled' ? 'Warning called off' : 'Nobody is after it now'}`;
 /** its row in the officer's list on the map */
 export const pursuitRow = (v: PursuitView, away: number): string => `Wanted ship, ${levelText(v)} · ${about(away)}${v.away ? ' · away' : ''}\n${seenText(v)}`;
