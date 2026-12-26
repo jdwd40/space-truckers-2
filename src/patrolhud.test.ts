@@ -141,6 +141,8 @@ describe('the patrol controls on a phone', () => {
       const l = recordLayout(W, H, u, banner, n);
       // a title and two lines of a small text at the least
       expect(l.room).toBeGreaterThanOrEqual(46);
+      // and with one button four rows of 10 px type, 12 high and 3 apart: the wanted card (#69), whose last row fell behind it
+      if (n === 1) expect(l.room).toBeGreaterThanOrEqual(4 * 12 + 3 * 3);
       for (const textH of [20, l.room]) {
         const box = l.box(textH), text = { x: box.x + 8, y: box.y + 8, w: l.width, h: textH }, buttons = l.buttons(box);
         expect(box.x >= 0 && box.y >= 0 && box.x + box.w <= W && box.y + box.h <= H).toBe(true);
