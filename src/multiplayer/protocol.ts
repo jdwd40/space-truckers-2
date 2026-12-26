@@ -43,8 +43,10 @@ export type Action =
   | { k: 'lane'; d: -1 | 1 }
   /** take a job on offer; `illegal` must be said for illegal work (#63), so that no client takes it unawares */
   | { k: 'accept'; job: string; illegal?: true }
-  /** give the current contract up (#57): before loading the goods are released, after it the load is written off */
-  | { k: 'cancel' }
+  /** give the current contract up (#57): before loading the goods are released, after it the load is written off. `loaded` is which of
+   * the two the driver was told (#104): if the load has gone aboard since, the request is refused and they are asked again
+   */
+  | { k: 'cancel'; loaded?: boolean }
   | { k: 'quote'; ok: boolean }
   | { k: 'waypoint'; x: number; y: number }
   | { k: 'unwaypoint' }
@@ -134,7 +136,9 @@ function parseAction(a: unknown): Action | string {
     case 'accept':
       if (a.illegal !== undefined && a.illegal !== true) return 'accept illegal can only be true';
       return extra(['job', 'illegal']) ?? (typeof a.job === 'string' && JOB_ID.test(a.job) ? { k: 'accept', job: a.job, ...(a.illegal && { illegal: true as const }) } : 'accept needs a job id');
-    case 'cancel': return extra([]) ?? { k: 'cancel' };
+    case 'cancel':
+      if (a.loaded !== undefined && typeof a.loaded !== 'boolean') return 'cancel loaded must be true or false';
+      return extra(['loaded']) ?? { k: 'cancel', ...(a.loaded !== undefined && { loaded: a.loaded }) };
     case 'quote': return extra(['ok']) ?? (typeof a.ok === 'boolean' ? { k: 'quote', ok: a.ok } : 'quote ok must be true or false');
     case 'waypoint': return extra(['x', 'y']) ?? (isNum(a.x, -1e6, 1e6) && isNum(a.y, -1e6, 1e6) ? { k: 'waypoint', x: a.x, y: a.y } : 'waypoint needs x and y');
     case 'unwaypoint': return extra([]) ?? { k: 'unwaypoint' };
