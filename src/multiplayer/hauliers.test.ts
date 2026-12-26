@@ -5,7 +5,7 @@
  * server/test/hauliers.test.ts.
  */
 import { describe, expect, it } from 'vitest';
-import { COLONIES, type Commodity } from '../colonies';
+import { COLONIES, type Commodity, type StockProfile } from '../colonies';
 import type { EconomyCheckpoint } from '../economy';
 import { FREIGHT, lotMin } from '../freight';
 import { HAUL, type HaulierState } from '../hauliers';
@@ -290,6 +290,34 @@ describe('a named trip through a quiet world and a restart', () => {
     expect(audit.errors).toEqual([]);
     expect(b.drainOutcomes().every((o) => o.key === 'a1')).toBe(true);
   }, 120_000);
+
+  it('carries on from a world saved at other rates with its stock and contracts as they were, at the rates of today', () => {
+    const a = new Authority({ seed: 11, roadworks: false, populate: false });
+    // the world as it was before #98: a third of the rates, which a checkpoint does not hold
+    const slots = (a.economy as unknown as { slots: Map<string, { profile: StockProfile }> }).slots;
+    for (const s of slots.values()) s.profile = { ...s.profile, produce: s.profile.produce / 3, consume: s.profile.consume / 3 };
+    expect(a.economy.stock('terra', 'water').consumePerHour).toBe(8);
+    a.connect('a1', { name: 'ada', station: 'terra' });
+    const seat = a.seat('a1')!, job = seat.offered!.find((j) => !j.locked && !j.remote)!;
+    a.receive('a1', JSON.stringify({ t: 'in', seq: 1, tick: a.tick, a: { k: 'accept', job: job.id } }));
+    run(a, 2);
+    a.disconnect('a1', true);
+    // on until a haulier has a load on the road as well
+    expect(beats(a, 6000, () => ai(a).some((c) => c.status === 'loaded'))).toBe(true);
+    const saved = kept(a);
+    const b = new Authority({ seed: 11, roadworks: false, populate: false });
+    b.restore(saved);
+    expect(b.economy.checkpoint()).toEqual(a.economy.checkpoint());
+    expect(b.freight.active()).toEqual(a.freight.active());
+    expect(b.hauliers.states()).toEqual(a.hauliers.states());
+    expect(b.economy.stock('terra', 'water').consumePerHour).toBe(24);
+    const trips = b.freight.active().filter((c) => /^h\d+$/.test(c.holder)).map((c) => c.id), audit = new HaulAudit(b);
+    expect(trips.length).toBeGreaterThan(0);
+    for (let i = 0; i < 24 * 60; i++) { b.quietStep(60_000); audit.check(); }
+    for (const id of trips) expect(audit.closed.get(id)?.status).toBe('delivered');
+    expect(audit.errors).toEqual([]);
+    expect(audit.shortages).toEqual([]);
+  }, 60_000);
 
   it('arrives while nobody is there, and is found at the dock on rejoining', () => {
     const a = world({ 'jove/food': 60, 'terra/food': 200 }, { hauliers: 1 });

@@ -383,7 +383,9 @@ describe('a contract', () => {
     expect(taken).not.toBeNull();
     expect(taken!.status).toBe('delivered');
     // stock: the units left Terra Nova's shelf and are on the destination's
-    expect(a.economy.stock('terra', 'food').available).toBe(src0.available - taken!.qty);
+    const left = src0.available - taken!.qty, grown = Math.ceil((a.economy.elapsedMs / 3_600_000) * src0.producePerHour); // it went on making food
+    expect(a.economy.stock('terra', 'food').available).toBeGreaterThanOrEqual(left);
+    expect(a.economy.stock('terra', 'food').available).toBeLessThanOrEqual(left + grown);
     expect(a.economy.stock('terra', 'food').reserved).toBe(0);
     expect(a.economy.stock(taken!.to, 'food').incoming).toBe(0);
     expect(a.economy.stock(taken!.to, 'food').claimed).toBe(0);

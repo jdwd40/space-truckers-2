@@ -81,11 +81,11 @@ describe('production and consumption', () => {
     const e = new Economy();
     expect(e.stock('terra', 'food').available).toBe(150);
     expect(e.stock('terra', 'water').available).toBe(100);
-    e.advance(5 * HOUR);
-    expect(e.stock('terra', 'food').available).toBe(200);
-    expect(e.stock('terra', 'water').available).toBe(60);
-    expect(e.stock('terra', 'ore').available).toBe(75);
-    expect(e.elapsedMs).toBe(5 * HOUR);
+    e.advance(4 * HOUR);
+    expect(e.stock('terra', 'food').available).toBe(270);
+    expect(e.stock('terra', 'water').available).toBe(4);
+    expect(e.stock('terra', 'ore').available).toBe(40);
+    expect(e.elapsedMs).toBe(4 * HOUR);
   });
 
   it('stops making at capacity and keeps what it holds', () => {
@@ -101,10 +101,10 @@ describe('production and consumption', () => {
   it('records unmet demand when a store is empty, stays at zero and never goes negative', () => {
     const e = new Economy();
     e.advance(40 * HOUR);
-    const s = e.stock('terra', 'water'); // 100 units, 8 an hour: dry after 12.5 hours
+    const s = e.stock('terra', 'water'); // 100 units, 24 an hour: dry after 4 hours 10 minutes
     expect(s.available).toBe(0);
     expect(s.short).toBe(true);
-    expect(s.unmet).toBe(Math.floor((40 - 12.5) * 8));
+    expect(s.unmet).toBe(40 * 24 - 100);
     expect(s.hoursOfCover).toBe(0);
     for (const c of e.readModel()) for (const k of c.stocks) { expect(k.available).toBeGreaterThanOrEqual(0); expect(k.available).toBeLessThanOrEqual(k.capacity); }
   });
@@ -125,14 +125,14 @@ describe('production and consumption', () => {
 
   it('runs every colony and commodity at once without any one touching another', () => {
     const e = new Economy();
-    e.advance(3 * HOUR);
+    e.advance(2 * HOUR); // short of the time any store fills or empties
     const view = e.readModel();
     expect(view.map((c) => c.station)).toEqual(stations);
     for (const c of view) {
       expect(c.stocks.length).toBe(3);
       for (const k of c.stocks) {
         const p = PROFILES[c.station].find((q) => q.commodity === k.commodity)!;
-        expect(k.available, `${c.station}/${k.commodity}`).toBe(p.start + 3 * p.produce - 3 * p.consume);
+        expect(k.available, `${c.station}/${k.commodity}`).toBe(p.start + 2 * p.produce - 2 * p.consume);
       }
     }
   });
@@ -167,7 +167,7 @@ describe('available, reserved and incoming stay apart', () => {
     expect(s.reserved).toBe(100);
     expect(s.available).toBe(0);
     expect(s.short).toBe(true);
-    expect(s.unmet).toBe(160);
+    expect(s.unmet).toBe(20 * 24);
   });
 
   it('does not count reserved or incoming goods as usable, spare or wanted', () => {
@@ -455,11 +455,11 @@ describe('a seeded water shortage and its recovery', () => {
 
   it('reads the shortage in the read model: a colony card and a job generator see wanted, spare and cover', () => {
     const e = new Economy();
-    e.advance(11 * HOUR);
+    e.advance(3.5 * HOUR);
     const terra = e.colony('terra').stocks.find((k) => k.commodity === 'water')!;
-    expect(terra).toMatchObject({ role: 'consumer', available: 12, consumePerHour: 8, producePerHour: 0, wanted: 68, spare: 0, hoursOfCover: 1.5, short: false });
+    expect(terra).toMatchObject({ role: 'consumer', available: 16, consumePerHour: 24, producePerHour: 0, wanted: 64, spare: 0, hoursOfCover: 0.7, short: false });
     const jove = e.colony('jove').stocks.find((k) => k.commodity === 'water')!;
-    expect(jove).toMatchObject({ role: 'producer', producePerHour: 20, consumePerHour: 0, wanted: 0, hoursOfCover: null, output: 1 });
+    expect(jove).toMatchObject({ role: 'producer', producePerHour: 60, consumePerHour: 0, wanted: 0, hoursOfCover: null, output: 1 });
     expect(jove.spare).toBe(jove.available - jove.target);
     e.advance(2 * HOUR);
     expect(e.stock('terra', 'water')).toMatchObject({ available: 0, short: true });
