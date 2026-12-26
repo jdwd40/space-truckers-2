@@ -288,16 +288,32 @@ describe('a queue', () => {
     expect(w.ca.dispatch).toMatchObject({ calls: [], mine: null });
   }, 240_000);
 
-  it('made by a patrol car standing in a running lane is no call; one who manages a queue and drives off is not credited', () => {
+  it('made by a patrol car in a running lane is no call, even after the car has pulled over, until it has cleared; one who manages a queue and drives off is not credited', () => {
     const w = world();
-    const { site, ships } = queue(w);
+    const made = queue(w), site = made.site;
     // the officer stands in an open lane at the works, with the ships held up behind
     stand(w.ada.driver, w.seg, site.s0 - 60, 0);
     w.net.run(DISPATCH.queueS * 3);
     expect(w.a.dispatch.openCalls()).toEqual([]);
-    // off the running lanes it is the works' queue again
+    // pulling over does not make it the works' queue: it is theirs for as long as it stands
     stand(w.ada.driver, w.seg, site.s0 - 1200, w.seg.lanes);
     w.A.beacons = false;
+    w.net.run(DISPATCH.queueS * 5);
+    expect(w.a.dispatch.openCalls()).toEqual([]);
+    // crawling through at the speed of a queue makes one as well as standing does
+    for (const o of made.ships) o.dead = true;
+    w.net.run(DISPATCH.scanMs / 1000 * 3);
+    const slow = [0, 1, 2, 3, 4, 5, 6].map((i) => { const o = npc(w.a.sim, w.seg, 27900 - Math.floor(i / 2) * 90, i % 2, 'van', 0); o.vDes = 0; return o; });
+    put(w.ada.driver, w.seg, site.s0 - 900, 0, DISPATCH.queueV - 40, 1);
+    w.net.run(2, 1 / 30, () => { w.A.v = DISPATCH.queueV - 40; });
+    stand(w.ada.driver, w.seg, site.s0 - 1200, w.seg.lanes);
+    w.A.beacons = false;
+    w.net.run(DISPATCH.queueS * 3);
+    expect(w.a.dispatch.openCalls()).toEqual([]);
+    // once it has cleared, a queue that forms with the officer off the road is the works' own, and is called
+    for (const o of slow) o.dead = true;
+    w.net.run(DISPATCH.scanMs / 1000 * 3);
+    const ships = [0, 1, 2, 3, 4, 5, 6].map((i) => { const o = npc(w.a.sim, w.seg, 27900 - Math.floor(i / 2) * 90, i % 2, 'van', 0); o.vDes = 0; return o; });
     w.net.run(DISPATCH.queueS + 2);
     expect(w.a.dispatch.openCalls().length).toBe(1);
     expect(send(w, w.ca, { k: 'call', do: 'accept', id: w.a.dispatch.openCalls()[0].id })).toBe(true);
