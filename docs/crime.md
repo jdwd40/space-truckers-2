@@ -21,8 +21,8 @@ An identity is drawn once, when the ship is created:
 
 Nothing changes it afterwards: not a moving target, not crossing into another sector, not leaving every driver's view, not a reconnect, not a save.
 
-- **Ordinary traffic** out of every driver's view is removed, as before; ship ids are never used again. Once an officer has engaged a ship (`know`), it is kept alive wherever it goes and written to the save.
-- **AI hauliers** keep their personality and nerve for good and get a new load identity with each contract. An empty haulier is honest. Their identities are saved.
+- **Ordinary traffic** out of every driver's view is removed, as before, and its identity with it. Once an officer has engaged a ship (`know`), it is kept alive wherever it goes and its identity is written to the save under a key of its own.
+- **AI hauliers** keep their personality and nerve for good and get a new load identity with each contract. Their papers are their contract's goods and quantity, and true; a criminal haulier carries contraband beside its freight. An empty haulier is honest. Their identities are saved.
 - Identities come from secure random numbers. They cannot be worked out from the world's seed and a ship's id, both of which clients know. Tests pass their own source (`AuthorityOptions.crimeEntropy`).
 - An identity changes nothing about how a ship is drawn or driven. Two worlds with the same seed and different identities have exactly the same traffic.
 
@@ -75,15 +75,17 @@ All on `authority.crime`, server only:
 ```ts
 identityOf(v: Veh): Readonly<Identity> | null        // null for ships without one
 decide(v: Veh, risk: Risk): Decision | null          // { comply, delayS }
-know(v: Veh): boolean                                // an officer has engaged it: keep it alive and saved
-forget(v: Veh): void                                 // let it go
-keptIdentity(shipId: number): Readonly<Identity> | null   // an engaged ship off the road (after a restart)
-adopt(v: Veh, shipId: number): boolean               // give a ship put back on the road that identity
+know(v: Veh): string | null                          // an officer has engaged it: keep it alive and saved; returns its key
+forget(what: Veh | string): void                     // let it go, by ship or key, on the road or off it
+keptIdentity(key: string): Readonly<Identity> | null // an engaged ship that is off the road
+adopt(v: Veh, key: string): boolean                  // give a ship put back on the road that identity; it stays engaged and kept alive
 
 interface Risk { police: number; exits: number; traffic: number; penalty?: number; exposed?: number }
 ```
 
 - `police`: police ships near enough to chase, the one giving the order included. `exits`: ways off the road within reach. `traffic`: 0 to 1. `penalty`: what being caught costs (default 1500). `exposed`: how likely the hidden load is to be found if the driver stops (default 0.5; better equipment raises it).
+- The key `know` returns is random and never used twice. Keep it in the stop record: ship numbers start again when the server restarts and must not be used to find an identity.
+- An engaged ordinary ship that leaves the road (everybody left and the traffic was cleared, or the server restarted) keeps its identity under its key until `adopt` or `forget`. An engaged haulier keeps its load identity until `forget`, with or without a ship.
 - `decide` draws nothing: the same ship and risk give the same answer, and a changed risk can change it.
 - Never send `guilty`, `hidden`, `value`, `personality` or `nerve`, or `decide`'s answer before the driver acts on it. An inspection reveals `manifest`, and `hidden` only by what it finds.
 

@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { CRIME, PERSONALITIES, crimeTarget, decide, eligibleType, type Identity, type Personality, type Risk } from '../crime';
 import { UNDERWORLD } from '../underworld';
+import { cargoLabel } from '../freight';
 import { Rng } from '../sim/rng';
 import type { SimEvent } from '../sim/sim';
 import type { Seg } from '../network';
@@ -16,7 +17,7 @@ import { netBot } from './netbot';
 import { STEP } from '../sim/sim';
 
 const seeded = (seed: number) => { const r = new Rng(seed); return () => Math.floor(r.next() * 4294967296); };
-const id = (o: Partial<Identity> = {}): Identity => ({ guilty: true, personality: 'calculating', nerve: 0.5, manifest: { label: 'Food ×4', qty: 4 }, hidden: { label: 'Blank permits ×2', qty: 2 }, value: 1500, known: false, ...o });
+const id = (o: Partial<Identity> = {}): Identity => ({ guilty: true, personality: 'calculating', nerve: 0.5, manifest: { label: 'Food ×4', qty: 4 }, hidden: { label: 'Blank permits ×2', qty: 2 }, value: 1500, known: false, key: null, ...o });
 
 describe('the target share', () => {
   it('reaches 5% and 25% and never passes them, whatever the conditions', () => {
@@ -173,6 +174,10 @@ describe('sustained police', () => {
     w.police[terra] = 10;
     run(5);
     expect(before[terra].target - w.crime.targetOf(terra)).toBeLessThan(0.03);
+    // the ships that were on the road before and still are: unchanged, each of them
+    let still = 0;
+    for (const { veh, identity } of w.crime.all()) if (snap.has(veh)) { still++; expect(JSON.stringify(identity)).toBe(snap.get(veh)); }
+    expect(still).toBeGreaterThan(100);
     run(255);
     const after = w.crime.report();
     expect(after[terra].pressure).toBeGreaterThan(0.95);
@@ -183,10 +188,6 @@ describe('sustained police', () => {
       expect(after[j].share!).toBeGreaterThan(before[j].share!);
     }
     for (const r of after) expect(Math.abs(r.share! - r.meanTarget)).toBeLessThanOrEqual(CRIME.tolerance + 0.02); // the window still spans the change
-    // the ships that were on the road before and still are: unchanged, each of them
-    let still = 0;
-    for (const { veh, identity } of w.crime.all()) if (snap.has(veh)) { still++; expect(JSON.stringify(identity)).toBe(snap.get(veh)); }
-    expect(still).toBe(0); // (all replaced by now; the check that matters is made on the way)
     console.log(`[#64] terra ${(before[terra].share! * 100).toFixed(1)}% -> ${(after[terra].share! * 100).toFixed(1)}% under police; neighbours`, near.map((j) => `${after[j].sector} ${(before[j].share! * 100).toFixed(1)}% -> ${(after[j].share! * 100).toFixed(1)}%`).join(', '));
   }, 60_000);
 
@@ -356,6 +357,45 @@ describe('what a client can find out', () => {
   }, 60_000);
 });
 
+describe('an AI haulier', () => {
+  it('has papers that are its contract’s, and can be let go while it is off the road', () => {
+    const a = new Authority({ seed: 11, roadworks: false, crimeEntropy: seeded(21) });
+    a.quietStep(12 * 3_600_000);
+    const net = new LocalNet(a);
+    net.connect('cop', 'ada', { station: 'terra', rttMs: 60 });
+    net.run(3);
+    const h = a.hauliers.states().find((x) => a.hauliers.vehOf(x.id))!;
+    expect(h, 'a haulier is on the road').toBeTruthy();
+    const ship = a.hauliers.vehOf(h.id)!, c = a.freight.contract(h.contractId!)!, id = a.crime.identityOf(ship)!;
+    expect(id.manifest).toEqual({ label: cargoLabel(c.commodity, c.qty), qty: c.qty });
+    if (id.guilty) expect(UNDERWORLD.contraband.some((w) => id.hidden!.label.startsWith(w))).toBe(true);
+    else expect(id.hidden).toBeNull();
+    // an officer engages it; then everybody leaves and it is taken off the road
+    const key = a.crime.know(ship)!;
+    net.disconnect('cop');
+    a.quietStep(1000);
+    expect(a.hauliers.vehOf(h.id)).toBeNull();
+    // engaged, nothing about it is drawn again whatever it carries
+    const hauls = (a.crime as unknown as { hauls: Map<string, { contractId: string | null; identity: Identity }> }).hauls;
+    expect(hauls.get(h.id)!.identity.known).toBe(true);
+    expect(a.crime.checkpoint().known).toEqual([]); // a haulier's identity is saved with the hauliers, not twice
+    // let go by its key while it has no ship: its next load is drawn anew
+    a.crime.forget(key);
+    expect(hauls.get(h.id)!.identity.known).toBe(false);
+    a.quietStep(6 * 3_600_000);
+    net.connect('cop', 'ada', { station: 'terra', rttMs: 60 });
+    for (let i = 0; i < 40 && !(a.hauliers.vehOf(h.id) && a.hauliers.states().find((x) => x.id === h.id)!.contractId); i++) net.run(3);
+    const now = a.hauliers.states().find((x) => x.id === h.id)!, again = a.hauliers.vehOf(h.id);
+    if (again && now.contractId && now.contractId !== h.contractId) {
+      const c2 = a.freight.contract(now.contractId)!, id2 = a.crime.identityOf(again)!;
+      expect(id2.manifest).toEqual({ label: cargoLabel(c2.commodity, c2.qty), qty: c2.qty });
+      expect(id2.known).toBe(false);
+      expect(id2.personality).toBe(id.personality);
+      expect(id2.nerve).toBe(id.nerve);
+    }
+  }, 120_000);
+});
+
 describe('an identity lasts', () => {
   it('through a reconnect, out of view once an officer has engaged the ship, and through a save and restart', () => {
     // twelve quiet hours first: with seed 11 a haulier is then in the middle of a trip
@@ -379,37 +419,62 @@ describe('an identity lasts', () => {
     for (let i = 0; i < 20 && !w.a.hauliers.vehOf(out.id); i++) w.net.run(1);
     if (w.a.hauliers.states().find((h) => h.id === out.id)!.contractId === out.contractId) expect(JSON.stringify(w.a.crime.identityOf(w.a.hauliers.vehOf(out.id)!))).toBe(outId);
 
-    // an officer engages a guilty ship: it is kept wherever it goes, and saved
-    const { veh, identity } = w.a.crime.all().find((x) => x.identity.guilty && !w.a.sim.traffic.durableOf(x.veh))!;
-    expect(w.a.crime.know(veh)).toBe(true);
+    // an officer engages a guilty ship: it is kept wherever it goes, and saved under a key of its own
+    const { veh, identity } = w.a.crime.all().find((x) => x.identity.guilty && !w.a.sim.traffic.durableOf(x.veh) && x.veh !== w.a.hauliers.vehOf(out.id))!;
+    const key = w.a.crime.know(veh)!;
+    expect(key).toMatch(/^[0-9a-f]{24}$/);
+    expect(w.a.crime.know(veh)).toBe(key);
     expect(w.a.sim.traffic.durableOf(veh)).toBe('case');
-    expect(w.a.crime.know(w.a.seat('cop')!.driver.veh)).toBe(false);
+    expect(w.a.crime.know(w.a.seat('cop')!.driver.veh)).toBeNull();
     const was = JSON.stringify({ ...identity });
-    // a haulier on the road, with the load it has
-    const hauls = w.a.hauliers.states().filter((h) => w.a.hauliers.vehOf(h.id));
-    const haul = hauls[0], haulId = haul ? JSON.stringify(w.a.crime.identityOf(w.a.hauliers.vehOf(haul.id)!)) : null;
+    const haulShip = w.a.hauliers.vehOf(out.id)!, haulId = JSON.stringify(w.a.crime.identityOf(haulShip));
 
     const cp = JSON.parse(JSON.stringify(w.a.checkpoint()));
+    expect(cp.systems.crime.known.map((k: { id: string }) => k.id)).toEqual([key]);
     const b = new Authority({ seed: 11, roadworks: false, crimeEntropy: seeded(99) });
     b.restore(cp);
-    expect(JSON.stringify(b.crime.keptIdentity(veh.id))).toBe(was);
-    // the stop system puts the ship back and it is who it was
+    expect(JSON.stringify(b.crime.keptIdentity(key))).toBe(was);
+    // the stop system puts the ship back and it is who it was, engaged still and kept alive
     const seg = b.sim.net.roads.find((r) => r.f[0].kind === 'motorway')!.f[0], back = b.sim.traffic.add(veh.type, seg, 1000, 0);
-    expect(b.crime.adopt(back, veh.id)).toBe(true);
+    expect(b.crime.adopt(back, key)).toBe(true);
     expect(JSON.stringify(b.crime.identityOf(back))).toBe(was);
-    expect(b.crime.keptIdentity(veh.id)).toBeNull();
-    if (haul) {
+    expect(b.sim.traffic.durableOf(back)).toBe('case');
+    expect(b.crime.keptIdentity(key)).toBeNull();
+    // a kept identity nobody takes up again can be dropped by its key
+    const b2 = new Authority({ seed: 11, roadworks: false, crimeEntropy: seeded(98) });
+    b2.restore(JSON.parse(JSON.stringify(cp)));
+    b2.crime.forget(key);
+    expect(b2.crime.keptIdentity(key)).toBeNull();
+    expect(b2.crime.checkpoint().known).toEqual([]);
+    {
       const nb = new LocalNet(b);
       nb.connect('cop', 'ada', { station: 'terra', rttMs: 60 });
       nb.run(1);
-      const hv = b.hauliers.vehOf(haul.id);
-      if (hv && b.hauliers.states().find((h) => h.id === haul.id)!.contractId === haul.contractId) expect(JSON.stringify(b.crime.identityOf(hv))).toBe(haulId);
+      const hv = b.hauliers.vehOf(out.id);
+      if (hv && b.hauliers.states().find((h) => h.id === out.id)!.contractId === out.contractId) expect(JSON.stringify(b.crime.identityOf(hv))).toBe(haulId);
     }
-    expect(hauls.length, 'a haulier was on the road to test with').toBeGreaterThan(0);
 
-    // let go, the ship is ordinary traffic again
-    w.a.crime.forget(veh);
-    expect(w.a.sim.traffic.durableOf(veh)).toBeNull();
+    // everybody leaves and somebody comes back: the old traffic is gone, the engaged ship's identity is not
+    w.net.disconnect('cop'); w.net.disconnect('hauler');
+    w.a.quietStep(60_000);
+    w.a.wake(); // as the server does when somebody joins a quiet world
+    w.net.connect('cop', 'ada', { station: 'terra', rttMs: 60 });
+    w.net.run(2);
+    expect(veh.dead).toBe(true);
+    expect(JSON.stringify(w.a.crime.keptIdentity(key))).toBe(was);
+    expect(w.a.crime.checkpoint().known.map((k) => k.id)).toEqual([key]);
+    // and nothing is kept for ships that are gone
+    expect(w.a.crime.all().every((x) => !x.veh.dead)).toBe(true);
+    expect((w.a.crime as unknown as { ids: Map<unknown, unknown> }).ids.size).toBe(w.a.crime.all().length);
+    w.a.crime.forget(key);
+    expect(w.a.crime.checkpoint().known).toEqual([]);
+
+    // let go on the road, a ship is ordinary traffic again
+    const other = w.a.crime.all().find((x) => !w.a.sim.traffic.durableOf(x.veh))!.veh, k2 = w.a.crime.know(other)!;
+    expect(k2).not.toBe(key);
+    w.a.crime.forget(other);
+    expect(w.a.sim.traffic.durableOf(other)).toBeNull();
+    expect(w.a.crime.identityOf(other)!.known).toBe(false);
     expect(w.a.crime.checkpoint().known).toEqual([]);
 
     // a save from before this system loads, with identities drawn afresh
