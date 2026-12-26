@@ -27,12 +27,12 @@ const { loadDriver, auditWorld } = (await import(join(ROOT, "dist-sim/loaddriver
   auditWorld(seed: number, restore: object): WorldAudit;
 };
 
+const root = mkdtempSync(join(tmpdir(), "st2-rehearse-"));
 const log: string[] = [];
 let wrong = 0;
 const say = (line: string) => { log.push(line); console.log(line); };
-const check = (what: string, ok: boolean, found: unknown) => { if (!ok) wrong++; say(`- ${ok ? "ok" : "**WRONG**"}: ${what} (${typeof found === "string" ? found : JSON.stringify(found)})`); };
+const check = (what: string, ok: boolean, found: unknown) => { if (!ok) wrong++; say(`- ${ok ? "ok" : "**WRONG**"}: ${what} (${(typeof found === "string" ? found : JSON.stringify(found)).replaceAll(`${root}/`, "")})`); };
 
-const root = mkdtempSync(join(tmpdir(), "st2-rehearse-"));
 const envFor = (db: string) => ({
   PATH: process.env.PATH, ST_DB_PATH: db, ST_INVITE_CODE: INVITE, ST_ORIGINS: ORIGIN, ST_PORT: String(PORT), ST_WORLD_SEED: String(SEED), ST_ENGINE: join(ROOT, "dist-sim/engine.mjs"), ST_STATUS_INTERVAL_SECONDS: "0",
 });
@@ -60,10 +60,10 @@ function ops(db: string, ...args: string[]): { ok: boolean; out: Record<string, 
 async function join1(token: string, play: boolean) {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { Origin: ORIGIN, Cookie: `${LOGIN_COOKIE}=${token}` } });
   let driver: Driver | null = null, seq = 0, tick = 0;
-  const me = await new Promise<{ station: string | null; money: number }>((resolve, reject) => {
+  const me = await new Promise<{ station: string | null; st: { money: number } }>((resolve, reject) => {
     ws.on("error", reject);
     ws.on("message", (data) => {
-      const text = String(data), msg = JSON.parse(text) as { t: string; tick?: number; snap?: { me: { station: string | null; money: number } } };
+      const text = String(data), msg = JSON.parse(text) as { t: string; tick?: number; snap?: { me: { station: string | null; st: { money: number } } } };
       if (msg.tick) tick = msg.tick;
       if (msg.t !== "welcome") { driver?.receive(msg, text.length); return; }
       const send = (m: object) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
@@ -117,15 +117,23 @@ async function delivery() {
   p.close();
   await start(db);
   await join1(bob.token, true);
-  const c = await until("a contract", () => one<{ id: string; pay: number; destination: string }>(db, "SELECT id, quoted_pay AS pay, destination_station AS destination FROM contracts WHERE account_id = ? AND status = 'accepted'", bob.id), 60);
-  const before = funds(db, bob.id);
+  /** the contract's end: a queue on the road can hold a load past its deadline, which is no fault of the server's */
+  const end = (id: string) => until("the end of the trip", () => { const s = one<{ status: string }>(db, "SELECT status FROM contracts WHERE id = ?", id)!.status; return s !== "accepted" && s; }, 1200);
+  const next = () => until("a contract", () => one<{ id: string; pay: number; destination: string }>(db, "SELECT id, quoted_pay AS pay, destination_station AS destination FROM contracts WHERE account_id = ? AND status = 'accepted'", bob.id), 60);
+  let c = await next(), before = funds(db, bob.id);
   await sleep(15_000);
-  const b = ops(db, "backup", join(root, "backups"));
+  let b = ops(db, "backup", join(root, "backups"));
   check("a backup of the running server, with the load on the road", b.ok && b.out.openContracts === 1, b.ok ? b.out : b.err);
   const beside = ops(db, "restore", String(b.out.file));
   check("a restore beside the running server is refused", !beside.ok && /still in use/.test(beside.err), beside.err);
 
-  await until("the delivery", () => one(db, "SELECT 1 FROM contracts WHERE id = ? AND status = 'delivered'", c.id), 900);
+  while ((await end(c.id)) !== "delivered") {
+    say(`- the load to ${c.destination} was held up past its deadline and written off (pay: ${JSON.stringify(paidFor(db, c.id))}); going on with the next one`);
+    c = await next(); before = funds(db, bob.id);
+    await sleep(15_000);
+    b = ops(db, "backup", join(root, "backups"));
+    check("a new backup with that load on the road", b.ok && b.out.openContracts === 1, b.ok ? b.out : b.err);
+  }
   const at = await health();
   await stop("SIGKILL");
   say(`- killed the server the moment the delivery to ${c.destination} was committed, clock ${seconds(at.worldMs)}`);
@@ -134,7 +142,7 @@ async function delivery() {
   check("paid once", paidFor(db, c.id).n === 1 && funds(db, bob.id) === before + paidFor(db, c.id).sum, { entry: paidFor(db, c.id), before, after: funds(db, bob.id) });
   await start(db);
   const back = await join1(bob.token, false);
-  check("the driver reconnects docked at the destination with the pay", back.me.station === c.destination && back.me.money === funds(db, bob.id), back.me);
+  check("the driver reconnects docked at the destination with the pay", back.me.station === c.destination && back.me.st.money === funds(db, bob.id), { station: back.me.station, money: back.me.st.money });
   await sleep(12_000);
   await stop("SIGTERM");
   await audit(db);
@@ -147,10 +155,11 @@ async function delivery() {
   const h = await start(db);
   check("the clock resumes from the backup", Math.abs(h.worldMs - Number(b.out.worldMs)) < 10_500, seconds(h.worldMs));
   await join1(bob.token, true);
-  await until("the second delivery", () => one(db, "SELECT 1 FROM contracts WHERE id = ? AND status = 'delivered'", c.id), 900);
+  const again = await end(c.id);
   await stop("SIGTERM");
   await audit(db);
-  check("the driver carried on with the same load and was paid for it once", paidFor(db, c.id).n === 1 && funds(db, bob.id) === before + paidFor(db, c.id).sum, { entry: paidFor(db, c.id), after: funds(db, bob.id) });
+  if (again === "delivered") check("the driver carried on with the same load and was paid for it once", paidFor(db, c.id).n === 1 && funds(db, bob.id) === before + paidFor(db, c.id).sum, { entry: paidFor(db, c.id), after: funds(db, bob.id) });
+  else check("the driver carried on with the same load, was held up past its deadline this time, and was paid nothing", paidFor(db, c.id).n === 0, { status: again, entry: paidFor(db, c.id) });
 }
 
 /** a kept world with officer ada parked behind bob, stopped with an illegal load that a check has found */
