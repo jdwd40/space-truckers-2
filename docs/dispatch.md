@@ -10,7 +10,7 @@ A call is a view of something the world already has: an incident (`src/incidents
 | --- | --- | --- | --- | --- |
 | collision | an accident | 1 | **Secure the scene**: stand with lights on up to 250 behind the wreck, in a lane the scene has closed or on the shoulder, for 6 s. That is the police on scene, and the rescue truck is called at once. | the truck has cleared it and the lanes reopen |
 | stranded | a breakdown, including a driver's empty tank | 2 | **Arrange recovery**: stand in the same place and send `assist`. Police on scene and the truck called at once. | the ship is moved; a driver gets the usual quarter tank |
-| traffic | 6 or more ships under speed 10 within 1500 behind a roadworks closure, for 20 s | 3 | **Manage the queue**: stand or crawl with lights on within 3500 behind the closure. Approaching ships then leave the closed lane from 3500 back, and one stopped at the cones is let across after 0.5 s instead of 3. | fewer than 3 slow ships for 20 s |
+| traffic | 4 or more ships under speed 120 within 1500 behind a roadworks closure, for 12 s | 3 | **Manage the queue**: stand or crawl with lights on within 3500 behind the closure. Approaching ships then leave the closed lane from 3500 back, and one stopped at the cones is let across after 0.5 s instead of 3. | fewer than 2 slow ships for 20 s |
 
 A scene across a join of two sections is measured along the carriageway, so it can be secured from the section behind.
 
@@ -19,7 +19,7 @@ A scene across a join of two sections is measured along the carriageway, so it c
 Nobody has to answer. Left alone, an incident is attended by the patrol roster or a crew exactly as before, and a queue clears when it clears.
 
 - **Accept** (`call accept`): one call per officer; several officers may be on one. The time to arrive is the route time (at 1.3 times the limit) × 1.5 + 30 s.
-- **The scene becomes the officer's** only if that keeps nobody waiting: the officer can be there within 60 s of when the world's police would, and the world's police have not been stood down for this call before. Then the unit or crew on its way is sent back, none is brought in, and the scene's 90 s give-up clock waits. Otherwise the officer **joins**: the world's police keep coming, and if they get there first the officer is taken off the call.
+- **The scene becomes the officer's** only if that keeps nobody waiting: the officer can have done their part within 60 s of when the world's police would be there, and the world's police have not been stood down for this call before. The officer is held to that time: both arriving and acting must fall inside it, so a driver never waits more than 60 s longer for an officer who dawdles. Then the unit or crew on its way is sent back, none is brought in, and the scene's 90 s give-up clock waits. Otherwise the officer **joins**: the world's police keep coming, and if they get there first the officer is taken off the call.
 - An officer who joined and reaches the scene first takes it by securing it.
 - **The world's police come at once** when the officer hands the call back, misses the time to arrive, is at the scene for 45 s without acting, stays more than 600 from it for 10 s after acting, goes off duty, or disconnects (not after the grace period). A reconnecting officer may accept again while the call is open.
 - Because the stand-down happens once per call, accepting and handing back again cannot keep help away.
@@ -27,7 +27,7 @@ Nobody has to answer. Left alone, an incident is attended by the patrol roster o
 
 ## When it finishes
 
-Units are released and the cordon removed by the incident's own code, as before; a managed closure gets its usual approach warning back. One **service** is recorded per call, crediting the officers whose action counted and who were still on the call: `{ id, type, officers, atMs, tookS }` in `dispatch.services` (last 200), and event `service` to each. A queue credits those who managed it for 30 s or more. An officer whose own ship is one of the casualties gets no credit and cannot accept the call. A call the world finished alone records no service. Duty pay (#72) can read the ledger.
+Units are released and the cordon removed by the incident's own code, as before; a managed closure gets its usual approach warning back. One **service** is recorded per call, crediting the officers whose action counted and who were still on the call: `{ id, type, officers, atMs, tookS }` in `dispatch.services` (last 200), and event `service` to each. A queue credits those who managed it for 30 s or more and were still there when it cleared; one who stays away 10 s is taken off the call. A queue held up by a patrol car standing in a running lane, or by an incident's cordon, is not a call. An officer whose own ship is one of the casualties gets no credit and cannot accept the call. A call the world finished alone records no service. Duty pay (#72) can read the ledger.
 
 ## On the wire
 
@@ -57,11 +57,11 @@ Incidents are not saved and go when the world sleeps, so open calls go with them
 | `slackS` | the officer may be this much later than the world's police and still take the scene | 60 s |
 | `lateMul`, `lateAddS` | time to arrive from the route time | 1.5, 30 s |
 | `idleS`, `awayS` | at the scene without acting; away after acting | 45 s, 10 s |
-| `queueShips`, `queueV`, `queueBack`, `queueS` | what a queue is | 6, 10, 1500, 20 s |
-| `clearShips`, `clearS` | when it has cleared | 3, 20 s |
+| `queueShips`, `queueV`, `queueBack`, `queueS` | what a queue is | 4, 120, 1500, 12 s |
+| `clearShips`, `clearS` | when it has cleared | 2, 20 s |
 | `manageBack`, `manageV`, `manageS` | managing: where, how slow, how long for credit | 3500, 10, 30 s |
 | `warn` | early move-over distance while managed | 3500 |
-| `againS` | no new queue call for a closure this soon | 120 s |
+| `againS` | no new queue call for a closure this soon | 300 s |
 
 ## Not done here
 

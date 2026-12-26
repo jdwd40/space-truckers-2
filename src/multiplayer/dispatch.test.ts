@@ -285,6 +285,32 @@ describe('a queue', () => {
     expect(w.ca.dispatch).toMatchObject({ calls: [], mine: null });
   }, 240_000);
 
+  it('made by a patrol car standing in a running lane is no call; one who manages a queue and drives off is not credited', () => {
+    const w = world();
+    const { site, ships } = queue(w);
+    // the officer stands in an open lane at the works, with the ships held up behind
+    stand(w.ada.driver, w.seg, site.s0 - 60, 0);
+    w.net.run(DISPATCH.queueS * 3);
+    expect(w.a.dispatch.openCalls()).toEqual([]);
+    // off the running lanes it is the works' queue again
+    stand(w.ada.driver, w.seg, site.s0 - 1200, w.seg.lanes);
+    w.A.beacons = false;
+    w.net.run(DISPATCH.queueS + 2);
+    expect(w.a.dispatch.openCalls().length).toBe(1);
+    expect(send(w, w.ca, { k: 'call', do: 'accept', id: w.a.dispatch.openCalls()[0].id })).toBe(true);
+    w.A.beacons = true;
+    w.net.run(DISPATCH.manageS + 2);
+    // long enough for the credit, but they drive away before it clears
+    stand(w.ada.driver, w.seg, site.s1 + 3000, 1);
+    w.ca.driver.events.length = 0;
+    w.net.run(DISPATCH.awayS + 2);
+    expect(toasts(w.ca).join()).toMatch(/You left the queue/);
+    expect(w.ca.dispatch!.mine).toBeNull();
+    for (const o of ships) o.vDes = 250;
+    expect(runUntil(w, 90, () => !w.a.dispatch.openCalls().length)).toBe(true);
+    expect(w.a.dispatch.services).toEqual([]);
+  }, 240_000);
+
   it('that clears with nobody there is closed with no service, and is not called again at once', () => {
     const w = world();
     const { ships } = queue(w);
@@ -348,6 +374,10 @@ describe('several calls and several officers', () => {
     expect(send(w, w.ca, { k: 'backup', on: true })).toBe(true);
     w.net.run(2);
     expect(w.a.patrols.openCalls().some((c) => c.officers.includes('a1'))).toBe(true);
+    // whatever becomes of the unit that came (lost, blocked), the scene keeps its police while the officer holds it
+    inc.policeHere = false;
+    w.net.run(0.1);
+    expect(inc.policeHere).toBe(true);
     expect(runUntil(w, 150, () => inc.done)).toBe(true);
     expect(w.a.dispatch.services).toMatchObject([{ type: 'collision', officers: ['a1'] }]);
     expect(w.a.dispatch.services.length).toBe(1);
@@ -430,7 +460,9 @@ describe('giving a call back to the world', () => {
     const w = world();
     const inc = collision(w);
     expect(send(w, w.ca, { k: 'call', do: 'accept', id: callOf(w, inc).id })).toBe(true);
+    // held to when the world's police would have been there plus the slack, not to the route time alone
     const due = w.ca.dispatch!.mine!.leftS;
+    expect(due).toBeLessThanOrEqual(30 + DISPATCH.slackS);
     w.net.run(due - 3);
     expect(inc.officer).toBe('a1');
     w.ca.driver.events.length = 0;
@@ -450,6 +482,20 @@ describe('giving a call back to the world', () => {
     x.net.run(5);
     expect(toasts(x.ca).join()).toMatch(/Nothing was done at the scene/);
     aiFinishes(x, inc2);
+
+    // arriving at the last moment buys no more time: the time to act ends when the time to arrive would have
+    const y = world();
+    const inc3 = collision(y);
+    expect(send(y, y.ca, { k: 'call', do: 'accept', id: callOf(y, inc3).id })).toBe(true);
+    const left = y.ca.dispatch!.mine!.leftS;
+    y.net.run(left - 4);
+    stand(y.ada.driver, y.seg, inc3.rear - 400, 0);
+    y.net.run(1);
+    expect(y.ca.dispatch!.mine).toMatchObject({ stage: 'act' });
+    expect(y.ca.dispatch!.mine!.leftS).toBeLessThanOrEqual(4);
+    y.net.run(5);
+    expect(y.ca.dispatch!.mine).toBeNull();
+    expect(inc3.officer).toBeNull();
   }, 480_000);
 
   it('an officer who secures the scene and then leaves loses it, and it is policed again', () => {

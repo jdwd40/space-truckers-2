@@ -37,11 +37,11 @@ export const DISPATCH = {
   near: 250, secureS: 6, arrive: 600,
   slackS: 60, lateMul: 1.5, lateAddS: 30,
   idleS: 45, awayS: 10,
-  queueShips: 6, queueV: 10, queueBack: 1500, queueS: 20,
-  clearShips: 3, clearS: 20,
+  queueShips: 4, queueV: 120, queueBack: 1500, queueS: 12,
+  clearShips: 2, clearS: 20,
   manageBack: 3500, manageV: 10, manageS: 30,
   warn: 3500,
-  againS: 120,
+  againS: 300,
   scanMs: 500,
   servicesKept: 200,
 };
@@ -65,6 +65,11 @@ interface Member {
   key: string;
   /** by when they must arrive */
   dueMs: number;
+  /**
+   * By when one the world's police were stood down for must have acted: `slackS` after those police would have been
+   * there, so a driver waits no longer for an officer who dawdles than that. No limit for one who only joined.
+   */
+  actByMs: number;
   arrivedMs: number | null;
   /** how long they have stood in place (a collision), or managed (a queue) */
   workMs: number;
@@ -100,6 +105,8 @@ export class Dispatch implements WorldSystem {
   private scanT = 0;
   services: ServiceRec[] = [];
   /** counts for the report and the tests */
+  /** queue calls opened, of `stats.opened` */
+  queueCalls = 0;
   stats = { opened: 0, accepted: 0, led: 0, joined: 0, handedBack: 0, lost: 0, served: 0, aiFinished: 0 };
 
   constructor(private readonly world: DispatchWorld, private readonly nowMs: () => number) {}
@@ -123,11 +130,17 @@ export class Dispatch implements WorldSystem {
     const way = net.route(o.veh.seg, o.veh.s, [goal]);
     if (!way) return 'there is no way to that call from here';
     const eta = way.cost / HASTE, now = this.nowMs();
-    c.members.push({ key, dueMs: now + (eta * DISPATCH.lateMul + DISPATCH.lateAddS) * 1000, arrivedMs: null, workMs: 0, acted: false, awayMs: 0 });
+    const m: Member = { key, dueMs: now + (eta * DISPATCH.lateMul + DISPATCH.lateAddS) * 1000, actByMs: Infinity, arrivedMs: null, workMs: 0, acted: false, awayMs: 0 };
+    c.members.push(m);
     this.stats.accepted++;
-    // the scene is the officer's only if that keeps nobody waiting: about as soon as the world's police, and once a call
-    if (inc && !c.lead && !c.stoodDown && eta <= this.world.inc.policeEta(inc) + DISPATCH.slackS) this.take(c, key);
-    else if (inc) this.stats.joined++;
+    // the scene is the officer's only if that keeps nobody waiting: they can have done their part within `slackS` of
+    // when the world's police would be there, they are held to that, and it happens once a call
+    const police = inc ? this.world.inc.policeEta(inc) : 0;
+    if (inc && !c.lead && !c.stoodDown && eta + (c.type === 'collision' ? DISPATCH.secureS : 0) <= police + DISPATCH.slackS) {
+      m.actByMs = now + (police + DISPATCH.slackS) * 1000;
+      m.dueMs = Math.min(m.dueMs, m.actByMs);
+      this.take(c, key);
+    } else if (inc) this.stats.joined++;
     return null;
   }
 
@@ -198,13 +211,15 @@ export class Dispatch implements WorldSystem {
     const at = this.scenePoint(inc), here = o.road && Math.hypot(o.veh.x - at.x, o.veh.y - at.y) < DISPATCH.arrive;
     if (here && m.arrivedMs === null) m.arrivedMs = now;
     if (m.acted) {
-      // done their part: they see it through, or it goes back
+      // done their part: they see it through, or it goes back. While they hold it the scene has its police, whatever
+      // becomes of a backup unit that was there too
+      if (here && c.lead === m.key && inc.phase === 'wait' && !inc.policeHere) this.world.inc.secure(inc);
       m.awayMs = here ? 0 : m.awayMs + ms;
       if (m.awayMs > DISPATCH.awayS * 1000) this.drop(c, m.key, 'You left the scene: the call has gone to the patrol units');
       return;
     }
     if (m.arrivedMs === null) { if (now > m.dueMs) this.drop(c, m.key, 'You did not reach your call in time: it has gone to the patrol units'); return; }
-    if (now - m.arrivedMs > DISPATCH.idleS * 1000) { this.drop(c, m.key, 'Nothing was done at the scene: the call has gone to the patrol units'); return; }
+    if (now - m.arrivedMs > DISPATCH.idleS * 1000 || now > m.actByMs) { this.drop(c, m.key, 'Nothing was done at the scene: the call has gone to the patrol units'); return; }
     if (c.type !== 'collision') return; // a stranded ship waits for `assist`
     m.workMs = this.placed(inc, o) ? 0 : m.workMs + ms;
     if (m.workMs < DISPATCH.secureS * 1000 || inc.phase !== 'wait') return;
@@ -221,8 +236,13 @@ export class Dispatch implements WorldSystem {
     const site = c.site!, v = o.veh;
     const off = this.world.net.offset(site.seg, v.seg), s = off === null ? null : off + v.s;
     const here = o.road && s !== null && s > site.s0 - DISPATCH.manageBack && s < site.s0 && v.beacons && v.v < DISPATCH.manageV;
-    if (here) { m.arrivedMs ??= now; m.workMs += ms; m.acted = true; }
-    else if (m.arrivedMs === null && now > m.dueMs) this.drop(c, m.key, 'You did not reach your call in time');
+    if (here) { m.arrivedMs ??= now; m.workMs += ms; m.acted = true; m.awayMs = 0; }
+    else if (m.arrivedMs === null) { if (now > m.dueMs) this.drop(c, m.key, 'You did not reach your call in time'); }
+    else {
+      // like the other calls, a queue is seen through: one who drives off before it clears is off the call
+      m.awayMs += ms;
+      if (m.awayMs > DISPATCH.awayS * 1000) this.drop(c, m.key, 'You left the queue: the call is open again');
+    }
     return here;
   }
   /** while a queue is managed, ships leave its closed lanes earlier and one stopped at the cones is let across at once */
@@ -246,9 +266,20 @@ export class Dispatch implements WorldSystem {
         if (c.clearMs >= DISPATCH.clearS * 1000) this.finish(c, true);
         continue;
       }
-      q.ms = slow >= DISPATCH.queueShips ? q.ms + ms : 0;
-      if (q.ms >= DISPATCH.queueS * 1000 && now - q.endedMs >= DISPATCH.againS * 1000) { q.ms = 0; this.open('traffic', `site:${this.world.works.sites.indexOf(site)}`, null, site); }
+      // a queue somebody is making is no call: a patrol car standing in a running lane, or a scene with its own call
+      q.ms = slow >= DISPATCH.queueShips && !this.caused(site) ? q.ms + ms : 0;
+      if (q.ms >= DISPATCH.queueS * 1000 && now - q.endedMs >= DISPATCH.againS * 1000) { q.ms = 0; this.queueCalls++; this.open('traffic', `site:${this.world.works.sites.indexOf(site)}`, null, site); }
     }
+  }
+  /** whether what holds traffic up at `site` is not the works: an officer's car in a running lane there, or an incident's cordon */
+  caused(site: Site): boolean {
+    const net = this.world.net, a = site.s0 - DISPATCH.queueBack - 500, b = site.s1;
+    for (const o of this.world.officers()) {
+      const v = o.veh, off = net.offset(site.seg, v.seg), s = off === null ? null : off + v.s;
+      if (o.road && s !== null && s > a && s < b && v.lane >= 0 && v.lane < v.seg.lanes && v.v < 60) return true;
+    }
+    for (const { seg, off } of net.span(site.seg, a, b)) if (seg.blocks.some((k) => k.inc !== site && off + k.s1 > a && off + k.s0 < b)) return true;
+    return false;
   }
   /** ships crawling in the running lanes behind a closure */
   private slowAt(site: Site): number {
@@ -363,11 +394,12 @@ export class Dispatch implements WorldSystem {
     const now = this.nowMs(), lead = c.lead === m.key || !c.inc;
     const left = (untilMs: number) => Math.max(0, Math.ceil((untilMs - now) / 1000));
     if (m.arrivedMs === null) return { id: c.id, stage: 'travel', lead, step: c.type === 'traffic' ? 'Drive to the back of the queue' : 'Drive to the scene', progress: 0, leftS: left(m.dueMs) };
+    const actBy = Math.min(m.arrivedMs + DISPATCH.idleS * 1000, m.actByMs);
     if (c.type === 'traffic') {
       return { id: c.id, stage: 'hold', lead, step: 'Hold behind the queue with your lights on until it clears', progress: Math.min(1, m.workMs / (DISPATCH.manageS * 1000)), leftS: 0 };
     }
     if (m.acted) return { id: c.id, stage: 'hold', lead, step: c.type === 'collision' ? 'Scene secured. Stay until the lanes reopen' : 'Recovery is on its way. Stay until the ship is moved', progress: 1, leftS: 0 };
-    const bad = o && c.inc ? this.placed(c.inc, o) : null, idle = left(m.arrivedMs + DISPATCH.idleS * 1000);
+    const bad = o && c.inc ? this.placed(c.inc, o) : null, idle = left(actBy);
     if (c.type === 'collision') {
       return { id: c.id, stage: 'act', lead, step: bad ? `Secure the scene: ${bad}` : 'Securing the scene: hold here', progress: Math.min(1, m.workMs / (DISPATCH.secureS * 1000)), leftS: idle };
     }
