@@ -7,7 +7,8 @@
  *   the officer asking for the immobiliser and a roadblock the moment each is allowed;
  * - `none`: the officer who gave the order does not follow, and there is no roster: cameras only.
  * `npm run mp:escapes -- <first seed> <how many> [seconds wanted]`. `PURSUIT_TRY` (JSON) tries other tuning values, and
- * `PURSUIT_CASES` (comma list) runs only some cases.
+ * `PURSUIT_CASES` (comma list) runs only some cases. `PURSUIT_CAR` is the officer's vehicle and `PURSUIT_LEVEL` the
+ * wanted level the chase starts at.
  *
  * `npm run mp:escapes -- <first seed> <how many> [seconds] grid` records each chase once, with no escape possible, and
  * then scores a grid of tuning values on the recordings by the rule in `src/pursuit.ts`: the way to pick values without
@@ -92,7 +93,12 @@ function run(seed: number, mode: Case, horizon: number, record: Frame[] | undefi
   net.run(PURSUIT.warnS + 240 + horizon, 1 / 30, () => {
     const t = net.t, p = a.pursuits.suspect('s');
     if (!p) { end = a.pursuits.ended()[0]?.how ?? 'gone'; return true; }
-    if (p.state === 'wanted' && wantedAt < 0) wantedAt = t;
+    if (p.state === 'wanted' && wantedAt < 0) {
+      wantedAt = t;
+      // PURSUIT_LEVEL: the chase starts at this wanted level, as after earlier offences, to measure the help that level brings
+      const from = Number(process.env.PURSUIT_LEVEL ?? 1);
+      if (from > 1) (p as { offences: number }).offences += from - 1;
+    }
     if (wantedAt >= 0 && t - wantedAt >= horizon) return true;
     if (record && p.state === 'wanted') {
       const cam = a.sim.net.cameras.find((c) => c.seg === S.seg && wasSeg === S.seg && wasS < c.s && S.s >= c.s) ?? null;
