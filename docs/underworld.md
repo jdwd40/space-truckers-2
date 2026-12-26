@@ -2,7 +2,7 @@
 
 A trucker can take illegal jobs beside ordinary ones ([#63](https://github.com/jdwd40/space-truckers-2/issues/63)). An illegal job is a freight contract ([freight.md](freight.md)) with a private part. It is taken, loaded, delivered, cancelled and failed by the same calls, and settled by the same one-time events. The offers are in `src/underworld.ts`, a `WorldSystem` named `underworld`.
 
-This page covers the rules, the server and the wire. Nothing shows this work on screen yet. The solo game has none.
+This page covers the rules, the server, the wire and the screens. The solo game has none.
 
 ## Where it is offered
 
@@ -75,6 +75,17 @@ Additions only; the protocol version stays 1. Types are in `src/multiplayer/prot
 - `me.st.job.illegal`: the same, for the load being carried.
 - `me.underworld`: `{ standing, contacts: [{ id, name, station }] }`, on joining and then only when it changes. The client keeps the last one as `NetClient.underworld`.
 
+## On screen
+
+Words and page sizes are in `src/shadyview.ts`; the pages are drawn in `src/ui.ts`. Every illegal job carries a warning sign and the word ILLEGAL, never colour alone.
+
+- **Job board:** the legal rows are as they were. Under them one marked button says how many illegal jobs there are and the best pay. With no such work it shows the driver's standing, or nothing at standing 0.
+- **List** (tap the button, or I): each job's load, source, risk, run and pay, with a Review button, and above them the driver's standing and the contacts they have met. Nothing says that there are others.
+- **Review** (tap, or 1 to 4): pay, risk, true load, papers, run, and what delivery and failure do to standing. The cost of giving a job up is not shown, as no control gives one up yet. Only here can a job be taken, by its button or T. The button waits 0.7 s from when the page was drawn, by the browser's clock, so a second tap meant for the page before takes nothing. The job board waits as long after Back.
+- **Driving:** the job card marks the load and says what its papers declare.
+- Standing gained, and a contact who will now deal, are told once in a message.
+- A refreshed board updates the list. An open review stays while its offer stands on the same terms, and otherwise goes back to the list.
+
 ## Keeping it
 
 The seat keeps the standing and the whole job; the checkpoint keeps the offers and what was taken; the contracts table records legality `underworld`. After a restart a carried load is adopted as any contract is, with its private part from the seat, and the place its offer came from stays empty until the next draw. Worlds, seats and contracts from before this feature load as legal, and standing comes from the career. There is no database migration.
@@ -83,4 +94,5 @@ The seat keeps the standing and the whole job; the checkpoint keeps the offers a
 
 - `src/underworld.test.ts`: the three sources and their rewards, gating, papers, every ending for each kind of goods, legal loads left alone, restore.
 - `src/multiplayer/underworld.test.ts`: every byte sent to a second driver through an illegal run against the same run done legally, what a witness at the dock sees, offers not following from the seed, refusals, the legal market with the feature on and off, standing, confiscation, reconnects, restarts and old saves.
+- `src/shadyview.test.ts`: the words, no hint of an unmet contact, every page's fit on ten screen sizes, the wait before a job can be taken, and `illegal: true` on the wire.
 - `server/test/underworld.test.ts`: the real database, repeats, a rival outcome that comes late, and the server lost in transit and after delivery.

@@ -16,3 +16,10 @@ export interface BoardGate {
  */
 export const boardStillWanted = (gate: BoardGate | null): boolean =>
   !gate || (gate.mode !== 'title' && gate.authorityMode === 'board' && !gate.choosing);
+
+/** what a driver is told when a job they chose is not theirs after all, whatever the reason the server gave */
+export function refusedJob(code: string, why: string): string {
+  if (code === 'illegal') return /gone|not on offer/.test(why) ? 'That job has just gone. Here is what is left.' : `You could not take that job: ${why}`;
+  if (code === 'stale') return 'The connection was slow and your choice did not get through. Please choose again.';
+  return 'Your choice did not get through. Please choose again.';
+}

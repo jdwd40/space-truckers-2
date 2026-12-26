@@ -7,6 +7,8 @@ export interface BoardContent {
   stock: boolean;
   /** lines in the delivery box: 0 when nothing was just delivered */
   delivered: 0 | 1 | 2;
+  /** the button to illegal work stands in the footer (#63) */
+  shady?: boolean;
 }
 /** sizes in board units: multiply by the scale */
 export interface BoardLayout { narrow: boolean; u: number; rowH: number; headH: number; footH: number; sumH: number }
@@ -27,7 +29,7 @@ export function boardUnits(l: Omit<BoardLayout, 'u' | 'narrow'>, content: BoardC
  */
 export function boardLayout(W: number, H: number, hudScale: number, content: BoardContent): BoardLayout {
   const narrow = W < 640 && W < H;
-  const l = { rowH: narrow ? 124 : 98, headH: narrow ? 128 : 86, footH: 44, sumH: [0, 40, 60][content.delivered] };
+  const l = { rowH: narrow ? 124 : 98, headH: narrow ? 128 : 86, footH: content.shady ? 62 : 44, sumH: [0, 40, 60][content.delivered] };
   const u = narrow ? Math.max(0.8, Math.min(1.2, W / 430)) : hudScale;
   return { ...l, narrow, u: Math.min(u, (H - 2 * EDGE) / boardUnits(l, content)) };
 }
