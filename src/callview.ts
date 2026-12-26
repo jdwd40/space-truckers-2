@@ -22,7 +22,7 @@ export const awayText = (d: number | null): string => (d === null ? 'No way ther
 const short = (d: number | null): string => (d === null ? 'no way there' : far(d));
 /** who is on a call, the officer themselves as "you" */
 export function respondersText(c: CallView, me: string): string {
-  const names = c.responders.map((r) => (r.kind === 'officer' && r.name === me ? 'you' : r.name));
+  const names = c.responders.map((r) => (r.kind === 'officer' && r.name === me ? 'you' : r.kind === 'unit' ? r.name.replace(/^u(?=\d+$)/, 'Unit ') : r.name));
   return names.length ? names.join(', ') : 'nobody yet';
 }
 

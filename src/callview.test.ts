@@ -11,7 +11,7 @@ const call = (o: Partial<CallView> = {}): CallView => ({ id: 1, type: 'collision
 const mine = (o: Partial<CallMine> = {}): CallMine => ({ id: 1, stage: 'travel', lead: true, step: 'Drive to the scene', progress: 0, leftS: 95, ...o });
 
 describe('the list', () => {
-  const calls = [call({ responders: [{ kind: 'unit', name: 'Unit 3' }] }), call({ id: 2, type: 'stranded', priority: 2, road: 'Comet Way', responders: [{ kind: 'officer', name: 'ada' }] }), call({ id: 3, type: 'traffic', priority: 3 })];
+  const calls = [call({ responders: [{ kind: 'unit', name: 'u3' }] }), call({ id: 2, type: 'stranded', priority: 2, road: 'Comet Way', responders: [{ kind: 'officer', name: 'ada' }] }), call({ id: 3, type: 'traffic', priority: 3 })];
   it('gives each call its priority, distance, road and responders, in the order sent, and says which is yours', () => {
     const l = callList({ calls, mine: mine({ id: 2 }) }, 'ada', (c) => (c.id === 3 ? null : c.id * 4200));
     expect(l.title).toBe('Dispatch calls: 3');
