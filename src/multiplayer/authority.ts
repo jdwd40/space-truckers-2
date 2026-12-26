@@ -223,6 +223,7 @@ export class Authority {
       net, traffic: this.sim.traffic, crime: this.crime, officers: () => this.officers(),
       drivers: () => [...this.seats.values()].map((s) => ({ key: s.key, veh: s.driver.veh, road: !s.driver.held && s.driver.st.mode === 'drive' && s.driver.pstate !== 'docked', officer: !!s.driver.duty })),
       holdsSlot: (key) => this.holdsSlot(key),
+      onDuty: (key) => !!this.seats.get(key)?.driver.duty,
       evidence: (key, ship) => ({
         lookups: this.intel.lookupsOf(key).filter((l) => l.ship === ship).map((l) => ({ atMs: l.atMs, plate: l.plate })),
         sightings: this.intel.sightingsFor(key).filter((s) => s.pinned).map((s) => ({ ...s, desc: { ...s.desc } })),
