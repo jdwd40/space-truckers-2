@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { Network, Seg, LW, TAPER, Sign, SignPanel, Station, Services, PoliceHQ } from './network';
+import { Crossing, Network, Seg, LW, TAPER, Sign, SignPanel, Station, Services, PoliceHQ } from './network';
 import { edgeS } from './sim/dock';
 import { Pt, rand, clamp as clampV } from './geom';
 import type { Outposts } from './outposts';
@@ -730,6 +730,50 @@ function drawPoliceHQ(scene: Phaser.Scene, hq: PoliceHQ, add: (obj: Phaser.GameO
   add(g, { x0: cx - 500, y0: cy - 500, x1: cx + 500, y1: cy + 500 }, { x0: -W / 2 - 14, y0: -H / 2 - 12, x1: W / 2 + 14, y1: H / 2 + 14 }, BAKE.decor);
 }
 
+/** radius of the rounded kerb where a level junction's two roads meet */
+export const JUNCTION_R = 60;
+
+/** a level junction's box: its centre, the unit vectors along the main road and the avenue, and its half size along each */
+export function junctionBox(c: Crossing) {
+  const a = { x: Math.cos(c.h), y: Math.sin(c.h) }, b = { x: -a.y, y: a.x };
+  const q = c.corners[2], halfA = Math.abs((q.x - c.x) * a.x + (q.y - c.y) * a.y), halfB = Math.abs((q.x - c.x) * b.x + (q.y - c.y) * b.y);
+  return { a, b, halfA, halfB, at: (u: number, w: number) => ({ x: c.x + a.x * u + b.x * w, y: c.y + a.y * u + b.y * w }) };
+}
+
+/**
+ * A level junction, drawn as one flat surface that both roads run into (#127: a plain slab over the lane paint read as a
+ * bridge the truck then drove over): rounded kerbs at the four corners, the lane lines of every carriageway carried
+ * faintly through, and a yellow hatch in the middle. No line is drawn across either road here.
+ */
+export function drawJunction(g: G, c: Crossing) {
+  const { halfA, halfB, at } = junctionBox(c), R = JUNCTION_R;
+  const poly = (pts: Pt[]) => g.fillPoints(pts.map((p) => new Phaser.Geom.Point(p.x, p.y)), true);
+  g.fillStyle(ASPH, 1); poly(c.corners);
+  for (const i of [-1, 1]) for (const j of [-1, 1]) {
+    // the kerb's arc, from the avenue's edge round to the main road's
+    const arc = Array.from({ length: 9 }, (_, k) => { const t = (k / 8) * (Math.PI / 2); return at(i * (halfA + R - R * Math.cos(t)), j * (halfB + R - R * Math.sin(t))); });
+    g.fillStyle(ASPH, 1); poly([at(i * halfA, j * halfB), ...arc]);
+    g.lineStyle(5, RIM, 1); g.strokePoints(arc as Phaser.Types.Math.Vector2Like[], false, false);
+  }
+  g.lineStyle(2, 0xffffff, 0.22);
+  for (const l of c.lights) {
+    const half = l.group === 0 ? halfA : halfB, mid = l.seg.path.nearest(c.x, c.y).s;
+    for (const lat of surfaceOf(l.seg).dividers) for (let s = mid - half; s < mid + half - 1; s += 36) {
+      const p = l.seg.path.at(s, lat), q = l.seg.path.at(Math.min(s + 16, mid + half), lat);
+      g.lineBetween(p.x, p.y, q.x, q.y);
+    }
+  }
+  // the yellow box: diagonals both ways, each cut to the box
+  const u = halfA - 10, w = halfB - 16;
+  g.lineStyle(2, 0xf2c94c, 0.4);
+  for (const slope of [1, -1]) for (let k = -(u + w) + 17; k < u + w; k += 34) {
+    const u0 = Math.max(-u, k - w), u1 = Math.min(u, k + w);
+    if (u1 <= u0) continue;
+    const p = at(u0, slope * (k - u0)), q = at(u1, slope * (k - u1));
+    g.lineBetween(p.x, p.y, q.x, q.y);
+  }
+}
+
 export function drawWorld(scene: Phaser.Scene, net: Network, layer: Phaser.GameObjects.Layer, baker: Baker, gantries: GantryItem[] = []): Cullable[] {
   const items: Cullable[] = [];
   // everything here is static, so it is handed to the baker: the Graphics itself never renders, an Image of it does.
@@ -756,8 +800,9 @@ export function drawWorld(scene: Phaser.Scene, net: Network, layer: Phaser.GameO
   }
   // crossings
   for (const c of net.crossings) {
-    const g = scene.add.graphics().setDepth(DEPTH.road(0));
-    g.fillStyle(ASPH, 1); g.fillPoints(c.corners.map((p) => new Phaser.Geom.Point(p.x, p.y)), true);
+    // just above the road chunks: they bake as they come into view, and one baked later would paint over the junction
+    const g = scene.add.graphics().setDepth(DEPTH.road(0) + 0.05);
+    drawJunction(g, c);
     // zebra hints at box edges
     g.lineStyle(3, 0xffffff, 0.75);
     for (const l of c.lights) {
@@ -767,7 +812,7 @@ export function drawWorld(scene: Phaser.Scene, net: Network, layer: Phaser.GameO
       const pole = seg.path.at(l.s, half + (seg.shoulder ? LW : 0) + 16);
       g.fillStyle(0x1c2130, 1); g.fillCircle(pole.x, pole.y, 9);
     }
-    add(g, { x0: c.x - 400, y0: c.y - 400, x1: c.x + 400, y1: c.y + 400 }, bboxOf(c.corners, 90), BAKE.road);
+    add(g, { x0: c.x - 400, y0: c.y - 400, x1: c.x + 400, y1: c.y + 400 }, bboxOf(c.corners, 90 + JUNCTION_R), BAKE.road);
   }
   // services decor
   for (const sv of net.services) {
