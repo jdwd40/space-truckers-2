@@ -1,6 +1,6 @@
 import { boardLayout } from './boardlayout';
 import { CARD_EXTRA, MARK, REVIEW, TAKE_DELAY, cardLine, listLayout, mayTake, reviewLayout, reviewLines, riskText, sourceText, standingLine, standingNews, stripText } from './shadyview';
-import { GIVE_UP_KEY, GIVE_YES_KEY, giveRow, giveTextWidth, giveUpBox, giveUpLines } from './giveup';
+import { giveBarred, GIVE_UP_KEY, GIVE_YES_KEY, giveRow, giveTextWidth, giveUpBox, giveUpLines } from './giveup';
 import type { UnderworldRec } from './multiplayer/protocol';
 import { backupButton, backupLine } from './sim/backup';
 import { ANSWER_MS, CHECK_KEY, INTEL_KEY, NEWS_MS, answerLines, descText } from './intelview';
@@ -8,7 +8,7 @@ import { END_GUARD_MS, FOLLOW_KEY, NEXT_SHIP_KEY, PLACE_KEYS, SHIP_CHOICES, STOP
 import { INSPECT_CHOICES, INSPECT_KEY, arrestAsk, arrestCost, choiceFace, choiceLive, driverCard, pagesOf, recordCard, recordLayout, takeOverCard, type InspectChoice } from './inspectview';
 import type { OfficerInspection } from './sim/inspection';
 import { SURRENDER_KEY, endedStrip, ownPursuit, ownWarning, pursuitStrip, suspectCard, wantedList, warningCard, chaseCard, pursuitNear, type PursuitCard } from './pursuitview';
-import { SUPPORT_KEY, supportFace } from './supportview';
+import { SUPPORT_KEY, SUPPORT_W, supportFace } from './supportview';
 import { SUPPORT_DOS, type SupportDo } from './sim/pursuit';
 import { ASSIST_KEY, CALL_KEY, CALL_NEWS_MS, HANDBACK_KEY, canAssist, mineStrip, newsStrip, sceneCard, waitingStrip, type SceneButton } from './callview';
 import { LOOKUP, type Registration } from './sim/sightings';
@@ -234,7 +234,9 @@ export class UIScene extends Phaser.Scene {
   private openSectorMap() { if (!this.modal && this.world.openSectorMap()) sfx.click(); }
   private toggleMute() { G.muted = !G.muted; sfx.setMuted(G.muted); this.last.mute = ''; if (G.muted) radio.cancelSpeech(); }
   // ------------------------------------------------------------------ giving up a job (#104)
-  private mayGiveUp(): boolean { return !!this.world.mp && !!G.job && G.mode === 'drive' && !this.modal && !this.quoteOpen && !this.world.sectorOpen; }
+  /** why the job cannot be given up now, in the job card's words; null when it can */
+  private get giveBar() { return giveBarred(!!this.suspect, openStop(this.world.stop)); }
+  private mayGiveUp(): boolean { return !!this.world.mp && !!G.job && !this.giveBar && G.mode === 'drive' && !this.modal && !this.quoteOpen && !this.world.sectorOpen; }
   private askGiveUp() {
     const job = G.job;
     if (this.giveAsk || !job || !this.mayGiveUp()) return;
@@ -832,7 +834,7 @@ export class UIScene extends Phaser.Scene {
     const words = cardWords(card).map((x, i, all) => this.txt(0, 0, x, 13, i === 0 ? '#ffffff' : i === all.length - 1 && card.clock ? '#ffe27a' : x.startsWith('EVIDENCE') ? '#ffd27a' : '#cfe6ff', i === 0 || (i === all.length - 1 && !!card.clock) || x.startsWith('EVIDENCE')).setFontSize(i === 0 ? size + 3 : size).setLineSpacing(1));
     let shown = words, box: Rect, at: { x: number; y: number }, buttons: { q: Rect; label: string; run: () => void; end: boolean; dim?: boolean }[] = [];
     if (plain) {
-      const l = recordLayout(W, H, this.u, b, plain.acts.length), high = () => words.reduce((h, x) => h + x.setWordWrapWidth(l.width).height + 3, plain.bar === null ? -3 : 6);
+      const l = recordLayout(W, H, this.u, b, plain.acts.length, card === chase && chase?.asks ? SUPPORT_W : undefined), high = () => words.reduce((h, x) => h + x.setWordWrapWidth(l.width).height + 3, plain.bar === null ? -3 : 6);
       for (let px = size; high() > l.room && px > 10;) { px--; for (const x of words) x.setFontSize(px); }
       box = l.box(high()); at = { x: box.x + 8, y: box.y + 8 };
       buttons = l.buttons(box).map((q, i) => {
@@ -912,7 +914,7 @@ export class UIScene extends Phaser.Scene {
   }
   private chaseActs(c: PursuitCard, letters: boolean): CardAct[] {
     const on = (label: string, k: string) => (letters ? `${label}  ${k.toUpperCase()}` : label);
-    if (c.asks) return c.asks.away ? [] : SUPPORT_DOS.map((x) => { const f = supportFace(x, c.asks!.support), [name, how] = f.label.split('\n'); return { label: `${name}\n${on(how, SUPPORT_KEY[x])}`, live: f.live, run: () => this.askSupport(x) }; });
+    if (c.asks) return c.asks.away ? [] : SUPPORT_DOS.map((x) => { const f = supportFace(x, c.asks!.support), [name, how] = f.label.split('\n'); return { label: `${on(name, SUPPORT_KEY[x])}\n${how}`, live: f.live, run: () => this.askSupport(x) }; });
     return c.button === 'surrender' ? [{ label: on('Give yourself up', SURRENDER_KEY), live: c.live, run: () => this.surrender() }] : c.button === 'callOff' ? [{ label: on('Call off', STOP_KEY), live: c.live, run: () => this.callOff() }] : [];
   }
   private pursuitSeen = '';
@@ -1295,7 +1297,7 @@ export class UIScene extends Phaser.Scene {
     // job card
     const job = G.job;
     const fav = w.favours ? w.favours.hud() : '';
-    const jkey = (job ? `${job.id}:${job.stage}:${Math.floor(job.elapsed)}:${Math.round(w.remain / 100)}` : 'none') + '|' + fav;
+    const jkey = (job ? `${job.id}:${job.stage}:${Math.floor(job.elapsed)}:${Math.round(w.remain / 100)}` : 'none') + '|' + fav + '|' + (this.giveBar ?? '');
     this.watchShift();
     if ((duty || this.over) && w.mp) this.drawDutyCard();
     else if (this.last.job !== jkey) {
@@ -1304,9 +1306,10 @@ export class UIScene extends Phaser.Scene {
       // an illegal load says so, and what its papers say (#63); a favour then takes the bonus line's place
       const shady = job?.illegal, give = job && w.mp ? giveRow(u) : 0, h = (job ? 104 : 54) * u + (shady ? CARD_EXTRA * u : fav ? 22 * u : 0) + give;
       this.giveT.setVisible(!!give);
-      this.giveZ.input!.enabled = !!give;
+      const bar = this.giveBar;
+      this.giveZ.input!.enabled = !!give && !bar;
       if (give) {
-        this.giveT.setText(patrolCompact(this.scale.width, this.scale.height) ? '✕ Tap to give up' : `✕ Give up job  (${GIVE_UP_KEY.toUpperCase()})`);
+        this.giveT.setColor(bar ? '#a9bbe6' : '#ffb4a0').setText(bar ?? (patrolCompact(this.scale.width, this.scale.height) ? '✕ Tap to give up' : `✕ Give up job  (${GIVE_UP_KEY.toUpperCase()})`));
         this.giveT.setY(94 * u + h - give);
         this.giveZ.setSize(300 * u, h); this.giveZ.input!.hitArea.setSize(300 * u, h);
       }

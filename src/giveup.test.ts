@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { giveRow, giveUpBox, giveUpLines } from './giveup';
+import { giveBarred, giveRow, giveUpBox, giveUpLines } from './giveup';
 import { rigArea, TOUCH_MIN, type Rect } from './patrolhud';
 import type { Job } from './sim/rules';
 
@@ -7,6 +7,11 @@ const job = (stage: Job['stage'], illegal = false) => ({ stage, ...(illegal && {
 const apart = (a: Rect, b: Rect) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
 
 describe('giving up a job (#104)', () => {
+  it('is not offered while wanted or during a stop, and the card says why in its one row', () => {
+    expect(giveBarred(false, false)).toBeNull();
+    expect(giveBarred(true, false)).toMatch(/while wanted/);
+    expect(giveBarred(false, true)).toMatch(/during a stop/);
+  });
   it('says what it costs before loading and after', () => {
     expect(giveUpLines(job('pickup'), 0).join(' ')).toMatch(/stay at the depot.*costs no money.*not affected/);
     expect(giveUpLines(job('deliver'), 0).join(' ')).toMatch(/written off/);

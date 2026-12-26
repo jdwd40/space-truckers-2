@@ -92,8 +92,8 @@ export function pagesOf(heights: readonly number[], room: number, gap = 3): numb
  * The card of a stopped vehicle, over the sat-nav banner: `n` buttons at the right of a wide one, or side by side under
  * the words of a narrow one, which grows upwards. `room` is the height left for the words, the title among them.
  */
-export function recordLayout(W: number, H: number, u: number, banner: Rect, n: number): { width: number; room: number; box: (textH: number) => Rect; buttons: (box: Rect) => Rect[] } {
-  const pad = 8, gap = 4, wide = banner.w >= 260, bw = wide ? 84 : (banner.w - 2 * pad - (n - 1) * gap) / Math.max(1, n), end = banner.y + banner.h;
+export function recordLayout(W: number, H: number, u: number, banner: Rect, n: number, side = 84): { width: number; room: number; box: (textH: number) => Rect; buttons: (box: Rect) => Rect[] } {
+  const pad = 8, gap = 4, wide = banner.w >= 260, bw = wide ? side : (banner.w - 2 * pad - (n - 1) * gap) / Math.max(1, n), end = banner.y + banner.h;
   const col = n * TOUCH_MIN + (n - 1) * gap, under = !wide && n ? TOUCH_MIN + gap : 0;
   const most = W < H * 0.8 ? banner.h : Math.max(end - 200 * u, 126);
   return {

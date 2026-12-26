@@ -44,6 +44,8 @@ export function shortWhy(why: string): string {
   for (const [has, says] of [['Heavy response', 'from level 4'], ['Interceptor', 'wrong car'], ['wanted level 3', 'from level 3'], ['has been used', 'used already'], ['get closer', 'get closer'], ['no room', 'no room ahead'], ['away', 'driver away']]) if (why.includes(has)) return says;
   return 'not now';
 }
+/** how wide a support button is beside the words: its lines are longer than those of the other cards */
+export const SUPPORT_W = 104;
 /** a button for `what`: its two lines, and whether it can be asked for now */
 export function supportFace(what: SupportDo, s: SupportView | undefined): { label: string; live: boolean } {
   const b = s?.roadblock, i = s?.immobiliser, why = s?.can ? s.can[what] : 'not now';

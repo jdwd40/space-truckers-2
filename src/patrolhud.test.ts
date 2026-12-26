@@ -13,6 +13,7 @@ import { driveBarLayout, uprightPhone } from './drivebar';
 import { G } from './state';
 import { PATROL_MOVES } from './sim/patrol';
 import type { BackupRec, BackupState } from './sim/backup';
+import { SUPPORT_W } from './supportview';
 import { MOVE_KEY, MOVE_LABEL, PATROL_HELP, TOGGLE_WAIT_MS, askBackup, backupFace, TOUCH_MIN, moveDimmed, patrolCompact, patrolKey, patrolPhoneLayout, patrolStatus, rigArea, type Rect } from './patrolhud';
 import { SHIP_CHOICES, choiceGrid, shipChoiceLayout, stopCardLayout } from './stopview';
 import { recordLayout } from './inspectview';
@@ -137,8 +138,8 @@ describe('the patrol controls on a phone', () => {
 
   it.each([...sizes, [1280, 720], [1024, 768], [768, 1024]] as [number, number][])('at %i by %i: the record of an inspection is on screen, with its buttons a finger wide and clear of the words, the car and the controls', (W, H) => {
     const { banner, controls, L } = hud(W, H), u = Math.max(0.55, Math.min(1.6, Math.min(W / 1280, H / 720)));
-    for (const n of [1, 2]) {
-      const l = recordLayout(W, H, u, banner, n);
+    for (const [n, side] of [[1], [2], [2, SUPPORT_W]]) {
+      const l = recordLayout(W, H, u, banner, n, side);
       // a title and two lines of a small text at the least
       expect(l.room).toBeGreaterThanOrEqual(46);
       // and with one button four rows of 10 px type, 12 high and 3 apart: the wanted card (#69), whose last row fell behind it
