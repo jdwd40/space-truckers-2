@@ -193,6 +193,17 @@ describe('the checks', () => {
     expect(drawn).toBe(1);
   }, 120_000);
 
+  it('no figure on an AI ship’s papers is found on short ones only', () => {
+    const w = world(), honest = new Set<string>(), short = new Set<string>();
+    for (let i = 0; i < 6000; i++) {
+      const v = w.a.sim.traffic.add((['van', 'rig', 'tanker', 'long', 'train'] as const)[i % 5], w.seg, 1000, 0, 200), id = w.a.crime.identityOf(v)!;
+      if (!id.guilty) honest.add(`${v.type} ${id.manifest.qty}`); else if (id.short) short.add(`${v.type} ${id.manifest.qty}`);
+      v.dead = true; w.seg.veh = w.seg.veh.filter((x) => x !== v); w.a.sim.traffic.vs = w.a.sim.traffic.vs.filter((x) => x !== v);
+    }
+    expect(short.size).toBeGreaterThan(5);
+    expect([...short].filter((q) => !honest.has(q))).toEqual([]);
+  });
+
   it('a human’s load: what the papers say, and what is found', () => {
     const illicit = (o: object) => ({ illicit: { source: 'market', goods: 'contraband', risk: 2, contact: null, truth: PERMITS, declared: { label: 'Gold', qty: 5 }, manifest: 'forged', compartment: false, gain: 4, lose: 5, cancel: 1, ...o } }) as unknown as Partial<Contract>;
     const run = (c: Partial<Contract> | null) => {
