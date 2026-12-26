@@ -64,14 +64,14 @@ Incidents are not saved and go when the world sleeps, so open calls go with them
 
 | value | meaning | start |
 | --- | --- | --- |
-| `near`, `secureS` | where and how long to stand to secure | 250, 6 s |
+| `near`, `secureS` | where and how long to stand to secure (half as long in a [heavy response](careers.md) vehicle) | 250, 6 s |
 | `arrive` | this close is having arrived | 600 |
 | `slackS` | the officer may be this much later than the world's police and still take the scene | 60 s |
 | `lateMul`, `lateAddS` | time to arrive from the route time | 1.5, 30 s |
 | `idleS`, `awayS` | at the scene without acting; away after acting | 45 s, 10 s |
 | `queueShips`, `queueV`, `queueBack`, `queueS` | what a queue is | 4, 120, 1500, 12 s |
 | `clearShips`, `clearS` | when it has cleared | 2, 20 s |
-| `manageBack`, `manageV`, `manageS` | managing: where, how slow, how long for credit | 3500, 10, 30 s |
+| `manageBack`, `manageV`, `manageS` | managing: where, how slow, how long for credit (half as long in a heavy response vehicle) | 3500, 10, 30 s |
 | `warn` | early move-over distance while managed | 3500 |
 | `againS` | no new queue call for a closure this soon | 300 s |
 
