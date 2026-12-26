@@ -54,6 +54,16 @@ export const STOP = {
   driveOff: 150,
   plainDelayS: 3,
   closedKept: 50,
+  /** refusals are kept apart from other ended stops, so cancelled orders cannot push them out (#67 to #69 rely on them) */
+  refusedKept: 200,
+  /** an officer's next order comes no sooner than this after their last */
+  againS: 3,
+  /** traffic this close ahead holding the driver under the pace the clock assumed: the clock stands still */
+  trafficGap: 250,
+  /** a place passed faster than this is passed, whatever the lane */
+  passV: 60,
+  /** told to follow, a driver slower than this while the patrol car pulls away has dropped back */
+  followMin: 100,
   /** how long a stop that has ended is still shown to both parties */
   shownS: 6,
 } as const;
@@ -80,6 +90,10 @@ export interface StopRecord {
   absentMs: number;
   /** the clock ran while the vehicle passed its stopping place: there was a real chance to stop */
   chance: boolean;
+  /** the speed the clock assumed on the way to the place */
+  paceV: number;
+  /** told to follow: the road the patrol car was on when it was last in front and in reach; null until it has been */
+  led: string | null;
   /** where the vehicle came to rest */
   restS: number | null;
   /** the vehicle's plate, when the officer had looked it up (#65) before the order; an ordinary ship's plate is kept nowhere else */
@@ -99,6 +113,8 @@ export interface StopWorld {
   drivers(): StopDriver[];
   /** whether `key` still has a place in the world: connected, or away within the grace period */
   holdsSlot(key: string): boolean;
+  /** whether `key` is on a patrol shift, connected or not */
+  onDuty(key: string): boolean;
   /** officer `key`'s lookups of ship `ship` and their pinned sightings */
   evidence(key: string, ship: number): StopRecord['evidence'];
 }
@@ -135,6 +151,8 @@ export class Stops implements WorldSystem {
     if (!o || !o.road) return 'the patrol car is not on the road';
     if (!o.veh.beacons) return 'put your lights on first';
     if (this.open.some((r) => r.officer === officerKey)) return 'you already have a vehicle stopped';
+    const now = this.nowMs(), last = this.ordered.get(officerKey);
+    if (last !== undefined && now - last < STOP.againS * 1000) return 'wait a moment before ordering again';
     const t = this.world.traffic.vs.find((v) => v.id === shipId && !v.dead);
     if (!t || t === o.veh) return 'no such vehicle';
     const bad = this.unfit(o.veh, t);
@@ -146,13 +164,15 @@ export class Stops implements WorldSystem {
       if (choice === undefined || !options[choice]) return 'that stopping place cannot be used';
       place = options[choice];
     } else if (dir === 'nearest') place = this.places(t)[0] ?? null;
-    const now = this.nowMs();
+    this.ordered.set(officerKey, now);
+    // a ship that refused before is engaged afresh: its old engagement no longer runs out under this stop
+    this.loose = this.loose.filter((l) => l.ship !== t);
     const driver = t.isPlayer ? this.world.drivers().find((d) => d.veh === t)! : null;
     const target: Target = driver ? { kind: 'driver', key: driver.key } : { kind: 'ai', ship: t.id, key: this.world.crime.know(t) };
     if (!driver) { if (!this.world.traffic.durableOf(t)) this.world.traffic.pin(t, 'case'); this.held.set(t.id, t); }
     const r: StopRecord = {
       id: this.next++, officer: officerKey, target, dir, place, state: 'ordered', why: '',
-      orderedMs: now, decidedMs: null, stoppedMs: null, endedMs: null, leftMs: 0, waiting: false, heldMs: 0, absentMs: 0, chance: false, restS: null,
+      orderedMs: now, decidedMs: null, stoppedMs: null, endedMs: null, leftMs: 0, waiting: false, heldMs: 0, absentMs: 0, chance: false, paceV: 60, led: null, restS: null,
       plate: null, evidence: this.world.evidence(officerKey, t.id),
     };
     r.plate = r.evidence.lookups[0]?.plate ?? null;
@@ -257,7 +277,8 @@ export class Stops implements WorldSystem {
     if (r.dir === 'follow') { r.leftMs = STOP.followS * 1000; return; }
     if (!r.place) { r.leftMs = 0; return; }
     const d = this.along(v, this.world.net.segs[r.place.seg], r.place.s0) ?? 0, a = v.trailers.length ? STOP.brakeLoaded : STOP.brake;
-    r.leftMs = Math.round((STOP.react + d / Math.max(60, STOP.pace * v.v) + v.v / a + STOP.margin) * 1000);
+    r.paceV = Math.max(60, STOP.pace * v.v);
+    r.leftMs = Math.round((STOP.react + d / r.paceV + v.v / a + STOP.margin) * 1000);
   }
 
   // ---------- every tick ----------
@@ -275,6 +296,8 @@ export class Stops implements WorldSystem {
       if (!this.world.holdsSlot(r.officer)) { this.close(r, 'cancelled', 'the officer left'); continue; }
       if (r.target.kind === 'driver' && !this.world.holdsSlot(r.target.key)) { this.close(r, 'cancelled', 'the driver left'); continue; }
       if (r.target.kind === 'driver' && d?.officer) { this.close(r, 'cancelled', 'the driver went on duty'); continue; }
+      // an officer who has ended the shift can no longer end the stop: it ends with the shift
+      if (!this.world.onDuty(r.officer)) { this.close(r, r.state === 'stopped' ? 'released' : 'cancelled', 'the officer went off duty'); continue; }
       if (!t || t.dead) { this.close(r, 'cancelled', 'the vehicle is gone'); continue; }
       // somebody is away for now (disconnected within the grace period, or their rig is held): everything waits
       const away = !o || (r.target.kind === 'driver' && !d!.road);
@@ -310,9 +333,11 @@ export class Stops implements WorldSystem {
   }
 
   /** a queue, a slip road or a junction the vehicle is already in: it may finish that first */
-  private busy(v: Veh): string | null {
+  private busy(v: Veh, paceV = 0): string | null {
+    if (v.state !== 'drive') return 'stopped by a crash or breakdown';
     if (v.seg.kind !== 'motorway') return 'finishing the slip road';
     if (v.v < STOP.queueV && v.leadGap < STOP.queueGap && !offRunning(v)) return 'held up in a queue';
+    if (v.v < paceV && v.leadGap < STOP.trafficGap && !offRunning(v)) return SLOWED;
     return null;
   }
 
@@ -348,10 +373,19 @@ export class Stops implements WorldSystem {
       const lead = officer.v <= STOP.rest && offRunning(officer);
       if (lead && this.atRest(v, null) && Math.hypot(officer.x - v.x, officer.y - v.y) < STOP.followAhead) return this.stopped(r, v);
       const gap = this.gapBehind(v, officer), busy = this.busy(v);
-      const apart = gap === null ? !this.sameWay(v, officer) : gap > STOP.followGap || gap < -STOP.followAhead;
+      // nobody can follow a car that is behind them: the clock only ever runs once the patrol car has been in front
+      // and in reach, and then only while the gap is the driver's doing
+      const inReach = gap !== null && gap > 0 && gap < STOP.followGap;
+      if (inReach) r.led = officer.seg.road;
       if (busy) return this.wait(r, busy);
       this.go(r);
-      if (!apart) { r.leftMs = STOP.followS * 1000; return; }
+      let fault = false;
+      if (r.led !== null && !inReach) {
+        if (gap === null) fault = !this.sameWay(v, officer) && officer.seg.road === r.led && v.seg.road !== r.led; // turned off
+        else if (gap <= 0) fault = gap < -STOP.followAhead && v.v > officer.v + 20; // drove on past it and away
+        else fault = v.v < STOP.followMin && officer.v > v.v + 20; // dropped back while it went on
+      }
+      if (!fault) { r.leftMs = STOP.followS * 1000; return; }
       r.leftMs -= ms;
       if (r.leftMs <= 0) this.close(r, 'refused', 'did not follow the patrol car');
       return;
@@ -360,16 +394,18 @@ export class Stops implements WorldSystem {
     if (r.place && !this.usable(r.place, v)) {
       // past it, or it is no longer safe: only a driver who had the chance and drove on has refused
       const seg = this.world.net.segs[r.place.seg], past = this.along(v, seg, r.place.s1) === null;
-      if (past && r.chance && !offRunning(v)) return this.close(r, 'refused', 'drove past the stopping place');
+      // (on the shoulder too, when it was passed at speed: a driver running along the shoulder has not stopped)
+      if (past && r.chance && (!offRunning(v) || v.v > STOP.passV)) return this.close(r, 'refused', 'drove past the stopping place');
       this.replace(r, v);
     }
     if (!r.place) { r.place = this.places(v)[0] ?? null; if (r.place) { this.allow(r, v); this.v++; } else return this.wait(r, 'no safe place to stop yet'); }
-    const busy = this.busy(v);
+    const busy = this.busy(v, r.paceV);
+    const seg = this.world.net.segs[r.place.seg], d0 = this.along(v, seg, r.place.s0);
+    // its start is behind and its end still ahead: the vehicle is alongside the place. Slow traffic stops the clock
+    // but not this: the shoulder is beside them all the same
+    if ((d0 === null || d0 <= 0) && (!busy || busy === SLOWED)) r.chance = true;
     if (busy) return this.wait(r, busy);
     this.go(r);
-    const seg = this.world.net.segs[r.place.seg], d0 = this.along(v, seg, r.place.s0);
-    // (its start is behind and its end still ahead: the vehicle is alongside it with the clock running)
-    if (d0 === null || d0 <= 0) r.chance = true;
     r.leftMs -= ms;
     if (r.leftMs <= 0) this.close(r, 'refused', 'did not stop in time');
   }
@@ -404,6 +440,8 @@ export class Stops implements WorldSystem {
     const crime = this.world.crime, id = crime.identityOf(v);
     // no lay-by visit of its own while it is under an order
     if (v.wantLayby && v.state === 'drive' && r.place?.kind !== 'layby') v.wantLayby = null;
+    // (the clock shown for an AI driver counts down; nothing hangs on it)
+    if (!r.waiting) r.leftMs = Math.max(0, r.leftMs - ms);
     if (r.state === 'ordered') {
       // the same wait for a guilty driver as for an innocent one of the same temper
       const delay = id ? crime.decide(v, { police: 1, exits: 0, traffic: 0 })!.delayS : STOP.plainDelayS;
@@ -431,8 +469,9 @@ export class Stops implements WorldSystem {
         if (v.state !== 'drive') return;
         // keep behind the patrol car and go where it goes
         v.stopAt = gap !== null && gap > 0 && officer.seg === v.seg ? Math.max(v.s, officer.s - officer.totLen - STOP.behind) : null;
-        this.followT -= ms;
-        if (this.followT <= 0) { this.followT = 1000; v.target = { seg: officer.seg, s: officer.s }; this.world.traffic.reroute(v); }
+        const due = (this.followT.get(r.id) ?? 0) - ms;
+        this.followT.set(r.id, due <= 0 ? 1000 : due);
+        if (due <= 0) { v.target = { seg: officer.seg, s: officer.s }; this.world.traffic.reroute(v); }
         return;
       }
     }
@@ -456,7 +495,10 @@ export class Stops implements WorldSystem {
       v.stopAt = Math.min(r.place.s1 - 40, Math.max(v.s + 250, r.place.s0 + 200));
     }
   }
-  private followT = 0;
+  /** per stop: until the ship told to follow is next pointed at its patrol car */
+  private followT = new Map<number, number>();
+  /** when each officer last gave an order */
+  private ordered = new Map<string, number>();
 
   /** a stopped vehicle stays put; a human who drives off has refused */
   private hold(r: StopRecord, v: Veh): void {
@@ -491,7 +533,8 @@ export class Stops implements WorldSystem {
     }
     this.open = this.open.filter((x) => x !== r);
     this.closed.unshift(r);
-    this.closed.length = Math.min(this.closed.length, STOP.closedKept);
+    this.followT.delete(r.id);
+    this.closed = trimmed(this.closed);
     this.v++;
   }
 
@@ -565,7 +608,7 @@ export class Stops implements WorldSystem {
     this.open = []; this.closed = []; this.held.clear(); this.loose = [];
     if (!d || d.v !== STOPS_VERSION) return;
     this.next = Math.max(1, Number(d.next) || 1);
-    this.closed = (d.closed ?? []).filter(valid).slice(0, STOP.closedKept);
+    this.closed = trimmed((d.closed ?? []).filter(valid));
     const now = this.nowMs();
     for (const r of (d.open ?? []).filter(valid)) {
       if (r.target.kind === 'driver') { r.waiting = true; r.why = 'the server restarted'; this.open.push(r); continue; }
@@ -578,3 +621,11 @@ export class Stops implements WorldSystem {
 }
 
 const valid = (r: StopRecord) => !!r && typeof r.id === 'number' && typeof r.officer === 'string' && !!r.target && typeof r.state === 'string';
+
+const SLOWED = 'slowed by traffic';
+
+/** ended stops, newest first, cut to what is kept: refusals counted apart from the rest */
+function trimmed(list: StopRecord[]): StopRecord[] {
+  let refused = 0, other = 0;
+  return list.filter((r) => (r.state === 'refused' ? ++refused <= STOP.refusedKept : ++other <= STOP.closedKept));
+}

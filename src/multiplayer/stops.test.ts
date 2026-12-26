@@ -539,6 +539,121 @@ describe('ending, leaving and coming back', () => {
   }, 180_000);
 });
 
+describe('review corrections', () => {
+  it('a driver slowed by traffic, or stopped by a crash, is not refused when the clock would have run out', () => {
+    const w = world();
+    cruising(w);
+    // slow traffic in every lane just ahead: the place is further off than the clock allows at that pace
+    const slow = [0, 1, 2].map((l) => { const o = npc(w.a.sim, w.seg, w.B.s + 150, l, 'long', 20); o.vDes = 20; return o; });
+    expect(send(w, w.ca, { k: 'stop', ship: w.B.id, dir: 'nearest' })).toBe(true);
+    const allowed = rec(w).leftMs / 1000;
+    w.net.run(allowed + 8, 1 / 30, () => { tail(w, w.B)(); w.bob.driver.st.speedSet = 2; });
+    expect(slow.every((o) => !o.dead)).toBe(true);
+    expect(rec(w).state).toBe('ordered');
+    expect(w.cb.stop).toMatchObject({ wait: 'slowed by traffic' });
+    // the shoulder is beside them all the same: they pull onto it and have stopped
+    expect(runUntil(w, 30, () => rec(w).state === 'stopped', () => pullOver(w))).toBe(true);
+
+    const x = world();
+    cruising(x);
+    expect(send(x, x.ca, { k: 'stop', ship: x.B.id, dir: 'nearest' })).toBe(true);
+    x.net.run(60, 1 / 30, () => { x.B.state = 'crashed'; x.B.v = 0; put(x.ada.driver, x.seg, x.B.s - 200, 1, 0, 0); });
+    expect(rec(x)).toMatchObject({ state: 'ordered', waiting: true });
+  }, 240_000);
+
+  it('Follow Me: an officer who never gets in front cannot cause a refusal', () => {
+    const w = world();
+    cruising(w);
+    expect(send(w, w.ca, { k: 'stop', ship: w.B.id, dir: 'follow' })).toBe(true);
+    // the officer just brakes; the driver carries on, then slows to a crawl
+    w.ada.driver.st.braking = true; w.ada.driver.st.speedSet = 0;
+    w.net.run(20);
+    w.bob.driver.st.speedSet = 1;
+    w.net.run(60);
+    expect(rec(w)).toMatchObject({ state: 'ordered', led: null });
+  }, 120_000);
+
+  it('a stop ends when its officer goes off duty', () => {
+    const w = world();
+    cruising(w);
+    expect(send(w, w.ca, { k: 'stop', ship: w.B.id, dir: 'nearest' })).toBe(true);
+    expect(runUntil(w, 60, () => rec(w).state === 'stopped', () => { tail(w, w.B)(); pullOver(w); })).toBe(true);
+    w.ada.driver.endDuty();
+    w.net.run(0.5);
+    expect(rec(w)).toMatchObject({ state: 'released', why: 'the officer went off duty' });
+    expect(w.cb.stop).toMatchObject({ state: 'released' });
+    expect(w.a.stops.openFor('b1')).toBeNull();
+  }, 120_000);
+
+  it('a driver who runs along the shoulder past the stopping place has refused', () => {
+    const w = world();
+    cruising(w);
+    expect(send(w, w.ca, { k: 'stop', ship: w.B.id, dir: 'nearest' })).toBe(true);
+    const place = rec(w).place!;
+    expect(runUntil(w, 60, () => rec(w).state !== 'ordered' && rec(w).state !== 'complying', () => {
+      tail(w, w.B)();
+      if (w.B.lane < w.seg.lanes && w.B.pend === null) w.bob.driver.laneChange(1);
+    })).toBe(true);
+    expect(rec(w)).toMatchObject({ state: 'refused', why: 'drove past the stopping place' });
+    expect(w.B.s).toBeLessThan(place.s1 + 300);
+  }, 120_000);
+
+  it('two officers leading AI ships: both ships are steered after their own patrol car', () => {
+    const w = world({ two: true });
+    const t1 = target(w, { personality: 'nervous' }, w.A.s + 250, 1), t2 = target(w, { personality: 'nervous' }, w.cy!.driver.veh.s + 250, 2);
+    expect(w.a.stops.order('a1', t1.id, 'follow')).toBeNull();
+    expect(w.a.stops.order('c1', t2.id, 'follow')).toBeNull();
+    w.net.run(5);
+    put(w.ada.driver, w.seg, t1.s + 300, 1, 200, 3); put(w.cy!.driver, w.seg, t2.s + 300, 2, 200, 3);
+    let n1 = 0, n2 = 0;
+    w.net.run(10, 1 / 30, () => { if (t1.target) { n1++; t1.target = null; } if (t2.target) { n2++; t2.target = null; } });
+    expect(n1).toBeGreaterThan(5); expect(n2).toBeGreaterThan(5);
+  }, 120_000);
+
+  it('a ship that refused and is ordered again stays engaged through the second stop', () => {
+    const w = world();
+    const t = target(w, { personality: 'reckless', nerve: 0.2, guilty: true, hidden: { label: 'Blank permits ×3', qty: 3 }, value: 2500 });
+    expect(send(w, w.ca, { k: 'stop', ship: t.id, dir: 'nearest' })).toBe(true);
+    expect(runUntil(w, 12, () => rec(w).state === 'refused', tail(w, t))).toBe(true);
+    // it thinks better of it
+    Object.assign(w.a.crime.identityOf(t)!, { personality: 'nervous', guilty: false, hidden: null, value: 0 });
+    w.net.run(3.2, 1 / 30, tail(w, t));
+    expect(send(w, w.ca, { k: 'stop', ship: t.id, dir: 'nearest' })).toBe(true);
+    const second = w.a.stops.openFor('a1')!;
+    // the clock an officer is shown for an AI driver counts down
+    const l0 = w.ca.stop!.leftS;
+    w.net.run(4, 1 / 30, tail(w, t));
+    expect(w.ca.stop!.leftS).toBeLessThan(l0 - 2);
+    expect(runUntil(w, 60, () => second.state === 'stopped', tail(w, t))).toBe(true);
+    put(w.ada.driver, w.seg, t.s - 200, w.seg.lanes - 1, 0, 0); w.ada.driver.st.braking = true;
+    w.net.run(STOP.absentS + 5);
+    expect(second.state).toBe('stopped');
+    expect(w.a.crime.identityOf(t)!.known).toBe(true);
+    expect(w.a.sim.traffic.durableOf(t)).toBe('case');
+  }, 240_000);
+
+  it('cancelled orders cannot push a refusal out of the records', () => {
+    const w = world();
+    const kept = STOP.closedKept;
+    (STOP as { closedKept: number }).closedKept = 3;
+    try {
+      const bad = target(w, { personality: 'reckless', nerve: 0.2, guilty: true, hidden: { label: 'Blank permits ×3', qty: 3 }, value: 2500 });
+      expect(send(w, w.ca, { k: 'stop', ship: bad.id, dir: 'nearest' })).toBe(true);
+      expect(runUntil(w, 12, () => rec(w).state === 'refused', tail(w, bad))).toBe(true);
+      const t = target(w, {}, w.A.s + 300, 2);
+      for (let i = 0; i < 6; i++) {
+        w.net.run(3.2, 1 / 30, tail(w, t));
+        expect(w.a.stops.order('a1', t.id, 'nearest')).toBeNull();
+        expect(w.a.stops.end('a1')).toBeNull();
+        expect(w.a.stops.order('a1', t.id, 'nearest')).toMatch(/wait a moment/);
+      }
+      const all = w.a.stops.records();
+      expect(all.filter((r) => r.state === 'cancelled').length).toBe(3);
+      expect(all.find((r) => r.id === 1)).toMatchObject({ state: 'refused' });
+    } finally { (STOP as { closedKept: number }).closedKept = kept; }
+  }, 120_000);
+});
+
 describe('AI police and human drivers', () => {
   it('a speeding driver is not pulled over by a passing AI police ship in multiplayer', () => {
     const w = world();
