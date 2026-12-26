@@ -14,7 +14,8 @@ import { G } from './state';
 import { PATROL_MOVES } from './sim/patrol';
 import type { BackupRec, BackupState } from './sim/backup';
 import { MOVE_KEY, MOVE_LABEL, PATROL_HELP, TOGGLE_WAIT_MS, askBackup, backupFace, TOUCH_MIN, moveDimmed, patrolCompact, patrolKey, patrolPhoneLayout, patrolStatus, rigArea, type Rect } from './patrolhud';
-import { SHIP_CHOICES, shipChoiceLayout, stopCardLayout } from './stopview';
+import { SHIP_CHOICES, choiceGrid, shipChoiceLayout, stopCardLayout } from './stopview';
+import { recordLayout } from './inspectview';
 import { Authority } from './multiplayer/authority';
 import { LocalNet } from './multiplayer/link';
 
@@ -82,7 +83,7 @@ describe('the patrol controls on a phone', () => {
       bottom = bar.patrolBottom; navLeft = x - R;
     }
     const room = { bottom, navLeft, top: W < H ? banner.y + banner.h : 170 * u, banner: banner.y };
-    return { controls, cards, banner, L: patrolPhoneLayout(W, H, room), S: shipChoiceLayout(W, H, room) };
+    return { controls, cards, banner, L: patrolPhoneLayout(W, H, room), S: shipChoiceLayout(W, H, room), grid: choiceGrid(W, H, room) };
   };
   const sizes: [number, number][] = [[320, 568], [568, 320], [600, 400], [360, 640], [390, 844], [430, 932], [667, 375], [844, 390], [932, 430]];
 
@@ -108,7 +109,8 @@ describe('the patrol controls on a phone', () => {
   });
 
   it.each(sizes)('at %i by %i: the choices for a stop are a finger wide and clear of the car, the controls and each other', (W, H) => {
-    const { S, L, controls, cards, banner } = hud(W, H), all = SHIP_CHOICES.map((k) => S[k]), tiny = Math.min(W, H) <= 320;
+    // (the eighth cell is used at a stopped vehicle, #67)
+    const { S, L, controls, cards, banner, grid } = hud(W, H), all = [...SHIP_CHOICES.map((k) => S[k]), grid[7]], tiny = Math.min(W, H) <= 320;
     // an officer has no job, so the card at the top left is the short one
     const u = Math.max(0.55, Math.min(1.6, Math.min(W / 1280, H / 720))); cards[1].h = 134 * u;
     for (const b of all) {
@@ -130,6 +132,27 @@ describe('the patrol controls on a phone', () => {
       if (W < H) expect(hit(l.box, rigArea(W, H, false))).toBe(false);
       expect(!!l.button).toBe(button);
       if (l.button) { expect(Math.min(l.button.w, l.button.h)).toBeGreaterThanOrEqual(TOUCH_MIN); expect(inside(l.button)).toBe(true); expect(hit(l.button, { x: l.text.x, y: l.text.y, w: l.text.w, h: 10 })).toBe(false); }
+    }
+  });
+
+  it.each([...sizes, [1280, 720], [1024, 768], [768, 1024]] as [number, number][])('at %i by %i: the record of an inspection is on screen, with its buttons a finger wide and clear of the words, the car and the controls', (W, H) => {
+    const { banner, controls, L } = hud(W, H), u = Math.max(0.55, Math.min(1.6, Math.min(W / 1280, H / 720)));
+    for (const n of [1, 2]) {
+      const l = recordLayout(W, H, u, banner, n);
+      // a title and two lines of a small text at the least
+      expect(l.room).toBeGreaterThanOrEqual(46);
+      for (const textH of [20, l.room]) {
+        const box = l.box(textH), text = { x: box.x + 8, y: box.y + 8, w: l.width, h: textH }, buttons = l.buttons(box);
+        expect(box.x >= 0 && box.y >= 0 && box.x + box.w <= W && box.y + box.h <= H).toBe(true);
+        expect(text.y + text.h).toBeLessThanOrEqual(box.y + box.h);
+        for (const o of [...controls, ...(patrolCompact(W, H) ? [L.lights, L.siren, L.more, L.backup] : []), ...(W < H ? [rigArea(W, H, false)] : [])]) expect(hit(box, o), JSON.stringify([box, o])).toBe(false);
+        for (const b of buttons) {
+          expect(Math.min(b.w, b.h)).toBeGreaterThanOrEqual(TOUCH_MIN);
+          expect(b.x >= box.x && b.y >= box.y && b.x + b.w <= box.x + box.w && b.y + b.h <= box.y + box.h + 0.01, JSON.stringify([b, box])).toBe(true);
+          expect(hit(b, text), JSON.stringify([b, text])).toBe(false);
+          for (const o of buttons) if (o !== b) expect(hit(b, o)).toBe(false);
+        }
+      }
     }
   });
 

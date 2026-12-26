@@ -37,6 +37,7 @@ export const placeFace = (p: StopPlaceView | undefined, known = true): string =>
 
 export const openStop = (v: StopView | null): boolean => !!v && (v.state === 'ordered' || v.state === 'complying' || v.state === 'stopped');
 
+const capital = (s: string): string => s && s[0].toUpperCase() + s.slice(1);
 export interface StopCard { title: string; lines: string[]; /** the last line, which changes by the second */ clock: string; tone: number; /** the officer's button; null for the driver and once ended */ button: string | null }
 /** the guidance card, the same facts for both parties */
 export function stopCard(v: StopView): StopCard {
@@ -44,7 +45,8 @@ export function stopCard(v: StopView): StopCard {
   if (v.state === 'stopped') return { title: you ? 'Stopped' : 'Vehicle stopped', lines: [you ? 'Wait here for the officer' : 'Pull in behind it off the road'], clock: '', tone: 0x4fd68a, button: end };
   if (v.state !== 'ordered' && v.state !== 'complying') {
     const [head, ...why] = stopLine(v).split(': ');
-    return { title: head, lines: why.length ? [why.join(': ')] : [], clock: '', tone: v.state === 'released' ? 0x4fd68a : 0xffb04a, button: null };
+    // (a release or an arrest says its reason here too, such as a wrongful arrest)
+    return { title: head, lines: why.length ? [capital(why.join(': '))] : v.why ? [capital(v.why)] : [], clock: '', tone: v.state === 'released' ? 0x4fd68a : 0xffb04a, button: null };
   }
   const follow = v.dir === 'follow', p = v.place;
   const lines = follow ? [you ? 'Stop behind it when it stops off the road' : 'Get in front, lead it to a safe place and stop off the road']
@@ -74,9 +76,13 @@ export type ShipChoice = (typeof SHIP_CHOICES)[number];
  * On a phone, two rows of four that leave the road ahead and the ship on it in view: upright, over the sat-nav banner;
  * on its side, above the lights and siren, left of the officer's own carriageway.
  */
-export function shipChoiceLayout(W: number, H: number, room: PatrolRoom): Record<ShipChoice, Rect> {
+export function choiceGrid(W: number, H: number, room: PatrolRoom): Rect[] {
   const gap = 4, x0 = 8, up = W < H, rows = 2, tall = 2 * TOUCH_MIN + rows;
   const w = up ? Math.min(120, (W - 2 * x0 - 3 * gap) / 4) : 68, x1 = up ? (W - 4 * w - 3 * gap) / 2 : x0;
   const y = up ? room.banner + (room.top - room.banner - tall) / 2 : Math.min(patrolPhoneLayout(W, H, room).lights.y - 6, rigArea(W, H, false).y) - tall;
-  return Object.fromEntries(SHIP_CHOICES.map((k, i) => [k, { x: x1 + (i % 4) * (w + gap), y: y + Math.floor(i / 4) * (TOUCH_MIN + rows), w, h: TOUCH_MIN }])) as Record<ShipChoice, Rect>;
+  return Array.from({ length: 8 }, (_, i) => ({ x: x1 + (i % 4) * (w + gap), y: y + Math.floor(i / 4) * (TOUCH_MIN + rows), w, h: TOUCH_MIN }));
+}
+export function shipChoiceLayout(W: number, H: number, room: PatrolRoom): Record<ShipChoice, Rect> {
+  const cells = choiceGrid(W, H, room);
+  return Object.fromEntries(SHIP_CHOICES.map((k, i) => [k, cells[i]])) as Record<ShipChoice, Rect>;
 }
