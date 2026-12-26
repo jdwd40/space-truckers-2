@@ -99,6 +99,7 @@ Wording is pure functions in `src/pursuitview.ts`. Neither party is told anythin
 - **The officer, having warned:** the reason, the seconds left, and Call off (O).
 - **Officers on duty:** one line with the level and the last sighting's age, source and distance; a tap opens it on the map. Wanted ships stand first in the list of calls (J), and each opens a card with "Go there". A wanted ship in sight has doubled corners round it on the road.
 - **The search area** is a broken ring with a cross at the last sighting, on the sat-nav and the sector map, for both parties.
+- **A driver who is away** is marked "away" in the line, the list and the card, so an officer knows why nothing is in sight.
 - **How it ended** is shown for 6 seconds.
 
 ## Tuning (`PURSUIT`)

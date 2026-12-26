@@ -51,6 +51,13 @@ describe('the officer', () => {
     expect(pursuitCard(o({ raised: 'speeding' }), 4230)).toEqual({ title: 'Wanted ship: level 2 of 5', sub: 'Drove past the stopping place', lines: ['Seen 12 s ago by a camera, 4.2\u00a0km from you', 'Raised: speeding', 'Search area: 3.0\u00a0km round that place', 'Last seen place only, not where it is now'] });
     expect(new Set(ENDS.map((e) => endedStrip(o({ state: 'ended', end: e })))).size).toBe(ENDS.length);
   });
+  it('is told when the driver has lost their connection, everywhere the pursuit is shown', () => {
+    const v = o({ away: true });
+    expect(pursuitStrip(v, 100)).toMatch(/^Wanted: level 2 of 5 · away\nSeen 12 s ago/);
+    expect(pursuitRow(v, 100)).toContain('· away\n');
+    expect(pursuitCard(v, 100).lines.at(-1)).toBe('Away: connection lost, still wanted');
+    expect(warningCard(warning({ role: 'officer', away: true, wait: 'x' })).clock).toBe('Away: connection lost');
+  });
   it('sees the one in sight first, then the highest level, then the freshest; never a warning or their own', () => {
     const list = [o({ id: 1 }), o({ id: 2, level: 4 }), o({ id: 3, level: 4, seen: { ageS: 1, by: 'patrol' } }), o({ id: 4, level: 1, ship: 9 }), warning({ id: 5, role: 'officer' }), view({ id: 6 })];
     expect(wantedList(list).map((v) => v.id)).toEqual([4, 3, 2, 1]);

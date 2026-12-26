@@ -18,6 +18,8 @@ const about = (d: number): string => far(Math.round(d / 100) * 100);
 const secs = (s: number): string => (s < 60 ? `${s} s` : `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`);
 /** "Seen 12 s ago by a camera": the last confirmed sighting, with its age and what made it */
 export const seenText = (v: PursuitView): string => (v.seen ? `Seen ${v.seen.ageS ? `${secs(v.seen.ageS)} ago` : 'now'} by ${BY[v.seen.by]}` : 'Not seen yet');
+/** the suspect has lost their connection: it is no escape, and they are still wanted when they are back */
+const AWAY = 'Away: connection lost, still wanted';
 const levelText = (v: PursuitView): string => `level ${v.level} of ${MAX_LEVEL}`;
 
 /** the suspect's own pursuit, and those an officer is shown */
@@ -58,18 +60,18 @@ export function suspectCard(v: PursuitView, me: { x: number; y: number }, rest: 
 
 /** the officer's card for a warning they gave: why, the time left, and the way to call it off */
 export function warningCard(v: PursuitView): PursuitCard {
-  return { title: 'Final warning given', lines: [capital(v.why)], clock: v.wait ? `Clock stopped: ${v.wait}` : `${v.leftS} s left to stop`, tone: 0xffb04a, button: 'callOff', live: true, bar: null };
+  return { title: 'Final warning given', lines: [capital(v.why)], clock: v.away ? 'Away: connection lost' : v.wait ? `Clock stopped: ${v.wait}` : `${v.leftS} s left to stop`, tone: 0xffb04a, button: 'callOff', live: true, bar: null };
 }
 /** the officer's two lines on the driving screen for a pursuit that is on */
-export const pursuitStrip = (v: PursuitView, away: number): string => `Wanted: ${levelText(v)}${v.ship !== null ? ' · in sight' : ''}\n${seenText(v)}${v.ship !== null ? '' : `, ${about(away)}`}`;
+export const pursuitStrip = (v: PursuitView, away: number): string => `Wanted: ${levelText(v)}${v.away ? ' · away' : v.ship !== null ? ' · in sight' : ''}\n${seenText(v)}${v.ship !== null ? '' : `, ${about(away)}`}`;
 /** and for one that has just ended */
 export const endedStrip = (v: PursuitView): string => `Pursuit over\n${v.end === 'escaped' ? 'The suspect got away' : v.end === 'surrendered' ? 'The suspect gave up' : v.end === 'stopped' ? 'The suspect was stopped' : v.end === 'complied' ? 'The driver stopped in time' : v.end === 'cancelled' ? 'Warning called off' : 'Nobody is after it now'}`;
 /** its row in the officer's list on the map */
-export const pursuitRow = (v: PursuitView, away: number): string => `Wanted ship, ${levelText(v)} · ${about(away)}\n${seenText(v)}`;
+export const pursuitRow = (v: PursuitView, away: number): string => `Wanted ship, ${levelText(v)} · ${about(away)}${v.away ? ' · away' : ''}\n${seenText(v)}`;
 /** and its card there */
 export function pursuitCard(v: PursuitView, away: number): Card {
   return {
     title: `Wanted ship: ${levelText(v)}`, sub: capital(v.why),
-    lines: [`${seenText(v)}, ${about(away)} from you`, ...(v.raised ? [`Raised: ${v.raised}`] : []), `Search area: ${far(v.area?.r ?? 0)} round that place`, v.ship !== null ? 'In sight: marked on the road' : 'Last seen place only, not where it is now'],
+    lines: [`${seenText(v)}, ${about(away)} from you`, ...(v.raised ? [`Raised: ${v.raised}`] : []), `Search area: ${far(v.area?.r ?? 0)} round that place`, v.away ? AWAY : v.ship !== null ? 'In sight: marked on the road' : 'Last seen place only, not where it is now'],
   };
 }
