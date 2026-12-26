@@ -20,6 +20,7 @@ TimeoutStopSec=20
 StateDirectory=space-truckers
 StateDirectoryMode=0700
 UMask=0077
+# measured: about 230 MB with 8 drivers, over minutes (docs/operations.md)
 MemoryMax=768M
 
 NoNewPrivileges=yes

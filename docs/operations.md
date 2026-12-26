@@ -107,13 +107,53 @@ Run these as root. Use the same paths as the unit. Do not run the restore itself
 
 ## Capacity
 
-`npm run server:load` starts the real server in its own process with a throwaway database. Scripted drivers take contracts and drive over real compressed WebSockets, on roads with their full traffic, roadworks, AI hauliers and AI patrols. Options are at the top of `server/bench/load.ts`.
+`npm run server:load` starts the real server in its own process with a throwaway database. Scripted drivers take contracts and drive over real compressed WebSockets, on roads with their full traffic and roadworks. `--age 269` first leaves the world empty for that many minutes, so that AI hauliers are out with loads. Options are at the top of `server/bench/load.ts`.
 
-**Figures pending:** they need a quiet machine and the finished pursuits (#69).
+### Measured
+
+26 December 2026, on the build with pursuits and AI support (main at `6a71b6d`), world seed 11. Machine: 4 × Intel Core (Haswell) virtual cores, 7.6 GB, Node 26.7. The drivers ran on the same machine, and other programs used 1.0 to 1.5 cores throughout. Each run: 45 or 60 s to warm up, then three minutes measured, all drivers on the road. Tick times are those of the **worst of the three minutes**.
+
+| Drivers | Server CPU (one core) | Memory | Tick p50 / p95 / p99 | Longest tick | Ticks over 20 ms, per minute | Sent to each client, mean (highest) | Between updates, p50 / p99 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 together | 16% | 208 MB | 2.2 / 4.8 / 7.3 ms | 18 ms | 0 | 20.8 (21.3) kB/s | 50 / 66 ms |
+| 2 spread out | 18% | 227 MB | 3.0 / 7.8 / 11.6 ms | 35 ms | 1.3 | 17.1 (20.9) kB/s | 50 / 68 ms |
+| 8 together | 25% | 215 MB | 3.5 / 8.0 / 11.4 ms | 29 ms | 1.0 | 15.7 (18.5) kB/s | 50 / 68 ms |
+| 8 spread out | 32% | 217 MB | 5.2 / 13.5 / **19.3 ms** | 53 ms | 20.7 | 11.5 (18.1) kB/s | 50 / 77 ms |
+| 8 spread out, AI freight on the road | 31% | 214 MB | 4.6 / 12.0 / **18.0 ms** | 38 ms | 12 | 10.0 (19.4) kB/s | 50 / 72 ms |
+
+The last run started from a world left empty for 4.5 hours, with all eight AI hauliers carrying loads; three still were at the end. The other worlds were new, where hauliers mostly stand idle.
+
+No run lost world time, withheld an update or dropped a connection. Someone else's test ran for a few seconds during the plain "8 spread out" run.
+
+**Empty world:** quiet 3 s after the last driver left (with a 2 s grace period), then 0.03% of a core and 208 MB over one minute. Five wakes, from joining to the driver's first state: 0.17 to 0.27 s.
+
+**What this does and does not show**
+
+- **Eight spread out is the hard case**, and it only just meets the target. Eight in one place share the same traffic.
+- **The world runs on one core.** A slower core makes every tick longer; more cores do not help. Run `npm run server:load -- --runs 8s` on the intended machine before opening it.
+- **Not measured:** more than 8 drivers; runs longer than four minutes, so not memory growth over days; a real network (all of it was loopback); a chase with AI units, roadblocks and officers under load, since scripted drivers only haul freight.
+- **Earlier prototype figures** (`docs/traffic-capacity.md`, `docs/multiplayer.md`) are from older builds and other set-ups. Do not plan with them.
 
 ### Proposed budgets
 
-These come with the figures. Until then [ADR 0002](adr/0002-persistent-world.md) sets the targets: with 8 drivers, p99 tick under 20 ms and memory under the service's limit; under 1% of a core while quiet; and a wake under 5 s. The `MemoryMax` in the example service is a placeholder, not a measured need.
+For 8 drivers on the machine the game will run on. The operator has not agreed them yet.
+
+| What | Budget | Measured, worst run | Room |
+| --- | --- | --- | --- |
+| Tick p99, any minute | under 20 ms | 19.3 ms | almost none |
+| World time lost (`lateTicks`) | 0 in normal play | 0 | |
+| Server CPU | under 50% of one core | 32% | good |
+| Memory | under 400 MB; the service is stopped at 768 MB (`MemoryMax`) | 227 MB | good, over minutes |
+| Sent to each client | under 25 kB/s: 200 kB/s, or 1.6 Mbit/s, for 8 | 21.3 kB/s | fair |
+| Quiet CPU | under 1% of one core | 0.03% | good |
+| Wake | under 5 s | 0.27 s | good |
+
+### Who is let in
+
+- **Eight places, and no more** (`ST_ADMISSION_CAPACITY=8`). The ninth driver is told the world is full.
+- **Lower it to 6** and restart if `tick.p99` in `/healthz` or the `status` lines is over 20 ms in several minutes of an hour, or `lateTicks` keeps rising. The server does not do this by itself. Six was not measured: check again afterwards.
+- **Raise it** only after a load run with the new number, spread out, on that machine stays inside the budgets.
+- **A new machine** opens with 8 only if the "8 spread out" run passes there.
 
 ### When a limit is reached
 
