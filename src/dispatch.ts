@@ -103,7 +103,8 @@ export class Dispatch implements WorldSystem {
   /** what has had its call: an incident never gets a second one */
   private seen = new WeakSet<Incident>();
   /** per roadworks site: how long its queue has stood, and when its last call ended */
-  private queues = new Map<Site, { ms: number; endedMs: number }>();
+  /** per site: how long its queue has stood, when its last call ended, and whether somebody other than the works made it */
+  private queues = new Map<Site, { ms: number; endedMs: number; caused: boolean }>();
   private scanT = 0;
   services: ServiceRec[] = [];
   /** counts for the report and the tests */
@@ -260,7 +261,7 @@ export class Dispatch implements WorldSystem {
     const now = this.nowMs();
     for (const site of this.world.works.sites) {
       if (!this.plainWarns.has(site)) this.plainWarns.set(site, site.seg.blocks.find((b) => b.inc === site)?.warn);
-      const q = this.queues.get(site) ?? { ms: 0, endedMs: -Infinity };
+      const q = this.queues.get(site) ?? { ms: 0, endedMs: -Infinity, caused: false };
       this.queues.set(site, q);
       const slow = this.slowAt(site), c = this.calls.find((x) => x.site === site);
       if (c) {
@@ -268,17 +269,20 @@ export class Dispatch implements WorldSystem {
         if (c.clearMs >= DISPATCH.clearS * 1000) this.finish(c, true);
         continue;
       }
-      // a queue somebody is making is no call: a patrol car standing in a running lane, or a scene with its own call
-      q.ms = slow >= DISPATCH.queueShips && !this.caused(site) ? q.ms + ms : 0;
+      // a queue somebody made is no call: a patrol car slow in a running lane, or a scene with its own call. It stays
+      // theirs after they have moved off, until it has cleared: nobody makes a queue, pulls over and is called to it
+      if (this.caused(site)) q.caused = true;
+      else if (slow < DISPATCH.clearShips) q.caused = false;
+      q.ms = slow >= DISPATCH.queueShips && !q.caused ? q.ms + ms : 0;
       if (q.ms >= DISPATCH.queueS * 1000 && now - q.endedMs >= DISPATCH.againS * 1000) { q.ms = 0; this.queueCalls++; this.open('traffic', `site:${this.world.works.sites.indexOf(site)}`, null, site); }
     }
   }
-  /** whether what holds traffic up at `site` is not the works: an officer's car in a running lane there, or an incident's cordon */
+  /** whether what holds traffic up at `site` is not the works: an officer's car as slow as a queue in a running lane there, or an incident's cordon */
   caused(site: Site): boolean {
     const net = this.world.net, a = site.s0 - DISPATCH.queueBack - 500, b = site.s1;
     for (const o of this.world.officers()) {
       const v = o.veh, off = net.offset(site.seg, v.seg), s = off === null ? null : off + v.s;
-      if (o.road && s !== null && s > a && s < b && v.lane >= 0 && v.lane < v.seg.lanes && v.v < 60) return true;
+      if (o.road && s !== null && s > a && s < b && v.lane >= 0 && v.lane < v.seg.lanes && v.v < DISPATCH.queueV) return true;
     }
     for (const { seg, off } of net.span(site.seg, a, b)) if (seg.blocks.some((k) => k.inc !== site && off + k.s1 > a && off + k.s0 < b)) return true;
     return false;

@@ -105,6 +105,17 @@ describe('bumps and crashes', () => {
     b.duty.contact('ada', 'bump', true, 7); b.wait(3); b.duty.contact('ada', 'crash', true, 8); b.duty.contact('ada', 'crash', true, 8);
     expect([b.sum('funds'), b.sum('reputation')]).toEqual([-100, -3]);
   });
+  it('contacts that go back and forth between two ships are one bump each, and one bump only makes good one crash', () => {
+    const b = books(); b.ada.standing.funds = 1000;
+    for (let i = 0; i < 12; i++) { b.duty.contact('ada', 'bump', true, 7 + (i % 2)); b.wait(5); }
+    expect([b.sum('funds'), b.sum('reputation')]).toEqual([-40, -2]);
+    b.wait(11); b.events.length = 0;
+    b.duty.contact('ada', 'bump', true, 7); b.duty.contact('ada', 'crash', true, 8); b.duty.contact('ada', 'crash', true, 9);
+    expect([b.sum('funds'), b.sum('reputation')]).toEqual([-200, -6]);
+    // two ships touched in one tick are two events, or the ledger would miss one
+    b.wait(11); b.events.length = 0; b.duty.contact('ada', 'bump', true, 7); b.duty.contact('ada', 'bump', true, 8);
+    expect(new Set(b.events.map((e) => e.eventId)).size).toBe(2);
+  });
   it('costs nothing when it was the other ship’s fault, or off duty', () => {
     const b = books(); b.duty.contact('ada', 'crash', false, 7); b.duty.contact('bob', 'crash', true, 7);
     expect(b.events).toEqual([]);
@@ -170,11 +181,25 @@ describe('conduct at a stop', () => {
     b.restart(); quick(b, 'ada', { kind: 'ai', ship: 3, key: null }); expect(b.lines()).toHaveLength(1);
     quick(b, 'ada', { kind: 'ai', ship: 9, key: 'k4' }); expect(b.lines()).toHaveLength(2);
   });
-  it('an order called off is not a second stop, but counts towards harassment; one that came to nothing by itself does not', () => {
-    const b = books(), call = (why: string) => { const r = b.order(); r.stoppedMs = null; b.wait(4); b.end(r, 'cancelled', why); };
-    for (let i = 0; i < 4; i++) call('the vehicle reached the dock first');
-    call(CANCELLED_BY_OFFICER); call(CANCELLED_BY_OFFICER); expect(b.lines()).toEqual([]);
-    call(CANCELLED_BY_OFFICER); expect(b.lines().map((l) => l[2])).toEqual([-5]);
+  const callOff = (b: ReturnType<typeof books>, why = CANCELLED_BY_OFFICER) => { const r = b.order(); r.stoppedMs = null; b.wait(4); b.end(r, 'cancelled', why); b.wait(4); };
+  it('orders called off and given again within two minutes are one encounter: the stop they lead to costs nothing', () => {
+    const b = books(); callOff(b); callOff(b); quick(b); expect(b.lines()).toEqual([]);
+    // the next one is a second stop and not a third, called off first or not
+    callOff(b); quick(b); expect(b.lines().map((l) => l[2])).toEqual([-2]);
+  });
+  it('without an earlier real stop there is no harassment, however far apart the orders were', () => {
+    const b = books(); for (let i = 0; i < 3; i++) { callOff(b); b.wait(150); }
+    quick(b); expect(b.lines()).toEqual([]);
+    // with one, an order called off long before this stop counts towards the third
+    b.wait(60); callOff(b); b.wait(150); quick(b); expect(b.lines().map((l) => l[2])).toEqual([-2, -5]);
+  });
+  it('calling off four orders to one vehicle in half an hour costs 2 and says so; those that came to nothing by themselves do not count', () => {
+    const b = books(); for (let i = 0; i < 5; i++) callOff(b, 'the vehicle reached the dock first');
+    for (let i = 0; i < 3; i++) callOff(b); expect(b.lines()).toEqual([]);
+    callOff(b); expect(b.lines()).toEqual([['4 orders to the same vehicle called off within 30 minutes', expect.closeTo(0), -2]]);
+    for (let i = 0; i < 3; i++) callOff(b); expect(b.lines()).toHaveLength(1);
+    callOff(b); expect(b.lines()).toHaveLength(2);
+    const c = books(); for (let i = 0; i < 3; i++) callOff(c); c.wait(1800); callOff(c); expect(c.lines()).toEqual([]);
   });
   it('is excused by a sighting since, a refusal, or an inspection unit after a heavy scan', () => {
     const b = books(); quick(b); quick(b, 'ada', undefined, b.now); expect(b.lines()).toEqual([]);

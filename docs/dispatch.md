@@ -18,6 +18,8 @@ A scene across a join of two sections is measured along the carriageway, so it c
 
 Nobody has to answer. Left alone, an incident is attended by the patrol roster or a crew exactly as before, and a queue clears when it clears.
 
+A queue that somebody other than the works made is no call: a patrol car slower than 120 in a running lane within reach of the closure, or an incident's cordon there. It stays theirs after they have moved off, until fewer than 2 slow ships are left: an officer cannot block a lane or crawl, pull over and be called to the queue.
+
 - **Accept** (`call accept`): one call per officer; several officers may be on one. The time to arrive is the route time (at 1.3 times the limit) × 1.5 + 30 s.
 - **The scene becomes the officer's** only if that keeps nobody waiting: the officer can have done their part within 60 s of when the world's police would be there, and the world's police have not been stood down for this call before. The officer is held to that time: both arriving and acting must fall inside it, so a driver never waits more than 60 s longer for an officer who dawdles. Then the unit or crew on its way is sent back, none is brought in, and the scene's 90 s give-up clock waits. Otherwise the officer **joins**: the world's police keep coming, and if they get there first the officer is taken off the call.
 - An officer who joined and reaches the scene first takes it by securing it.

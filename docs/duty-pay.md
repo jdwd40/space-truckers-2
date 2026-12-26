@@ -10,8 +10,8 @@ An officer earns a fixed salary for time on duty, a bonus for catching a crimina
 | --- | --- | --- |
 | Salary | 100 a paid minute | paid every 5 whole paid minutes and at the end of the shift; a part minute left then is not paid |
 | Conduct adjustment | -10% of a salary payment with reputation below 0, -20% below -20 | with each payment, as an entry of its own |
-| Bump, at fault | -20 | contacts with one ship less than 10 s apart are one |
-| Crash, at fault | -100 | in place of a bump in the 10 s before it |
+| Bump, at fault | -20 | contacts with one ship 10 s apart or less are one, whatever else is touched between them |
+| Crash, at fault | -100 | in place of the latest bump in the 10 s before it |
 | Wrongful arrest | -150 | once per stop |
 | Capture | +300 in all | once per stop |
 | Fine, clean inspection, dispatch call | 0 | |
@@ -31,12 +31,13 @@ An officer earns a fixed salary for time on duty, a bonus for catching a crimina
 | Bump / crash, at fault | -1 / -3 |
 | Wrongful arrest ([arrests](arrests.md)) | -5 |
 | Second stop of the same vehicle within 30 minutes, nothing found either time | -2 |
-| Third and later (harassment) | -5 |
+| Third and later, at least two of them real stops (harassment) | -5 |
+| Four orders to the same vehicle called off within 30 minutes | -2 |
 | Vehicle held with nothing being checked for over 90 s / over 4 minutes | -2 / -5 |
 
 - **Judged once, when the stop ends,** on what finished checks found and on time. A guilty driver whose load was missed counts exactly as an innocent one, so the statement gives nothing away. A clean inspection or release is neutral, and so is a stop where evidence was found.
 - **At most one mark per officer per stop:** the worse. An arrest, right or wrong, is counted for itself and leaves no other mark.
-- **Repeats** are the officer's who ordered the stop. An order that officer cancels before the vehicle stops is not a second stop, but counts towards the third. One that ended by itself (the dock came first, somebody left) does not count.
+- **Repeats** are the officer's who ordered the stop. An order called off and given again within 2 minutes is one encounter with it, since calling off is the only way to change an order. One called off longer before is not a second stop, but counts towards the third. An order called off never costs anything as a repeat itself; only the fourth does, for calling off, and the count then starts again. One that ended by itself (the dock came first, somebody left) does not count.
 - **A new reason starts the count afresh:** a camera or witness sighting of that vehicle since the last stop, a driver who refused to stop, or a check by an inspection unit after a scan that read heavy.
 - **Time held** is each officer's own. It leaves out checks under way, up to 3 minutes of waiting for backup that was called, a crash, and any time either side is disconnected.
 - **Recovery:** below 0, one point comes back for every 30 paid minutes.
@@ -57,7 +58,7 @@ Every change is one settlement with an event id, committed with the officer's se
 | event id | what | ledger reason |
 | --- | --- | --- |
 | `duty:<account>:<shift start>:<n>` | salary, adjustment, recovery | `duty pay`, `conduct adjustment`, `recovery` |
-| `bump:<account>:<ms>`, `crash:<account>:<ms>` | a contact | `bump`, `crash` |
+| `bump:<account>:<ms>:<ship>`, `crash:<account>:<ms>:<ship>` | a contact | `bump`, `crash` |
 | `stop:<id>:<ordered>` | a wrongful arrest, with the arrest itself | `wrongful arrest` |
 | `bonus:<stop>:<account>` | a share of a capture; the arresting officer's moves the incident from `recorded` to `paid` | `capture bonus` |
 | `conduct:<stop>:<account>` | a mark for conduct | `conduct` |

@@ -1,7 +1,7 @@
 /**
  * Duty pay and conduct (#72) on the authority with real connections: which controls count as being at work, real
  * contacts, a capture shared by two officers, and what is said about conduct. The sums are in src/duty.test.ts, the
- * books in server/test/duty.test.ts.
+ * books in server/test/arrest.test.ts.
  */
 import { describe, expect, it } from 'vitest';
 import type { Contract } from '../freight';
