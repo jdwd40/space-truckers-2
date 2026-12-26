@@ -1,6 +1,6 @@
 # Dispatch: accidents, stranded ships and queues (#71)
 
-Server code: `src/dispatch.ts` (`Dispatch`, a world system kept as `dispatch`). What goes on the wire, with the wording: `src/sim/dispatch.ts`. Tests: `src/multiplayer/dispatch.test.ts`. Solo play is unchanged. The screens are separate work.
+Server code: `src/dispatch.ts` (`Dispatch`, a world system kept as `dispatch`). What goes on the wire, with the wording: `src/sim/dispatch.ts`. Tests: `src/multiplayer/dispatch.test.ts`. Solo play is unchanged.
 
 A call is a view of something the world already has: an incident (`src/incidents.ts`) or a queue at a roadworks site (`src/roadworks.ts`). There is no second scene. One incident has one call, and a finished one is never opened again.
 
@@ -40,6 +40,16 @@ Units are released and the cordon removed by the incident's own code, as before;
   - `callLine(view)` and `mineLine(mine)` give the lines to show. `NetClient.dispatch` holds the latest.
 - Event `{ kind: 'service', call, type, tookS }`. Losing a call arrives as the usual toast.
 
+## On screen
+
+Wording and placement are pure functions in `src/callview.ts`; the map's part is `src/callmap.ts`.
+
+- **On the road**, one line where the backup status stands: a new call for 8 seconds, then the officer's own call with its distance by road and the time left, or else how many calls are open. J, or a tap on it, opens the map there.
+- **On the map**, a tag under each place with its priority (P1 to P3); the officer's own is filled and starred. "Calls" in the bar, or J, opens the list: up to five, most urgent first, each with its distance by road and who is responding. A row, its number key, or a tag opens the call's card: Accept (Enter), or Hand back (X) for one's own.
+- **Accepting** closes the map and sets the sat-nav's waypoint to the scene, once. It goes when the call ends; one the officer sets instead stays.
+- **At the scene**, a card in the sat-nav banner's place: what is still missing, the progress as a number and a bar, and the time left. Arrange recovery is G and Hand back is X. A traffic stop's card comes before it, and then the call is told in the line.
+- **When it is over**: "Service recorded", with the time it took.
+
 ## Saving
 
 Incidents are not saved and go when the world sleeps, so open calls go with them. Saved in the checkpoint as `dispatch`: the services and the next call number. A save without it starts empty. No database change.
@@ -67,4 +77,4 @@ Incidents are not saved and go when the world sleeps, so open calls go with them
 
 ## Not done here
 
-No AI unit is sent to a queue: unattended, it clears on its own. No route line.
+No AI unit is sent to a queue: unattended, it clears on its own.
