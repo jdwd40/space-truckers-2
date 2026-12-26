@@ -11,7 +11,7 @@ vi.mock('phaser', () => ({
 import { WorldScene } from './world';
 import { G } from './state';
 import { PATROL_MOVES } from './sim/patrol';
-import { MOVE_KEY, MOVE_LABEL, PATROL_HELP, TOGGLE_WAIT_MS, moveDimmed, patrolKey, patrolStatus } from './patrolhud';
+import { MOVE_KEY, MOVE_LABEL, PATROL_HELP, TOGGLE_WAIT_MS, TOUCH_MIN, moveDimmed, patrolCompact, patrolKey, patrolPhoneLayout, patrolStatus, rigArea, type Rect } from './patrolhud';
 import { Authority } from './multiplayer/authority';
 import { LocalNet } from './multiplayer/link';
 
@@ -45,6 +45,42 @@ describe('patrol keys and labels', () => {
     expect(patrolStatus(true, true)).toBe('Lights ON · Siren ON');
     expect(PATROL_MOVES.filter((m) => moveDimmed(m, false))).toEqual(['shoulder', 'emergency', 'uturn', 'contraflow']);
     expect(PATROL_MOVES.filter((m) => moveDimmed(m, true))).toEqual([]);
+  });
+});
+
+describe('the patrol controls on a phone', () => {
+  const hit = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  /** the rest of the HUD as ui.ts lays it out at this size */
+  const hud = (W: number, H: number) => {
+    const u = Math.max(0.55, Math.min(1.6, Math.min(W / 1280, H / 720))), portrait = W < H * 0.8, NR = Math.round(112 * u);
+    const bu = portrait ? Math.max(u, Math.min(1.1, (W - 16) / 330)) : u, nav = { x: W - 22 * u - NR * 2, y: H - 22 * u - NR * 2 - 14 * u, w: NR * 2, h: NR * 2 + 14 * u };
+    const banner = portrait ? { x: (W - 330 * bu) / 2, y: 232 * u, w: 330 * bu, h: 118 * bu } : { x: W - 344 * u, y: nav.y - 12 * u - 118 * u, w: 330 * u, h: 118 * u };
+    const controls: Rect[] = [nav, { x: 0, y: H - 128 * u, w: W, h: 128 * u }];
+    const cards: Rect[] = [banner, { x: 14 * u, y: 14 * u, w: 300 * u, h: 156 * u }, { x: W - 360 * u - 26 * u, y: 14 * u, w: 372 * u, h: 112 * u }];
+    const bottom = H - 136 * u - (W < H ? 14 : 0);
+    return { controls, cards, L: patrolPhoneLayout(W, H, { bottom, navLeft: nav.x, top: W < H ? banner.y + banner.h : 170 * u, banner: banner.y }) };
+  };
+  const sizes: [number, number][] = [[320, 568], [568, 320], [600, 400], [360, 640], [390, 844], [430, 932], [667, 375], [844, 390], [932, 430]];
+
+  it.each(sizes)('at %i by %i: clear of the car, the accident view and the other controls, and a finger wide', (W, H) => {
+    expect(patrolCompact(W, H)).toBe(true);
+    const { L, controls, cards } = hud(W, H), tiny = Math.min(W, H) <= 320, always = [L.lights, L.siren, L.more], all = [...always, ...L.moves];
+    expect(L.moves.length).toBe(PATROL_MOVES.length);
+    for (const b of all) {
+      expect(Math.min(b.w, b.h)).toBeGreaterThanOrEqual(TOUCH_MIN);
+      expect(b.x >= 0 && b.y >= 0 && b.x + b.w <= W && b.y + b.h <= H).toBe(true);
+      expect(hit(b, rigArea(W, H, false))).toBe(false);
+      for (const o of controls) expect(hit(b, o), JSON.stringify([b, o])).toBe(false);
+      // on the smallest phones the manoeuvres, while open, may lie over the cards at the top
+      if (!tiny || always.includes(b)) for (const o of cards) expect(hit(b, o), JSON.stringify([b, o])).toBe(false);
+      for (const c of all) if (c !== b) expect(hit(b, c)).toBe(false);
+    }
+    // the manoeuvres close in an accident; the three that stay keep clear of that view too
+    for (const b of always) expect(hit(b, rigArea(W, H, true))).toBe(false);
+  });
+
+  it('leaves the desktop panel as it was', () => {
+    for (const [W, H] of [[1280, 720], [1920, 1080], [1024, 768], [768, 1024]]) expect(patrolCompact(W, H)).toBe(false);
   });
 });
 

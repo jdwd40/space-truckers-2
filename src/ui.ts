@@ -12,7 +12,7 @@ import { fleetVehicle, type HQDesk } from './sim/fleet';
 import { satNavGuidance, InsteadCache, type SatNavGuidance, type GuidanceTone } from './guidance';
 import type { Trans } from './network';
 import { PATROL_MOVES, type PatrolMove } from './sim/patrol';
-import { MOVE_KEY, MOVE_LABEL, LIGHTS_KEY, SIREN_KEY, PATROL_HELP, moveDimmed, patrolKey, patrolStatus, toggle, type PatrolAction, type ToggleWait } from './patrolhud';
+import { MOVE_KEY, MOVE_LABEL, LIGHTS_KEY, SIREN_KEY, PATROL_HELP, moveDimmed, patrolCompact, patrolKey, patrolPhoneLayout, patrolStatus, toggle, type Rect, type PatrolAction, type ToggleWait } from './patrolhud';
 
 const PANEL = 0x111a33, EDGE = 0x3c5a9a, CYAN = 0x5ad8ff;
 /** sat-nav title colour and side bar by urgency (#54) */
@@ -30,7 +30,9 @@ export class UIScene extends Phaser.Scene {
   laneBtns: Btn[] = [];
   /** patrol controls (#61): shown only on a shift in a department car */
   patrolC!: Phaser.GameObjects.Container; patrolT!: Phaser.GameObjects.Text; patrolU = 1;
-  patrolBtns: { lights?: Btn; siren?: Btn; moves: Partial<Record<PatrolMove, Btn>> } = { moves: {} };
+  patrolBtns: { lights?: Btn; siren?: Btn; /** on a phone: opens and closes the manoeuvres */ more?: Btn; moves: Partial<Record<PatrolMove, Btn>> } = { moves: {} };
+  /** on a phone, whether the manoeuvres are open */
+  patrolOpen = false;
   patrolWait: ToggleWait | null = null;
   /** when the last two patrol controls were asked, and the toast last shown: a refusal toast goes once the state moves on */
   patrolAsked: [number, number] = [-1, -1]; toastAt = -1; patrolSeen = '';
@@ -275,7 +277,6 @@ export class UIScene extends Phaser.Scene {
       R.add(b.c); this.laneBtns.push(b);
     }
     R.add(this.txt(128 * u, ly - 58 * u, 'CHANGE LANE  (A / D)', 11, '#bcd2ff', true, [0.5, 0.5]));
-    this.buildPatrol(ly - 72 * u);
     // sat-nav
     const NR = Math.round(112 * u);
     this.navC = { x: W - 22 * u - NR, y: H - 22 * u - NR, R: NR };
@@ -307,6 +308,7 @@ export class UIScene extends Phaser.Scene {
     this.navTitle = btxt(this.banner.x + 92 * bu, this.banner.y + 12 * bu, 18, '#ffffff'); R.add(this.navTitle);
     this.navSub = btxt(this.banner.x + 92 * bu, this.banner.y + 38 * bu, 13, '#9fe9ff', false); R.add(this.navSub);
     this.navDist = btxt(this.banner.x + 44 * bu, this.banner.y + 90 * bu, 15, '#ffe27a', true, [0.5, 0.5]); R.add(this.navDist);
+    this.buildPatrol(ly - 72 * u);
     // warning chip
     this.warnBox = this.add.container(W / 2, by - 84 * u);
     const wg = this.add.graphics();
@@ -350,13 +352,33 @@ export class UIScene extends Phaser.Scene {
     const pad = 8 * pu, pw = 236 * pu, x0 = 20 * u, rowH = 46 * pu, gap = 6 * pu, headH = 26 * pu;
     const ph = pad * 2 + headH + rowH + 8 * pu + 3 * rowH + 2 * gap, y0 = bottom - ph;
     const c = this.patrolC = this.add.container(0, 0);
-    c.add(this.panel(x0, y0, pw, ph, 0.92));
+    const phone = patrolCompact(W, H);
+    if (!phone) c.add(this.panel(x0, y0, pw, ph, 0.92));
     // a label wider than its button wraps onto a second line, and only then shrinks to fit (keeping a margin)
     const fit = (b: Btn, size: number) => {
       b.t.setFontSize(Math.round(size * pu)).setAlign('center').setLineSpacing(1 * pu).setWordWrapWidth(b.w - 10 * pu);
       for (let f = Math.round(size * pu); (b.t.width > b.w - 10 * pu || b.t.height > b.h - 6 * pu) && f > 9; f--) b.t.setFontSize(f - 1);
       return b;
     };
+    if (phone) {
+      // no panel on a phone: the buttons alone, clear of the car and the road beside it, and each says its own state
+      const portrait = W < H, L = patrolPhoneLayout(W, H, { bottom: bottom - (portrait ? 14 : 0), navLeft: this.navC.x - this.navC.R, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y });
+      const at = (q: Rect, label: string, size: number, run: () => void) => {
+        const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, size, run);
+        b.t.setAlign('center').setWordWrapWidth(q.w - 8);
+        for (let px = size; px >= 9; px--) { b.t.setFontSize(px); if (b.t.width <= q.w - 8 && b.t.height <= q.h - 6) break; }
+        c.add(b.c); return b;
+      };
+      this.patrolT = this.txt(0, 0, '', 12).setVisible(false); c.add(this.patrolT);
+      this.patrolBtns = {
+        lights: at(L.lights, 'LIGHTS\nOFF', 12, () => this.patrolToggle('lights')),
+        siren: at(L.siren, 'SIREN\nOFF', 12, () => this.patrolToggle('siren')),
+        more: at(L.more, 'MOVES\n•••', 12, () => { sfx.click(); this.patrolOpen = !this.patrolOpen; }),
+        moves: Object.fromEntries(PATROL_MOVES.map((m, i) => [m, at(L.moves[i], MOVE_LABEL[m], 13, () => { this.patrolOpen = false; this.patrol({ k: 'move', m }); })])),
+      };
+      c.setVisible(false); this.root.add(c);
+      return;
+    }
     c.add(this.txt(x0 + pad, y0 + pad + 2 * pu, '🚓 PATROL', 13, '#ffffff').setFontSize(Math.round(13 * pu)));
     this.patrolT = this.txt(x0 + pw - pad, y0 + pad + 3 * pu, '', 12, '#bcd2ff', true, [1, 0]).setFontSize(Math.round(12 * pu)); c.add(this.patrolT);
     let y = y0 + pad + headH;
@@ -394,22 +416,30 @@ export class UIScene extends Phaser.Scene {
       if (this.patrolSeen && this.toastTimer > 0.4 && this.toastAt >= this.patrolAsked[0] && this.toastAt < this.patrolAsked[1]) this.toastTimer = 0.4;
       this.patrolSeen = seen;
     }
-    const key = `${on}:${lit}:${siren}:${wait}`;
+    // the manoeuvres close with the shift, and in an accident, where the camera brings the car up the screen
+    if (!on || w.player.state === 'crashed') this.patrolOpen = false;
+    const key = `${on}:${lit}:${siren}:${wait}:${this.patrolOpen}`;
     if (this.last.patrol === key) return;
     this.last.patrol = key;
     this.patrolC.setVisible(on);
+    if (this.patrolOpen) this.root.bringToTop(this.patrolC); // over a hint, while open
     if (!on) return;
     this.patrolT.setText(patrolStatus(lit, siren)).setColor(lit ? '#9fe9ff' : '#bcd2ff');
-    const { lights, siren: sb, moves } = this.patrolBtns;
-    lights!.t.setText(`LIGHTS ${wait === 'lights' ? '…' : lit ? 'ON' : 'OFF'}\nL`);
+    const { lights, siren: sb, more, moves } = this.patrolBtns;
+    // a phone has no keys to name
+    const says = (what: string, state: string, key: string) => more ? `${what}\n${state}` : `${what} ${state}\n${key}`;
+    lights!.t.setText(says('LIGHTS', wait === 'lights' ? '…' : lit ? 'ON' : 'OFF', 'L'));
     lights!.draw(lit ? 0x1d3fb8 : 0x1c2a52, lit ? 0xff5566 : EDGE);
-    sb!.t.setText(`SIREN ${wait === 'siren' ? '…' : siren ? 'ON' : 'OFF'}\nH`);
+    sb!.t.setText(says('SIREN', wait === 'siren' ? '…' : siren ? 'ON' : 'OFF', 'H'));
     sb!.draw(siren ? 0xb8282f : 0x1c2a52, siren ? 0xffffff : EDGE);
     for (const m of PATROL_MOVES) {
       const b = moves[m]!, dim = moveDimmed(m, lit);
+      if (more) b.c.setVisible(this.patrolOpen);
       b.draw(dim ? 0x161c30 : 0x1c2a52, dim ? 0x2a3456 : EDGE);
       b.t.setColor(dim ? '#8fa6d8' : '#ffffff');
     }
+    more?.t.setText(this.patrolOpen ? 'MOVES\n✕' : 'MOVES\n•••');
+    more?.draw(this.patrolOpen ? 0x1d3a5c : 0x1c2a52, this.patrolOpen ? CYAN : EDGE);
   }
 
   /** the radio panel grows downwards while a caption is showing */
