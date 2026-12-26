@@ -600,6 +600,121 @@ describe('giving up, running dry and being away', () => {
   }, 120_000);
 });
 
+describe('no way round it', () => {
+  it('there is one warning for a stop: driving off after complying or giving up is wanted at once, at no less than the level they had', () => {
+    const w = world();
+    refuse(w);
+    expect(runUntil(w, 40, () => !P(w), () => { tail(w, w.B)(); pullOver(w); })).toBe(true);
+    expect(last(w)).toMatchObject({ how: 'complied' });
+    expect(rec(w)).toMatchObject({ id: 1, state: 'stopped' });
+    // off again from the stop they had gone back into: no second warning
+    put(w.bob.driver, w.seg, w.B.s, 1, 200, 4);
+    expect(runUntil(w, 20, () => !!P(w), tail(w, w.B))).toBe(true);
+    expect(P(w)).toMatchObject({ state: 'wanted', level: 1, stop: 1 });
+    expect(w.cb.pursuit[0]).toMatchObject({ role: 'suspect', state: 'wanted', leftS: 0 });
+    // two more offences, then they give up at level 3 and pay for it
+    P(w)!.offences = 2;
+    put(w.bob.driver, w.seg, w.B.s, 1, 90, 1);
+    expect(runUntil(w, 40, () => !P(w), () => { tail(w, w.B)(); pullOver(w); })).toBe(true);
+    expect(last(w)).toMatchObject({ how: 'surrendered', charge: 300 });
+    expect(rec(w)).toMatchObject({ id: 1, state: 'stopped' });
+    // and off once more: wanted at once at level 3, not at 1 after a new warning
+    put(w.bob.driver, w.seg, w.B.s, 1, 200, 4);
+    expect(runUntil(w, 20, () => !!P(w), tail(w, w.B))).toBe(true);
+    expect(P(w)).toMatchObject({ state: 'wanted', level: 3 });
+    // that is kept through a restart
+    const cp = w.a.pursuits.checkpoint();
+    expect(cp.past).toEqual([[1, 3]]);
+  }, 240_000);
+
+  it('a crash or a breakdown during the warning is not complying: the clock waits until the ship can move', () => {
+    const w = world();
+    refuse(w);
+    w.net.run(2, 1 / 30, tail(w, w.B));
+    const left = P(w)!.warnLeftMs;
+    w.net.run(6, 1 / 30, () => { w.B.state = 'broken'; w.B.v = 0; });
+    expect(P(w)).toMatchObject({ state: 'warning', waiting: true, note: 'your ship cannot move' });
+    expect(P(w)!.warnLeftMs).toBeGreaterThan(left - 100);
+    expect(w.cb.pursuit[0]).toMatchObject({ state: 'warning', wait: 'your ship cannot move' });
+    expect(w.a.pursuits.ended()).toEqual([]);
+  }, 120_000);
+
+  it('a wanted driver who stands still in a running lane with a patrol car beside is stopped after thirty seconds', () => {
+    const w = world();
+    wanted(w);
+    put(w.bob.driver, w.seg, w.B.s, 1, 0, 0); w.bob.driver.st.braking = true;
+    put(w.ada.driver, w.seg, w.B.s - 150, 2, 0, 0); w.ada.driver.st.braking = true;
+    w.net.run(PURSUIT.standS - 3);
+    expect(P(w)).toMatchObject({ state: 'wanted' });
+    expect(w.B.lane).toBe(1);
+    w.net.run(5);
+    expect(P(w)).toBeUndefined();
+    expect(last(w)).toMatchObject({ how: 'stopped', charge: 100 * last(w).p.level });
+    expect(rec(w)).toMatchObject({ id: 1, state: 'stopped', officer: 'a1' });
+    // held by a queue ahead with the patrol car beside: that is not standing still by choice
+    const q = world();
+    wanted(q);
+    put(q.bob.driver, q.seg, q.B.s, 1, 0, 0); q.bob.driver.st.braking = true;
+    put(q.ada.driver, q.seg, q.B.s - 150, 2, 0, 0); q.ada.driver.st.braking = true;
+    const hold = q.a.stops.holdUp.bind(q.a.stops);
+    q.a.stops.holdUp = () => 'held up in a queue';
+    q.net.run(PURSUIT.standS + 10);
+    expect(P(q)).toMatchObject({ state: 'wanted' });
+    q.a.stops.holdUp = hold;
+    // with no patrol car beside they could stand there as long as they liked
+    const x = world();
+    wanted(x);
+    officerAway(x);
+    put(x.bob.driver, x.seg, x.B.s, 1, 0, 0); x.bob.driver.st.braking = true;
+    x.net.run(PURSUIT.standS + 10);
+    expect(P(x)).toMatchObject({ state: 'wanted' });
+  }, 240_000);
+
+  it('going away shakes nobody off: the circle goes on growing, officers are told, and one gone for good is in nobody’s way', () => {
+    const w = world({ graceSeconds: 20 });
+    wanted(w);
+    put(w.ada.driver, w.seg, w.B.s - 200, 1, 0, 0); w.ada.driver.st.braking = true;
+    put(w.bob.driver, w.seg, w.B.s, 1, 0, 0); w.bob.driver.st.braking = true;
+    w.net.run(1);
+    const seen = { x: P(w)!.seen!.x, y: P(w)!.seen!.y };
+    w.net.disconnect('b1');
+    w.net.run(10);
+    // within the grace period: the officer is told, and the circle has grown where it was
+    expect(P(w)).toMatchObject({ state: 'wanted', away: true, lost: false, seen });
+    expect(w.ca.pursuit[0]).toMatchObject({ state: 'wanted', away: true, wait: 'the driver is away', area: { x: seen.x, y: seen.y } });
+    expect(w.ca.pursuit[0].area!.r).toBeGreaterThan(PURSUIT.areaR0 + 8 * SPEEDS[5] * PURSUIT.areaGrow);
+    expect(pursuitLine(w.ca.pursuit[0])).toMatch(/the driver is away/);
+    const under = () => (w.a as unknown as { underStop(key: string): boolean }).underStop('b1');
+    expect(under()).toBe(true);
+    // past it: still wanted, but shown to no officer, and their contract is held up no longer
+    w.net.run(40);
+    expect(P(w)).toMatchObject({ state: 'wanted', away: true, lost: true, seen });
+    expect(w.a.pursuits.radius(P(w)!)).toBe(PURSUIT.areaMax);
+    expect(w.ca.pursuit).toEqual([]);
+    expect(under()).toBe(false);
+    // back, where the officer who waited sees them at once: wanted, and the officers are shown it again
+    const cb = w.net.connect('b1', 'bob', { station: 'kestrel', rttMs: 60 });
+    w.net.run(1);
+    expect(cb.pursuit).toMatchObject([{ role: 'suspect', state: 'wanted', wait: null, area: { x: seen.x, y: seen.y, r: PURSUIT.areaR0 }, seen: { ageS: 0, by: 'patrol' } }]);
+    expect(w.ca.pursuit).toMatchObject([{ role: 'officer', state: 'wanted', wait: null, ship: w.B.id }]);
+    expect(w.ca.pursuit[0].away).toBeUndefined();
+    // with the officer gone on meanwhile they come back into a circle at its widest, where they were last seen
+    const x = world({ graceSeconds: 20 });
+    wanted(x);
+    put(x.bob.driver, x.seg, x.B.s, 1, 0, 0); x.bob.driver.st.braking = true;
+    x.net.run(1);
+    x.net.disconnect('b1');
+    x.net.run(20);
+    officerAway(x);
+    x.net.run(40);
+    const xb = x.net.connect('b1', 'bob', { station: 'kestrel', rttMs: 60 });
+    x.net.run(1);
+    expect(xb.pursuit).toMatchObject([{ role: 'suspect', state: 'wanted', area: { r: PURSUIT.areaMax }, outS: 0 }]);
+    x.net.run(PURSUIT.outS + 4);
+    expect(P(x)).toMatchObject({ state: 'wanted' });
+  }, 240_000);
+});
+
 describe('while warned or wanted', () => {
   it('no dock takes the ship, the job cannot be given up and no shift can be started; all of it ends with the pursuit', () => {
     const w = world();

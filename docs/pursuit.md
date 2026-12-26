@@ -8,10 +8,11 @@ A pursuit starts only from a traffic stop (#66) that ended as **refused**, and i
 
 A refusal is not a pursuit yet. Both parties are shown the reason and a **20 s final warning**.
 
-- The clock stands still, and the driver is told why, while they cannot fairly stop: no safe place in reach, finishing a slip road, held up in a queue, stopped by a crash, or the officer away for the moment.
+- The clock stands still, and the driver is told why, while they cannot fairly stop: no safe place in reach, finishing a slip road, held up in a queue, their ship crashed or broken down, or the officer away for the moment. A crash or a breakdown is not complying, on the shoulder or off it.
 - A driver who comes to rest off the running lanes inside it has **complied**: the same stop record is open again as `stopped`, and nothing is added.
 - The officer who gave the order may call it off (`stopEnd`) during the warning, and not afterwards. It ends too if that officer ends the shift or leaves for good.
 - When it runs out the driver is **wanted at level 1**, for the reason the stop recorded.
+- **One warning for a stop.** A driver who complied, gave up or was stopped is back in the same stop record. Driving off from it again is wanted at once, at no less than the level they had: there is no second warning, and no starting again at level 1.
 - A driver who drives off from a stop after a check had found something is wanted at once at **level 2**, with no second warning. With nothing found yet, driving off is a refusal like any other and gets the warning.
 
 ## Wanted level, 1 to 5
@@ -45,7 +46,7 @@ A circle round the **last confirmed sighting**.
 | --- | --- | --- |
 | complied | at rest off the running lanes during the warning | the stop is open again as `stopped`; nothing added |
 | surrendered | wanted, at rest off the running lanes for 3 s; or the control `surrender` at rest anywhere, a running lane included | fleeing is charged; the stop is open again as `stopped` |
-| stopped | wanted, and standing for 3 s out of fuel, broken down, crashed, or at the door of a dock | the same |
+| stopped | wanted, and standing for 3 s out of fuel, broken down, crashed, or at the door of a dock; or standing 30 s anywhere, a running lane included, with a patrol car within 300 (not while a queue ahead holds them) | the same |
 | escaped | 6 s outside the circle unseen | wanted status, the sightings of the ship and their pins are cleared; no warrant; fines already settled stay |
 | cancelled | the officer called the warning off, or left during it | the driver is free |
 | gone | an AI ship that has left the world, crashed, or that nobody is after any more | nothing |
@@ -66,7 +67,9 @@ While warned or wanted:
 
 ## Away, and restarts
 
-- A suspect who disconnects, or whose connection changes, is **away**: every clock of the pursuit stands still. It is never an escape and never a surrender. Back within the grace period or long after it, they are wanted as before, with the circle where they were last seen.
+- A suspect who disconnects, or whose connection changes, is **away**: every clock of the pursuit stands still but one. It is never an escape and never a surrender. Back within the grace period or long after it, they are wanted as before.
+- While they are away the search circle stays where they were last seen and goes on growing to its widest, so going away shakes nobody off: an officer who waits sees them the moment they are back, and one who has driven on left them inside a circle 6000 wide. Officers are told the driver is away (`away: true` in the view, with `area` and `seen` as they were).
+- Once the driver has lost their place in the world (the grace period is over) the pursuit is shown to no officer until they are back, and it holds their contract up no longer: it times out as anybody's would.
 - A restart keeps a human suspect's pursuit, waiting for them. An AI suspect's ends: its ship is gone with the old traffic.
 - The suspect's seat remembers each ended pursuit by its name (`flee:` + the refused stop's `stopKey`), so a restart from a save made while they were still wanted does not bring it back, and fleeing is not charged twice. Up to 500 pursuits of absent drivers are kept.
 
@@ -81,7 +84,7 @@ The same rules. An AI ship that refused is warned for 20 s (it does not think ag
 
 ```
 PursuitView { id, role: 'suspect' | 'officer', state: 'warning' | 'wanted' | 'ended', level, why, raised,
-  leftS, wait, area: { x, y, r } | null, seen: { ageS, by: 'patrol' | 'camera' } | null, outS, needS,
+  leftS, wait, away?: true, area: { x, y, r } | null, seen: { ageS, by: 'patrol' | 'camera' } | null, outS, needS,
   end: 'complied' | 'escaped' | 'surrendered' | 'stopped' | 'cancelled' | 'gone' | null, charge, ship }
 ```
 
@@ -112,6 +115,7 @@ Wording is pure functions in `src/pursuitview.ts`. Neither party is told anythin
 | `areaR0`, `areaGrow`, `areaMax` | the circle | 1000, 0.5 × the limit, 6000 |
 | `outS` | outside unseen to escape | 6 s |
 | `rest`, `restS` | at rest, and for how long | 3, 3 s |
+| `standS` | standing anywhere with a patrol beside | 30 s |
 | `aiHaste` | an AI suspect's speed | 1.2 × the limit |
 | `aiNear`, `aiYieldS`, `aiPlainS` | when an AI suspect gives up | 300; 20/45/90/240 s; 20 s |
 | `aiAloneS`, `onItR` | an AI pursuit nobody is on | 180 s, 2500 |

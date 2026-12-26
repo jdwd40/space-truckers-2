@@ -311,7 +311,7 @@ export class Authority {
       // (a driver who is not connected is away: a rig braking to a stand because its driver dropped out is nobody giving up)
       drivers: () => [...this.seats.values()].map((s) => {
         const d = s.driver, v = d.veh;
-        return { key: s.key, veh: v, road: s.connected && !d.held && d.st.mode === 'drive' && d.pstate !== 'docked', officer: !!d.duty, stuck: v.state === 'crashed' || v.state === 'broken' || d.st.fuel <= 0 || d.atClosedDock() };
+        return { key: s.key, veh: v, road: s.connected && !d.held && d.st.mode === 'drive' && d.pstate !== 'docked', officer: !!d.duty, stuck: d.st.fuel <= 0 || d.atClosedDock(), wrecked: v.state === 'crashed' || v.state === 'broken' };
       }),
       holdsSlot: (key) => this.holdsSlot(key),
       found: (stop) => this.inspect.groundsOf(stop).length > 0,
@@ -1175,7 +1175,8 @@ export class Authority {
     return why;
   }
   /** whether an officer's order to stop, or the stop itself, is open on this driver (#66): their load stays as it is until it ends */
-  private underStop(key: string): boolean { const r = this.stops.openFor(key); return (!!r && r.officer !== key) || !!this.pursuits.suspect(key); }
+  // (a wanted driver who has lost their place in the world holds nothing up: their contract times out as anybody's would)
+  private underStop(key: string): boolean { const r = this.stops.openFor(key); return (!!r && r.officer !== key) || (!!this.pursuits.suspect(key) && this.holdsSlot(key)); }
 
   /**
    * What a stopped vehicle's papers say and what it really carries (#67). Asked for only by `Inspect` when a check has

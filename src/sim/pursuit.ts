@@ -28,8 +28,13 @@ export interface PursuitView {
   raised: string | null;
   /** whole seconds of the warning left; 0 once wanted. It stands still while `wait` is set */
   leftS: number;
-  /** why the warning clock stands still, in plain words; null while it runs */
+  /**
+   * why the warning clock stands still, in plain words; null while it runs. Once wanted it is set only while the
+   * driver is away: nothing runs then but the search area, which goes on growing
+   */
   wait: string | null;
+  /** the suspect is away (their connection is lost): `area` and `seen` stay as they were, and the area goes on growing */
+  away?: boolean;
   /** the search area: a circle round the last confirmed sighting, in world units, `r` to the nearest 50. Null during the warning */
   area: { x: number; y: number; r: number } | null;
   /** the last confirmed sighting: how many whole seconds ago, and by what. Null during the warning */
@@ -63,5 +68,6 @@ export function pursuitLine(v: PursuitView): string {
   }
   const level = `Wanted level ${v.level}`;
   if (you) return v.outS > 0 ? `${level} · outside the search area: ${Math.max(0, v.needS - v.outS)} s to get away unseen` : `${level} · leave the search area unseen, or stop to give yourself up`;
+  if (v.wait) return `${level}: ${v.why} · ${v.wait}`;
   return `${level}: ${v.why} · last seen ${v.seen ? `${v.seen.ageS} s ago by a ${v.seen.by}` : 'nowhere yet'}`;
 }
