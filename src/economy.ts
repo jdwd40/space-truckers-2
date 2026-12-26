@@ -13,7 +13,8 @@
  *              Not stock either; it holds the room against capacity so two jobs cannot both fill the same shortage.
  * What a job does with these (reserving on acceptance, loading, settling, cancelling) is src/freight.ts (#57); the
  * primitives here (`reserve`, `release`, `claim`, `unclaim`, `dispatch`, `arrive`, `writeOff`) are the accounting it
- * builds on. None of them creates units: `writeOff` is the only one that destroys any, for a load lost on the road.
+ * builds on. None of them creates units: `writeOff` (a load lost on the road) and
+ * `divert` (an illegal load, #63) are the only ones that take any out.
  */
 import { COLONIES, PROFILES, type Commodity, type StockProfile } from './colonies';
 import type { WorldSystem } from './multiplayer/lifecycle';
@@ -90,6 +91,8 @@ export interface EconomyCheckpoint {
   slots: { station: string; commodity: Commodity; available: number; reserved: number; incoming: number; claimed?: number; unmet: number; short: boolean; recovered: number; output: number }[];
   /** thousandths of a unit made and used since the world began: with what is held and lost, the whole account */
   made?: number; used?: number;
+  /** and taken out of circulation by illegal loads (#63) */
+  diverted?: number;
 }
 
 const units = (milli: number) => Math.floor(milli / MILLI);
@@ -115,6 +118,7 @@ export class Economy {
   private cycles = 0;
   private made = 0;
   private used = 0;
+  private diverted = 0;
 
   constructor(profiles: Readonly<Record<string, readonly StockProfile[]>> = PROFILES) {
     for (const station of Object.keys(profiles)) {
@@ -134,12 +138,12 @@ export class Economy {
   /**
    * The whole account, in thousandths of a unit: what every store holds (available, reserved and incoming, which no
    * primitive here creates or destroys), and what production has made and consumption used since the world began.
-   * held - made + used is constant but for units written off (#57).
+   * held - made + used + diverted is constant but for units written off (#57); `diverted` left as illegal loads (#63).
    */
-  totals(): { held: number; made: number; used: number } {
+  totals(): { held: number; made: number; used: number; diverted: number } {
     let held = 0;
     for (const s of this.slots.values()) held += s.available + s.reserved + s.incoming;
-    return { held, made: this.made, used: this.used };
+    return { held, made: this.made, used: this.used, diverted: this.diverted };
   }
   get cycleCount() { return this.cycles; }
 
@@ -267,6 +271,17 @@ export class Economy {
     return units(m);
   }
 
+  /**
+   * Reserved units leave the store for somewhere no colony counts (#63, a diverted load): out of circulation, and
+   * remembered in `totals().diverted`. False, changing nothing, if that many are not reserved.
+   */
+  divert(station: string, commodity: Commodity, qty: number): boolean {
+    const s = this.slot(station, commodity), m = whole(qty) * MILLI;
+    if (m <= 0 || m > s.reserved) return false;
+    s.reserved -= m; this.diverted += m;
+    return true;
+  }
+
   /** room not yet spoken for, in thousandths */
   private room(s: Slot): number { return Math.max(0, s.profile.capacity * MILLI - s.available - s.reserved - s.incoming - s.claimed); }
 
@@ -310,7 +325,7 @@ export class Economy {
 
   checkpoint(): EconomyCheckpoint {
     return {
-      v: ECONOMY_VERSION, carry: this.carry, cycles: this.cycles, made: this.made, used: this.used,
+      v: ECONOMY_VERSION, carry: this.carry, cycles: this.cycles, made: this.made, used: this.used, diverted: this.diverted,
       slots: this.order.map((k) => {
         const s = this.slots.get(k)!;
         const [station, commodity] = k.split('/') as [string, Commodity];
@@ -332,6 +347,7 @@ export class Economy {
     this.cycles = int(d.cycles, 0, Number.MAX_SAFE_INTEGER, 0);
     this.made = int(d.made, 0, Number.MAX_SAFE_INTEGER, 0);
     this.used = int(d.used, 0, Number.MAX_SAFE_INTEGER, 0);
+    this.diverted = int(d.diverted, 0, Number.MAX_SAFE_INTEGER, 0);
     for (const e of d.slots) {
       if (!e || !this.has(e.station, e.commodity)) continue;
       const s = this.slot(e.station, e.commodity), cap = s.profile.capacity * MILLI;

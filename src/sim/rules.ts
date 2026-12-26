@@ -5,6 +5,7 @@
  */
 export { SPEEDS } from '../speeds';
 import type { Commodity } from '../colonies';
+import type { IllicitView } from '../underworld';
 export const KMH = 4.5; // display factor
 
 export interface HaulClass { name: string; trailers: number[]; payloadTonnes: number; mult: number; rank: number; }
@@ -27,6 +28,8 @@ export interface Job {
   stage: 'pickup' | 'deliver'; target: number; elapsed: number; locked?: boolean; remote?: boolean; delayed?: boolean;
   /** a colony freight contract (#57): the commodity and whole units carried; absent on a solo flavour-text job */
   commodity?: Commodity; qty?: number;
+  /** an illegal load (#63): what it is and what its papers say, for its own driver only */
+  illegal?: IllicitView;
 }
 
 export const FUEL_PRICE = 2.4; // credits per percent

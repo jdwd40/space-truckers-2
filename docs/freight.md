@@ -64,6 +64,10 @@ The books refusing an outcome (a contract id they hold with other terms included
 
 `server/test/freight.test.ts` loses the process between a committed delivery and the next checkpoint and restores twice: stock, demand and ledger agree, and the repeat applies nothing.
 
+## Illegal work (#63)
+
+An illegal load is the same contract with a private part, `Contract.illicit`, opened by `Freight.open`. `secure`, `ship`, `giveBack` and `lose` are the only places that treat its goods differently. See [underworld.md](underworld.md).
+
 ## AI hauliers (#59)
 
 `Hauliers` (`src/hauliers.ts`) uses the same `accept`, `load`, `deliver` and `fail`, with its own holder ids, so its loads are in the same books as a driver's. `Freight.commission(from, to, qty, nowMs)` issues an offer for a named destination, priced and stock-checked like any other, when the board has none that suits. After a restart a contract is live if a seat carries it or `Hauliers.holds` it. See [hauliers.md](hauliers.md).
