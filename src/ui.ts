@@ -1,4 +1,6 @@
 import { boardLayout } from './boardlayout';
+import { MARK, REVIEW, TAKE_DELAY, cardLine, listLayout, mayTake, reviewLayout, reviewLines, riskText, sourceText, standingLine, standingNews, stripText } from './shadyview';
+import type { UnderworldRec } from './multiplayer/protocol';
 import Phaser from 'phaser';
 import { boardStillWanted } from './boardgate';
 import { dockStockLine, emptyBoardText, landedLine } from './marketview';
@@ -67,7 +69,10 @@ export class UIScene extends Phaser.Scene {
   /** the sat-nav banner's own scale: larger than the rest of the HUD on a narrow portrait screen, where it would be unreadable (#54) */
   bu = 1;
   last: Record<string, string> = {};
-  pendingBoard: { st: Station; jobs: Job[]; summary: any } | null = null;
+  pendingBoard: { st: Station; jobs: Job[]; summary: any; illegal: Job[] } | null = null;
+  /** the illegal work page that is open (#63): the list, or the review of one offer */
+  shady: { job: Job | null; since: number; /** when it was first drawn (browser time) */ shown: number | null } | null = null;
+  private standingSeen: UnderworldRec | null = null;
   // "Entering <zone>" title card: shown when driving, queued otherwise, never repeated for the same zone within 60 s
   zoneCard!: Phaser.GameObjects.Container; zoneName!: Phaser.GameObjects.Text; zoneTag!: Phaser.GameObjects.Text;
   // the card runs on the wall clock (not frame deltas, which Phaser smooths and clamps): zoneCardAt is when it opened,
@@ -93,7 +98,7 @@ export class UIScene extends Phaser.Scene {
     bus.on('hintHide', () => { if (this.hintTimer > 0.5) this.hintTimer = 0.5; });
     bus.on('repairQuote', (q: RepairQuote) => this.openQuote(q));
     bus.on('hqDesk', (d: HQDesk) => this.openHQ(d));
-    bus.on('board', (st: Station, jobs: Job[], summary: any) => { this.pendingBoard = { st, jobs, summary }; this.time.delayedCall(summary ? 900 : 200, () => this.openBoard()); });
+    bus.on('board', (st: Station, jobs: Job[], summary: any, illegal: Job[] = []) => { this.pendingBoard = { st, jobs, summary, illegal }; this.time.delayedCall(summary ? 900 : 200, () => this.openBoard()); });
     bus.on('zone', (z: ZoneDef) => { this.pendingZone = z; });
     // the sector map covers the whole screen: hide the HUD under it and bring it back as it was
     bus.on('sectormap', (open: boolean) => this.root.setVisible(!open));
@@ -130,6 +135,7 @@ export class UIScene extends Phaser.Scene {
       else this.world.sectorMap?.keys.some((f) => f(k));
       return;
     }
+    if (this.shady) { this.shadyKey(k, e.timeStamp); return; }
     if (k === 'escape' || k === 'p') { this.togglePause(); return; }
     if (this.board) { this.boardKey(k); return; }
     if (this.modal) {
@@ -586,6 +592,13 @@ export class UIScene extends Phaser.Scene {
     radio.update(dt);
     // stock and shortages on an open board are the authority's latest (#58)
     if (this.board && this.world.mp && this.board.market !== this.world.mp.market) this.openBoard();
+    // underworld standing went up, and perhaps someone new will deal (#63)
+    const uw = this.world.mp?.underworld ?? null;
+    if (uw !== this.standingSeen) {
+      const news = standingNews(this.standingSeen, uw, (id) => this.world.net.byId[id].name);
+      this.standingSeen = uw;
+      if (news) this.showToast(news, '#ffd27a', 5000);
+    }
     // radio panel: station, volume ticks and the DJ / CB caption
     const rdk = `${radio.station}:${radio.volume}`;
     if (this.last.radio !== rdk) {
@@ -627,16 +640,17 @@ export class UIScene extends Phaser.Scene {
     if (this.last.job !== jkey) {
       this.last.job = jkey;
       this.jobG.clear();
-      const h = (job ? 104 : 54) * u + (fav ? 22 * u : 0);
+      // an illegal load says so, and what its papers say (#63); a favour then takes the bonus line's place
+      const shady = job?.illegal, h = (job ? 104 : 54) * u + (shady ? 28 * u : fav ? 22 * u : 0);
       this.jobG.fillStyle(0x000000, 0.25); this.jobG.fillRoundedRect(17 * u, 98 * u, 300 * u, h, 12 * u);
       this.jobG.fillStyle(PANEL, 0.88); this.jobG.fillRoundedRect(14 * u, 94 * u, 300 * u, h, 12 * u);
       this.jobG.lineStyle(2 * u, job ? 0xffd23c : EDGE, 0.9); this.jobG.strokeRoundedRect(14 * u, 94 * u, 300 * u, h, 12 * u);
       if (job) {
         const dest = w.net.byId[job.stage === 'pickup' ? job.from : job.to].name;
-        this.jobT.setText(job.stage === 'pickup' ? `Collect: ${job.cargo}` : `${job.cargo}`);
+        this.jobT.setText(`${shady ? '⚠ ' : ''}${job.stage === 'pickup' ? 'Collect: ' : ''}${job.cargo}`);
         const left = Math.max(0, job.target - job.elapsed);
         const bonus = left > 0 ? `On-time bonus: ${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}` : 'Bonus time passed — no rush';
-        this.jobSub.setText(`${job.stage === 'pickup' ? 'Pick up at' : 'Deliver to'} ${dest}\nPays ${money(job.pay)} · ${distTxt(w.remain)} to go\n${bonus}` + (fav ? `\n${fav}` : ''));
+        this.jobSub.setText(`${job.stage === 'pickup' ? 'Pick up at' : 'Deliver to'} ${dest}\nPays ${money(job.pay)} · ${distTxt(w.remain)} to go\n${shady && fav ? fav : bonus}` + (shady ? `\n${cardLine(shady)}` : fav ? `\n${fav}` : ''));
       } else {
         this.jobT.setText(G.mode === 'title' ? 'Welcome, hauler' : 'No job right now');
         this.jobSub.setText('Dock at a station to pick one' + (fav ? `\n${fav}` : ''));
@@ -770,7 +784,7 @@ export class UIScene extends Phaser.Scene {
   }
 
   // ------------------------------------------------------------------ modals
-  private closeModal() { this.board = null; if (this.modal) { this.modal.destroy(true); this.modal = null; } }
+  private closeModal() { this.board = null; this.shady = null; if (this.modal) { this.modal.destroy(true); this.modal = null; } }
   private dim(): Phaser.GameObjects.Container {
     this.closeModal();
     const W = this.scale.width, H = this.scale.height;
@@ -817,10 +831,13 @@ export class UIScene extends Phaser.Scene {
     if (!boardStillWanted(this.world.mp?.boardGate() ?? null)) return;
     // docked with the sector map open (a shared drive goes on under it): the board takes over, and its keys with it
     if (this.world.sectorOpen) this.world.closeSectorMap();
+    // an illegal work page is open: the news is for that page (#63)
+    if (this.shady && this.refreshShady()) return;
     const { st, jobs, summary } = pb, market = this.world.mp?.market ?? null, online = !!this.world.mp;
     const W = this.scale.width, H = this.scale.height;
     const stock = dockStockLine(market, st.id), landed = summary?.landed ? landedLine(summary.landed as Landed, (id) => this.world.net.byId[id].name) : null;
-    const layout = boardLayout(W, H, this.u, { jobs: jobs.length, stock: !!stock, delivered: summary ? (landed ? 2 : 1) : 0 });
+    const strip = this.hasShady() ? stripText(pb.illegal, this.world.mp?.underworld?.standing ?? 0, money, W >= 640) : null;
+    const layout = boardLayout(W, H, this.u, { jobs: jobs.length, stock: !!stock, delivered: summary ? (landed ? 2 : 1) : 0, shady: !!strip });
     const { narrow, u } = layout, k = u / this.u;
     const txt = (x: number, y: number, s: string, size: number, color?: string, bold?: boolean, origin?: [number, number]) => this.txt(x, y, s, size * k, color, bold, origin);
     const btn = (x: number, y: number, w: number, h: number, label: string, size: number, run: () => void, fill?: number, stroke?: number) => this.btn(x, y, w, h, label, size * k, run, fill, stroke);
@@ -894,9 +911,14 @@ export class UIScene extends Phaser.Scene {
       y += rh;
     });
     const foot = online ? 'Bigger hauls unlock as you earn. The board updates as loads are taken.' : 'Bigger hauls unlock as you earn. Spend your earnings in the Rig Garage.';
+    if (strip) {
+      const sb = btn(W / 2, y0 + ph - 33 * u, pw - 2 * pad, 46 * u, strip, 15, () => { sfx.click(); this.openShady(); }, pb.illegal.length ? 0x4a3208 : 0x1c2a52, pb.illegal.length ? 0xffb347 : EDGE);
+      if (sb.t.width > sb.w - 16 * u) sb.t.setScale((sb.w - 16 * u) / sb.t.width);
+      c.add(sb.c);
+    }
     const footT = txt(W / 2, y0 + ph - 22 * u, foot, narrow ? 11 : 13, '#a9bce6', false, [0.5, 0.5]);
     if (footT.width > pw - 2 * pad) footT.setScale((pw - 2 * pad) / footT.width);
-    c.add(footT);
+    if (strip) footT.destroy(); else c.add(footT);
     // the number keys take a row only once it has been on screen for a moment: 1 to 5 set the speed on the road, and a
     // refresh can put another load under the same number
     const rows = jobs.map((x) => `${x.id}:${x.pay}`).join('|');
@@ -910,9 +932,109 @@ export class UIScene extends Phaser.Scene {
     const b = this.board!;
     if (this.time.now - b.since < BOARD_KEY_DELAY) return;
     if (k === 'h' && this.world.mp && this.world.hasHQ) { this.boardToHQ(); return; }
+    if (k === 'i' && this.hasShady() && (this.pendingBoard?.illegal.length || this.world.mp?.underworld?.standing)) { sfx.click(); this.openShady(); return; }
     const job = b.jobs[Number(k) - 1];
     if (!job) return;
     if (job.locked) this.showToast(`${job.cargo} needs rank ${RANKS[CLASSES[job.cls].rank].name}`, '#ffd27a', 2500); else this.takeJob(job);
+  }
+
+  // ------------------------------------------------------------------ illegal work (#63)
+  /** illegal work is for truckers in a shared drive: never on a police shift */
+  private hasShady(): boolean { const mp = this.world.mp; return !!mp && !mp.driver.duty; }
+  /** a board arrived while an illegal page is open: true when that page has dealt with it */
+  private refreshShady(): boolean {
+    const pb = this.pendingBoard!, open = this.shady!.job;
+    if (open) {
+      const now = pb.illegal.find((j) => j.id === open.id);
+      if (now && now.pay === open.pay && !now.locked === !open.locked) return true;
+      this.showToast('That offer has gone', '#ffd27a', 3000);
+    }
+    if (!pb.illegal.length && !this.world.mp?.underworld?.standing) { this.closeModal(); return false; }
+    this.openShady();
+    return true;
+  }
+  /** a page of its own look: a striped bar across the top, the warning sign and the word */
+  private shadyPage(l: { u: number; w: number; h: number; pad: number }, title: string, sub: string) {
+    const W = this.scale.width, H = this.scale.height, { u } = l, k = u / this.u, c = this.dim();
+    const pw = l.w * u, ph = l.h * u, x0 = W / 2 - pw / 2, y0 = H / 2 - ph / 2, pad = l.pad * u;
+    c.add(this.panel(x0, y0, pw, ph, 0.98));
+    const g = this.add.graphics(), sw = 14 * u, sh = 10 * u, y = y0 + 8 * u;
+    for (let x = x0 + pad, i = 0; x < x0 + pw - pad - 1; x += sw, i++) { g.fillStyle(i % 2 ? 0x1a1405 : 0xffb347, 1); g.fillRect(x, y, Math.min(sw, x0 + pw - pad - x), sh); }
+    c.add(g);
+    const t = this.txt(x0 + pad, y0 + 26 * u, title, 22 * k, '#ffd27a');
+    if (t.width > pw - 2 * pad) t.setScale((pw - 2 * pad) / t.width);
+    c.add(t);
+    const s = this.txt(x0 + pad, y0 + 56 * u, sub, 13 * k, '#cfe0ff', false).setWordWrapWidth(pw - 2 * pad);
+    if (s.height > 44 * u) s.setScale((44 * u) / s.height);
+    c.add(s);
+    return { c, x0, y0, pw, ph, pad, u, k };
+  }
+  private openShady() {
+    const pb = this.pendingBoard; if (!pb || !this.hasShady()) return;
+    const offers = pb.illegal, nameOf = (id: string) => this.world.net.byId[id].name;
+    const l = listLayout(this.scale.width, this.scale.height, this.u, offers.length);
+    const { c, x0, y0, pw, ph, pad, u, k } = this.shadyPage(l, `⚠ Illegal work — ${pb.st.name}`, standingLine(this.world.mp!.underworld, nameOf));
+    let y = y0 + l.headH * u;
+    if (!offers.length) c.add(this.txt(x0 + pw / 2, y + 40 * u, 'No illegal work here just now.', 16 * k, '#cfe0ff', false, [0.5, 0.5]));
+    offers.forEach((job, i) => {
+      const x = job.illegal!, right = x0 + pw - pad, lx = x0 + pad + 14 * u, bw = 112 * u, w = right - lx - bw - 24 * u, g = this.add.graphics();
+      // tall rows: the pay stands over the button; wide ones have no height for that, and it stands beside it
+      const payX = l.narrow ? right - 12 * u : right - bw - 28 * u;
+      g.fillStyle(0x2b2110, 1); g.fillRoundedRect(x0 + pad, y, pw - 2 * pad, l.rowH * u - 10 * u, 10 * u);
+      g.lineStyle(2 * u, 0xffb347, 1); g.strokeRoundedRect(x0 + pad, y, pw - 2 * pad, l.rowH * u - 10 * u, 10 * u);
+      c.add(g);
+      const name = this.txt(lx, y + 10 * u, `${MARK} · ${job.cargo}`, 17 * k, '#ffe2b0');
+      const nameW = payX - lx - 92 * u;
+      if (name.width > nameW) name.setScale(nameW / name.width);
+      c.add(name);
+      c.add(this.txt(payX, y + 10 * u, money(job.pay), 20 * k, '#ffe27a', true, [1, 0]));
+      const a = this.txt(lx, y + 36 * u, `${sourceText(x)} · ${riskText(x)}`, 13 * k, '#ffd27a', false).setWordWrapWidth(w);
+      const route = job.remote ? `Collect at ${nameOf(job.from)} → ${nameOf(job.to)}` : `Loads here → ${nameOf(job.to)}`;
+      c.add([a, this.txt(lx, a.y + a.height + 3 * u, `${route} · ${distTxt(job.dist)}`, 13 * k, '#cfe0ff', false).setWordWrapWidth(w)]);
+      const bx = right - 12 * u - bw / 2, by = y + (l.narrow ? l.rowH - 42 : (l.rowH - 10) / 2) * u;
+      if (job.locked) c.add(this.txt(bx, by, `Needs rank\n${RANKS[CLASSES[job.cls].rank].name}`, 12 * k, '#d2daf0', true, [0.5, 0.5]).setAlign('center'));
+      else c.add(this.btn(bx, by, bw, 46 * u, this.scale.width >= 640 ? `Review (${i + 1})` : 'Review', 16 * k, () => { sfx.click(); this.openReview(job); }, 0x4a3208, 0xffb347).c);
+      y += l.rowH * u;
+    });
+    c.add(this.btn(x0 + pw / 2, y0 + ph - 38 * u, Math.min(300 * u, pw - 2 * pad), 48 * u, 'Back to the job board', 17 * k, () => this.shadyBack(), 0x1c2a52, EDGE).c);
+    this.shady = { job: null, since: this.time.now, shown: null };
+  }
+  /** everything about one offer, and the only place it can be taken from */
+  private openReview(job: Job) {
+    const pb = this.pendingBoard; if (!pb || !job.illegal) return;
+    const nameOf = (id: string) => this.world.net.byId[id].name;
+    const lines = reviewLines(job, job.illegal, { from: nameOf(job.from), to: nameOf(job.to), run: `${distTxt(job.dist)}, bonus if under ${Math.ceil(job.target / 60)} min`, pay: money(job.pay) });
+    const l = reviewLayout(this.scale.width, this.scale.height, this.u, lines);
+    const { c, x0, y0, pw, ph, pad, u, k } = this.shadyPage(l, `${MARK} JOB — ${job.cargo}`, 'Check the terms. Nothing is agreed until you take it.');
+    let y = y0 + l.headH * u;
+    for (const [label, text] of lines) {
+      const t = this.txt(x0 + pad + REVIEW.label * u, y, text, REVIEW.size * k, label === 'Pay' ? '#ffe27a' : '#ffffff', label === 'Pay').setWordWrapWidth(pw - 2 * pad - REVIEW.label * u);
+      c.add([this.txt(x0 + pad, y, label, REVIEW.size * k, '#ffd27a'), t]);
+      y += Math.max(REVIEW.line * u, t.height) + REVIEW.gap * u;
+    }
+    const bw = (pw - 2 * pad - 12 * u) / 2, by = y0 + ph - 38 * u, keys = this.scale.width >= 640;
+    const take = this.btn(x0 + pad + bw / 2, by, bw, 50 * u, `Take illegal job${keys ? ' (T)' : ''}`, 16 * k, () => this.takeShady(this.input.activePointer.downTime), 0x7a3b10, 0xffb347);
+    take.c.setAlpha(0.45);
+    c.add([take.c, this.btn(x0 + pw - pad - bw / 2, by, bw, 50 * u, `Back${keys ? ' (Esc)' : ''}`, 16 * k, () => this.shadyBack(), 0x1c2a52, EDGE).c]);
+    const page = this.shady = { job, since: this.time.now, shown: null as number | null };
+    // the end of the second frame: by then the first one with this page has reached the screen
+    const drawn = Phaser.Core.Events.POST_RENDER;
+    this.game.events.once(drawn, () => this.game.events.once(drawn, () => {
+      window.setTimeout(() => { if (this.shady === page && take.c.active) take.c.setAlpha(1); }, TAKE_DELAY);
+      page.shown = performance.now();
+    }));
+  }
+  /** `pressed`: when the finger or key went down, in browser time */
+  private takeShady(pressed: number) { const s = this.shady; if (s?.job && mayTake(s.shown, pressed)) this.takeJob(s.job); }
+  /** from the review to the list, and from the list to the job board */
+  private shadyBack() { sfx.click(); if (this.shady?.job) this.openShady(); else { this.closeModal(); this.openBoard(); } }
+  private shadyKey(k: string, pressed: number) {
+    const s = this.shady!;
+    if (k === 'escape' || k === 'backspace') { this.shadyBack(); return; }
+    if (s.job) { if (k === 't') this.takeShady(pressed); return; }
+    const job = this.time.now - s.since < BOARD_KEY_DELAY ? undefined : this.pendingBoard?.illegal[Number(k) - 1];
+    if (job?.locked) this.showToast(`${job.cargo} needs rank ${RANKS[CLASSES[job.cls].rank].name}`, '#ffd27a', 2500);
+    else if (job) { sfx.click(); this.openReview(job); }
   }
 
   // ------------------------------------------------------------------ repair bay

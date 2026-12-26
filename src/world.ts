@@ -591,7 +591,7 @@ export class WorldScene extends Phaser.Scene {
       case 'sfx': sfx[e.name]?.(); break;
       case 'shake': this.cameras?.main?.shake(e.dur, e.amount); break;
       // a shared drive's first board waits behind the title screen until the player starts (openFirstBoard)
-      case 'board': if (!(this.mp && G.mode === 'title')) bus.emit('board', e.station, e.jobs, e.result); break;
+      case 'board': if (!(this.mp && G.mode === 'title')) bus.emit('board', e.station, e.jobs, e.result, e.illegal); break;
       case 'police': bus.emit('police', e.reason, e.fine); this.showEscort(); break;
       case 'repairQuote': bus.emit('repairQuote', e.quote); break;
       // like the board, the desk waits behind the title screen, so a key pressed there never answers it (openFirstBoard)
@@ -624,7 +624,7 @@ export class WorldScene extends Phaser.Scene {
   setSpeed(k: number) { if (this.mp) this.mp.control({ k: 'speed', n: k }); else this.driver.setSpeed(k); this.drainEvents(); }
   toggleBrake() { if (this.mp) this.mp.control({ k: 'brake' }); else this.driver.toggleBrake(); this.drainEvents(); }
   laneChange(d: number) { if (this.mp) this.mp.control({ k: 'lane', d: d > 0 ? 1 : -1 }); else this.driver.laneChange(d); this.drainEvents(); }
-  acceptJob(job: Job) { if (this.mp) this.mp.control({ k: 'accept', job: job.id }); else this.driver.acceptJob(job); this.drainEvents(); }
+  acceptJob(job: Job) { if (this.mp) this.mp.control({ k: 'accept', job: job.id, ...(job.illegal && { illegal: true as const }) }); else this.driver.acceptJob(job); this.drainEvents(); }
   depart(st: Station, targetId: string, auto = false) { this.driver.depart(st, targetId, auto); this.drainEvents(); }
   makeJobs(st: Station): Job[] { return this.driver.makeJobs(st); }
   computeRoute(announce: boolean) { this.driver.computeRoute(announce); this.drainEvents(); }
