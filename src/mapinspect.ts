@@ -16,6 +16,10 @@ const TAP_PX = 22, HOVER_PX = 12;
  */
 export interface MapAction { label: string; when?: (at: Pt, info: Inspection | null) => boolean; run: (at: Pt, info: Inspection | null) => boolean | void }
 
+/** a card another feature draws in this one's place (a sighting, #65), read again at each refresh; null closes it */
+export type CustomCard = () => { title: string; sub: string; lines: string[]; actions: MapAction[] } | null;
+export interface Picked { at: Pt; info: Inspection | null; colony?: Station; custom?: CustomCard }
+
 /** the card's title, a short line under it and the details, for what Network.inspect found */
 export function describe(info: Inspection): { title: string; sub: string; lines: string[] } {
   if (info.kind === 'road') {
@@ -77,7 +81,9 @@ export class MapInspector {
   /** extra buttons on the card (a waypoint action, for instance) */
   actions: MapAction[] = [];
   /** what a tap picked, kept until the next tap; the mouse's hover shows when nothing is picked */
-  picked: { at: Pt; info: Inspection | null; colony?: Station } | null = null;
+  picked: Picked | null = null;
+  /** other features' things on the map, asked first when it is tapped */
+  pickers: ((at: Pt, radius: number) => Picked | null)[] = [];
   /** lines other features add to a colony's card (the economy's market), by colony */
   colonyLines: ((st: Station) => string[])[] = [];
   /** called after the picked thing changes, before the map redraws */
@@ -104,6 +110,7 @@ export class MapInspector {
   }
 
   tap(at: Pt, radius: number) {
+    for (const f of this.pickers) { const p = f(at, radius); if (p) { this.pick(p); return; } }
     // a colony's ring wins over the roads that dock inside it
     const colony = colonyAt(this.map.world.net, at.x, at.y, radius);
     if (colony) { this.pickColony(colony, at); return; }
@@ -121,6 +128,9 @@ export class MapInspector {
     this.hover = info;
     this.render();
   }
+
+  /** show a card another feature made */
+  pick(p: Picked) { this.picked = p; this.hover = null; this.render(); }
 
   /** show a colony's card (from a tap, or a keyboard or list pick) */
   pickColony(st: Station, at: Pt = { x: st.x, y: st.y }) {
@@ -160,7 +170,7 @@ export class MapInspector {
     const col = this.picked?.colony;
     if (col) {
       g.lineStyle(Math.max(60, px * 4), 0xffffff, 0.95); g.strokeCircle(col.x, col.y, Math.max(COLONY_REACH + 250, px * 16));
-    } else if (this.picked && !this.picked.info) {
+    } else if (this.picked && !this.picked.info && !this.picked.custom) {
       g.lineStyle(Math.max(30, px * 2.5), 0xffffff, 0.9); g.strokeCircle(this.picked.at.x, this.picked.at.y, Math.max(120, px * 7));
     }
     // the next exit on the player's carriageway: its slip road in green and a ring where it leaves
@@ -215,13 +225,15 @@ export class MapInspector {
       t.setPosition(pxl + 12 * u, py + 6 * u);
       c.add(g); c.add(t);
     }
+    const custom = this.picked?.custom?.() ?? null;
+    if (this.picked?.custom && !custom) this.picked = null;
     const picked = this.picked;
     if (!info && !picked) return;
     const colony = picked?.colony, p = this.map.world.player;
     const market = colony ? this.colonyLines.flatMap((f) => f(colony)) : [];
-    const d = colony ? colonyDetail(m.world.net, colony, p?.seg ? { seg: p.seg, s: p.s } : null, market)
-      : info ? describe(info) : { title: 'Map point', sub: '', lines: [] as string[] };
-    const actions = picked ? this.actions.filter((a) => !a.when || a.when(picked.at, picked.info)) : [];
+    const d = custom ?? (colony ? colonyDetail(m.world.net, colony, p?.seg ? { seg: p.seg, s: p.s } : null, market)
+      : info ? describe(info) : { title: 'Map point', sub: '', lines: [] as string[] });
+    const actions = custom ? custom.actions : picked ? this.actions.filter((a) => !a.when || a.when(picked.at, picked.info)) : [];
     // bottom right on a wide screen (the route comparison has the bottom left); on a narrow one at the top, under the
     // next-exit pill, as the route comparison runs along the bottom
     // (the two cards are 440u and 400u wide with 12u margins: below that, stack this one at the top as on a narrow screen)
@@ -239,11 +251,18 @@ export class MapInspector {
     // closures get a lane diagram: one box per lane, left to right, red with a cross where closed
     let lanesY = -1;
     if (info && (info.kind === 'roadworks' || info.kind === 'incident')) { lanesY = y + 4 * u; y = lanesY + 26 * u + 4 * u; }
-    const bh = 38 * u;
+    // the buttons, on as many rows as they need; a sighting's are used while driving, so never smaller than a finger
+    const bh = custom ? Math.max(44, 38 * u) : 38 * u, gap = custom ? 8 : 10 * u;
     let btnY = -1;
-    if (actions.length) { btnY = y + 6 * u; y = btnY + bh; }
+    const btns = actions.map((a) => { const t = txt(0, 0, a.label, 15, '#ffffff', 0.5); return { a, t, w: Math.max(custom ? 44 : 0, t.width + 28 * u), x: 0, y: 0 }; });
+    if (btns.length) {
+      btnY = y + 6 * u;
+      let bx = 0, by = 0;
+      for (const b of btns) { if (bx && bx + b.w > cw - 2 * pad) { bx = 0; by += bh + gap; } b.x = bx; b.y = by; bx += b.w + gap; }
+      y = btnY + by + bh;
+    }
     const ch = y + pad;
-    const y0 = narrow ? m.insetTop + (ex ? 52 * u : 10 * u) : H - ch - 14 * u;
+    const y0 = narrow ? Math.max(m.insetTop + 2, Math.min(m.insetTop + (ex ? 52 * u : 10 * u), H - ch - 4)) : H - ch - 14 * u;
     const g = m.add.graphics();
     g.fillStyle(0x000000, 0.3); g.fillRoundedRect(x0 + 3 * u, y0 + 4 * u, cw, ch, 12 * u);
     g.fillStyle(0x111a33, 0.96); g.fillRoundedRect(x0, y0, cw, ch, 12 * u);
@@ -275,16 +294,13 @@ export class MapInspector {
       zone(x0 + cw - 48 * u, y0, 48 * u, 48 * u, () => this.close());
     }
     if (btnY >= 0) {
-      let bx = x0 + pad;
-      for (const a of actions) {
-        const t = txt(0, 0, a.label, 15, '#ffffff', 0.5), w = t.width + 28 * u, by = y0 + btnY;
-        const bg = m.add.graphics();
+      for (const { a, t, w, x, y: row } of btns) {
+        const bx = x0 + pad + x, by = y0 + btnY + row, bg = m.add.graphics();
         bg.fillStyle(0x1f5fb8, 1); bg.fillRoundedRect(bx, by, w, bh, 9 * u);
         bg.lineStyle(2 * u, 0x7fc2ff, 1); bg.strokeRoundedRect(bx, by, w, bh, 9 * u);
         t.setPosition(bx + w / 2, by + (bh - t.height) / 2);
         c.add(bg); c.add(t);
         zone(bx, by, w, bh, () => { if (a.run(picked!.at, picked!.info) !== false) this.close(); else this.render(); });
-        bx += w + 10 * u;
       }
     }
     this.cardBox = { x0, y0, x1: x0 + cw, y1: y0 + ch };

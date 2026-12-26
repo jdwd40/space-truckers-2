@@ -12,7 +12,7 @@ export const MOVE_LABEL: Record<PatrolMove, string> = { shoulder: 'Shoulder', em
 /** the keys: L lights, H siren, and 6 to 0 for the manoeuvres in button order (1 to 5 stay the speed keys) */
 export const LIGHTS_KEY = 'l', SIREN_KEY = 'h', BACKUP_KEY = 'k';
 export const MOVE_KEY: Record<PatrolMove, string> = { shoulder: '6', emergency: '7', uturn: '8', contraflow: '9', rejoin: '0' };
-export const PATROL_HELP = 'Patrol: L lights · H siren · K backup · 6 shoulder · 7 emergency lane · 8 U-turn · 9 contraflow · 0 rejoin';
+export const PATROL_HELP = 'Patrol: L lights · H siren · K backup · 6 shoulder · 7 emergency lane · 8 U-turn · 9 contraflow · 0 rejoin · C check plate · I sightings';
 
 /** how long a toggle waits for the authority's answer before it may be asked again */
 export const TOGGLE_WAIT_MS = 1500;
@@ -77,12 +77,12 @@ export interface PatrolRoom { bottom: number; navLeft: number; top: number; bann
 export const TOUCH_MIN = 44;
 
 /**
- * The phone layout: lights, siren and a "Moves" button always on screen, and the five manoeuvres (in PATROL_MOVES order)
+ * The phone layout: lights, siren and a "Moves" button always on screen, and the five manoeuvres (in PATROL_MOVES order) and the plate check
  * only while they are open. Upright: a row above the lane buttons, the manoeuvres under the sat-nav banner. On its side:
  * a stack at the left edge, the manoeuvres in a row under the top cards. On the smallest phones the open manoeuvres lie over
  * the cards at the top instead of reaching down to the car.
  */
-export function patrolPhoneLayout(W: number, H: number, room: PatrolRoom): { lights: Rect; siren: Rect; more: Rect; backup: Rect; status: Rect; moves: Rect[] } {
+export function patrolPhoneLayout(W: number, H: number, room: PatrolRoom): { lights: Rect; siren: Rect; more: Rect; backup: Rect; status: Rect; moves: Rect[]; /** the plate check (#65), the sixth of the buttons that open with the moves */ check: Rect } {
   const gap = 4, x0 = 8, rig = rigArea(W, H, false).y - 2;
   // the backup status line. Upright: under the job card, above the sat-nav banner. On its side: at the top, between the cards
   const u = Math.max(0.55, Math.min(1.6, Math.min(W / 1280, H / 720)));
@@ -93,15 +93,16 @@ export function patrolPhoneLayout(W: number, H: number, room: PatrolRoom): { lig
     const w = Math.min(84, (room.navLeft - 8 - x0 - 3 * gap) / 4), h = H < 600 ? TOUCH_MIN : 46, y = room.bottom - h;
     const cell = (i: number): Rect => ({ x: x0 + i * (w + gap), y, w, h });
     const mw = (W - 2 * x0 - 2 * gap) / 3, y1 = Math.min(room.top + 6, rig - 2 * TOUCH_MIN - gap);
-    const moves = PATROL_MOVES.map((_, i) => ({ x: x0 + (i % 3) * (mw + gap), y: y1 + Math.floor(i / 3) * (TOUCH_MIN + gap), w: mw, h: TOUCH_MIN }));
-    return { lights: cell(0), siren: cell(1), more: cell(2), backup: cell(3), status, moves };
+    const move = (i: number): Rect => ({ x: x0 + (i % 3) * (mw + gap), y: y1 + Math.floor(i / 3) * (TOUCH_MIN + gap), w: mw, h: TOUCH_MIN });
+    return { lights: cell(0), siren: cell(1), more: cell(2), backup: cell(3), status, moves: PATROL_MOVES.map((_, i) => move(i)), check: move(PATROL_MOVES.length) };
   }
   // four buttons as two by two: a stack of four would reach the cards at the top, and the car starts not far to the right
-  const w = 78, h = TOUCH_MIN, y0 = room.bottom - 2 * h - gap, n = PATROL_MOVES.length;
+  const w = 78, h = TOUCH_MIN, y0 = room.bottom - 2 * h - gap, n = PATROL_MOVES.length + 1;
   const cw = Math.min(w, Math.floor((rigArea(W, H, false).x - x0 - 2) / 2));
   const cell = (i: number): Rect => ({ x: x0 + (i % 2) * (cw + 2), y: y0 + Math.floor(i / 2) * (h + gap), w: cw, h });
   const mw = Math.min(92, (W - 2 * (x0 + w + gap) - (n - 1) * gap) / n), x1 = W / 2 - (n * mw + (n - 1) * gap) / 2;
   // the banner stands at the right: a row that reaches it stays above it
   const y1 = Math.min(room.top + 6, rig - TOUCH_MIN, room.banner - 2 - TOUCH_MIN);
-  return { lights: cell(0), siren: cell(1), more: cell(2), backup: cell(3), status, moves: PATROL_MOVES.map((_, i) => ({ x: x1 + i * (mw + gap), y: y1, w: mw, h: TOUCH_MIN })) };
+  const move = (i: number): Rect => ({ x: x1 + i * (mw + gap), y: y1, w: mw, h: TOUCH_MIN });
+  return { lights: cell(0), siren: cell(1), more: cell(2), backup: cell(3), status, moves: PATROL_MOVES.map((_, i) => move(i)), check: move(n - 1) };
 }

@@ -86,7 +86,7 @@ describe('the patrol controls on a phone', () => {
 
   it.each(sizes)('at %i by %i: clear of the car, the accident view and the other controls, and a finger wide', (W, H) => {
     expect(patrolCompact(W, H)).toBe(true);
-    const { L, controls, cards } = hud(W, H), tiny = Math.min(W, H) <= 320, always = [L.lights, L.siren, L.more, L.backup], all = [...always, ...L.moves];
+    const { L, controls, cards } = hud(W, H), tiny = Math.min(W, H) <= 320, always = [L.lights, L.siren, L.more, L.backup], all = [...always, ...L.moves, L.check];
     // the backup status line: on screen, and clear of the car, the cards, the controls and every button that stays
     const s = L.status;
     expect(s.x >= 0 && s.y >= 0 && s.x + s.w <= W && s.y + s.h <= H).toBe(true);
