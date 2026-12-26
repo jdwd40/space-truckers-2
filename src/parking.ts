@@ -21,9 +21,11 @@ import { LW, type Aux } from './network';
  * - `gap`: kept between two parked ships, and from the start of the bay;
  * - `exit`: kept clear at the far end of a lay-by, so that a ship leaving has room to roll while it moves out;
  * - `clear`: a body counts as inside a strip within this of its centre line;
- * - `creep`: a driver braking on the way on to a strip rolls on at this until the rig is straight, then stops.
+ * - `creep`: a driver braking on the way on to a strip rolls on at this until the rig is straight, then stops;
+ * - `boxed`, `lock`: a ship at rest within `boxed` of a ship standing ahead of it on the strip has no room to roll out:
+ *   it turns its nose out on the spot at `lock` a second, and its body follows as it drives away.
  */
-export const PARKING = { slope: 0.45, enterV: 100, slowing: 70, cross: 120, spare: 20, gap: 10, exit: 80, clear: 6, creep: 45 };
+export const PARKING = { slope: 0.45, enterV: 100, slowing: 70, cross: 120, spare: 20, gap: 10, exit: 80, clear: 6, creep: 45, boxed: 30, lock: 20 };
 
 /** how far a ship `len` long rolls, once its nose is across, until all of it stands straight behind it */
 export const straightIn = (len: number): number => len + PARKING.spare;

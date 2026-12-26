@@ -94,6 +94,8 @@ const SPEC: Record<VType, { cab: number; w: number; trailers: number[]; vmin: nu
 /** how far over the posted limit each kind of ship is happy to cruise */
 const FAST: Partial<Record<VType, number>> = { mite: 1.06, police: 1.06, taxi: 1.08, sport: 1.3, pod: 1.38 };
 export const HITCH = 4;
+/** how far short of a point ahead a ship comes to rest: the gap it keeps to anything it stops for */
+export const STANDOFF = 10;
 const TR = 160, TSTEP = 3;
 
 export class Veh {
@@ -189,6 +191,8 @@ export class Veh {
     const span = w[i + 2] - w[i];
     return span > 1e-6 ? w[i + 1] + ((w[i + 3] - w[i + 1]) * (x - w[i])) / span : w[i + 3];
   }
+  /** how far the ship has still to roll before its tail has followed its nose across; 0 when it stands in line */
+  swingLeft(): number { const w = this.swing; return w.length ? Math.max(0, w[w.length - 2] + this.totLen - this.odo) : 0; }
   /** the least and greatest lateral position of the body, nose to tail */
   bodyLat(): [number, number] {
     let a = this.lat, b = this.lat;
@@ -761,12 +765,13 @@ export class Traffic {
     v.slot = -1;
   }
 
-  spanOf(o: Veh, withPend: boolean): [number, number] {
+  /** the room `o` takes across the road; `body` false for its nose alone, which is what meets anything ahead of it */
+  spanOf(o: Veh, withPend: boolean, body = true): [number, number] {
     const tl = o.targetLat();
     let a = Math.min(o.lat, tl), b = Math.max(o.lat, tl);
     if (withPend && o.pend !== null && o.sig !== 0) { const pl = o.seg.laneLat(o.pend); a = Math.min(a, pl); b = Math.max(b, pl); }
     // a body still on its way on to or off a strip stands where its nose has been (#126)
-    if (o.swing.length) { const [c, d] = o.bodyLat(); a = Math.min(a, c); b = Math.max(b, d); }
+    if (body && o.swing.length) { const [c, d] = o.bodyLat(); a = Math.min(a, c); b = Math.max(b, d); }
     return [a - o.w / 2, b + o.w / 2];
   }
 
@@ -870,7 +875,7 @@ export class Traffic {
     const seg = v.seg;
     const L = Math.max(180, v.v * 3.2 + 80);
     let gap = Infinity, lv = 0;
-    const [a0, a1] = this.spanOf(v, false);
+    const [a0, a1] = this.spanOf(v, false, false);
     for (const o of seg.veh) {
       if (o === v || o.s < v.s || (o.s === v.s && o.id < v.id)) continue;
       if (o.s - v.s > L + 160) break;
@@ -922,7 +927,8 @@ export class Traffic {
       if (z && z.type !== 'exit' && !(z.type === 'layby' && onShoulderStrip(v))) {
         // (a ship leaving a lay-by moves out as it rolls: it stops with the room for that still ahead of it, #126)
         let d = z.s1 - 8 - (z.type === 'layby' ? PARKING.exit : 0) - v.s;
-        if ((v.state === 'park' || v.state === 'parked') && v.slot >= 0 && z.slots) d = Math.max(0.5, z.slots[v.slot].s - v.s);
+        // (to its berth, and on past it by as much as its tail still needs to come in)
+        if ((v.state === 'park' || v.state === 'parked') && v.slot >= 0 && z.slots) d = Math.max(0.5, z.slots[v.slot].s - v.s, v.swing.length ? v.swingLeft() + STANDOFF : 0);
         if (d < gap) { gap = Math.max(0.5, d); lv = 0; }
       }
     }
@@ -1015,6 +1021,20 @@ export class Traffic {
     if (v.swing.length) return true;
     return this.onStandStrip(v, v.lane);
   }
+  /** whether `v`, pulling out of a strip, stands at rest close behind a ship standing on it: no room to roll out */
+  private boxedIn(v: Veh): boolean {
+    const seg = v.seg, to = v.pend ?? v.lane;
+    if (v.v > 1 || to < 0 || to >= seg.lanes) return false;
+    const [a0, a1] = this.spanOf(v, false, false);
+    for (const o of seg.veh) {
+      if (o === v || o.dead || o.s < v.s || o.v > 1 || (o.lane >= 0 && o.lane < seg.lanes)) continue;
+      const og = o.s - o.totLen - v.s;
+      if (og > PARKING.boxed) continue;
+      const [b0, b1] = this.spanOf(o, false);
+      if (a0 < b1 - 1.5 && a1 > b0 + 1.5) return true;
+    }
+    return false;
+  }
   /** whether `lane` of the section `v` is on is such a strip, for `v` */
   private onStandStrip(v: Veh, lane: number): boolean {
     const seg = v.seg, n = seg.lanes, side = lane >= n ? 1 : lane < 0 ? -1 : 0;
@@ -1049,7 +1069,8 @@ export class Traffic {
     // on to or off a lay-by or the shoulder a ship moves across only as it rolls, and its body follows its nose (#126)
     const w = v.swing;
     if (dl !== 0 && this.stands(v)) {
-      dl = Math.sign(dl) * Math.min(Math.abs(dl), PARKING.slope * ds);
+      // (boxed in at rest behind a ship standing on the strip it can only turn its nose out on the spot, at full lock)
+      dl = Math.sign(dl) * Math.min(Math.abs(dl), Math.max(PARKING.slope * ds, this.boxedIn(v) ? PARKING.lock * dt : 0));
       if (dl !== 0) {
         if (!w.length) w.push(v.odo - ds, v.lat);
         if (w.length > 2 && v.odo - w[w.length - 4] < 3) { w[w.length - 2] = v.odo; w[w.length - 1] = v.lat + dl; } else w.push(v.odo, v.lat + dl);
@@ -1057,7 +1078,7 @@ export class Traffic {
     }
     if (w.length) {
       while (w.length >= 4 && w[2] <= v.odo - v.totLen) w.splice(0, 2);
-      if (w[w.length - 2] <= v.odo - v.totLen) w.length = 0;
+      if (w[w.length - 2] <= v.odo - v.totLen + 0.5) w.length = 0;
     }
     v.latVel = dt > 0 ? dl / dt : 0;
     v.lat += dl;
@@ -1443,6 +1464,9 @@ export class Traffic {
       }
       // a berth it fits, taken early enough to slow down for (#126): with none, it drives on to the next lay-by
       if (v.slot < 0) {
+        // (not where the nearside lane ends by the bay: the ship will be merging out of it there, so it takes no berth
+        // and does not slow for one)
+        if (this.dropping(seg, v.lane, z.s0)) { v.wantLayby = null; return; }
         const b = v.s > z.s0 - 500 ? berth(z, v.totLen, v.s, { standing: this.standingIn(seg, z) }) : null;
         if (b) { z.slots![b.slot].occ = v; v.slot = b.slot; v.parkFrom = b.from; }
         else if (v.s > z.s0 - 500) v.wantLayby = null;
@@ -1455,6 +1479,8 @@ export class Traffic {
         // (it has slowed for the bay and turns in as it opens: no second thought at the kerb)
         v.state = 'park'; this.ask(v, n, true); v.pendT = Math.min(v.pendT, 0.2);
       }
+      // (it looks again just as it gets there: a turn begun half a second late is room it does not have)
+      else v.decideT = Math.min(v.decideT, (v.parkFrom - 20 - v.s) / Math.max(30, v.v));
       return;
     }
     if (v.lcCool > 0 || n < 2 || this.nearSignal(v)) return;

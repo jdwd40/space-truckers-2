@@ -8,7 +8,7 @@
 import type { CallType } from './dispatch';
 import type { StopPlaceView } from './stop';
 import { Network, Seg, Trans, Services, Station, Stop, LW, Route, Layby, Goal, PASS_THROUGH_DWELL, ROUTE_POLICIES, type RouteOption, type RoutePolicy, type PoliceHQ } from '../network';
-import { Traffic, Veh, isAcross, type PlayerCtl, type View } from '../traffic';
+import { STANDOFF, Traffic, Veh, isAcross, type PlayerCtl, type View } from '../traffic';
 import { PARKING, berth } from '../parking';
 import { Incidents, type Incident } from '../incidents';
 import { Roadworks } from '../roadworks';
@@ -267,7 +267,8 @@ export class Driver implements PlayerCtl {
   }
   extraGap(v: Veh): number {
     if (this.pstate === 'docking') { const d = this.sim.dockS.get(v.seg); if (d !== undefined) return d - v.s; }
-    if (this.pstate === 'park') { const z = v.seg.auxAt(v.s, 1); if (this.laybySlot) return this.laybySlot.s - v.s; if (z) return z.s1 - 20 - v.s; }
+    // (to the berth, and on past it by as much as the tail still needs to come in, #126)
+    if (this.pstate === 'park') { const z = v.seg.auxAt(v.s, 1); if (this.laybySlot) return Math.max(this.laybySlot.s - v.s, v.swing.length ? v.swingLeft() + STANDOFF : 0); if (z) return z.s1 - 20 - v.s; }
     if (v.seg.bay && !this.bayDone) return v.seg.bay.stopS - v.s;
     if (this.atHQLoop(v.seg) && !this.hqDone) return v.seg.hq!.stopS - v.s;
     // on a reserved strip (#61): no further than where it ends or a slip road joins, short of which it waits for a gap
