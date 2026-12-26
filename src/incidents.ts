@@ -146,7 +146,8 @@ export class Incidents {
       if (r.lane !== lane && settled) this.tr.ask(r, r.lane + Math.sign(lane - r.lane), true);
       return false;
     }
-    if (r.lane < 0 || r.lane >= r.seg.lanes) return false;
+    // a patrol unit can be called in while it is still on a slip road's merge lane: into the road, before that lane ends
+    if (r.lane < 0 || r.lane >= r.seg.lanes) { if (settled) this.tr.ask(r, r.lane < 0 ? 0 : r.seg.lanes - 1, true); return false; }
     // as in dispatch(), a lane only has to last until the crew is past the casualties
     const to = Math.min(at + CREW_LOOK, r.stopAt === null ? inc.front : off + r.stopAt), parts = this.net.span(inc.seg, at, to);
     const n = Math.min(...this.net.span(inc.seg, at, Math.max(at + 1, Math.min(to, inc.front))).map((x) => x.seg.lanes));

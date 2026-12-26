@@ -87,6 +87,21 @@ describe('crews on their way to a scene', () => {
     }
   });
 
+  it('get a patrol unit off a merge lane before it ends', () => {
+    let tried = 0;
+    for (const name of ['Polar Express', 'M1', 'Ore Road']) {
+      const w = road(name), z = w.seg.aux.find((x) => x.type === 'merge' && x.s0 + 3200 < w.seg.len);
+      if (!z) continue;
+      const unit = w.tr.add('police', w.seg, z.s0 + 30, z.side > 0 ? w.seg.lanes : -1, 200);
+      w.inc.responders = { alert: (scene) => { w.inc.approach(scene, unit); return unit; }, crew: () => { throw new Error('no crew is wanted'); }, released: () => true };
+      const scene = w.wreck(z.s0 + 2600, 1), done = w.clear(scene);
+      expect(done.police, name).toBeGreaterThan(0); expect(done.police, name).toBeLessThan(25);
+      parked(scene, unit, 52);
+      tried++;
+    }
+    expect(tried).toBeGreaterThan(0);
+  });
+
   it('work from behind the wrecks when every lane is shut', () => {
     const w = road(), scene = w.inc.pileUp(w.seg, 14000, [...Array(w.seg.lanes).keys()])!;
     const done = w.clear(scene);
