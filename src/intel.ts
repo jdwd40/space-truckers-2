@@ -242,12 +242,19 @@ export class Intel implements WorldSystem {
   lookup(key: string, officer: Veh, shipId: number): Registration | null {
     const now = this.nowMs(), log = this.asked.get(key) ?? { lastMs: now, list: [] };
     log.lastMs = now; this.asked.set(key, log);
-    const v = this.world.traffic.vs.find((o) => o.id === shipId), kind = v && this.kindOf(v);
-    if (!v || !kind || v.dead || v === officer) return null;
+    const v = this.world.traffic.vs.find((o) => o.id === shipId);
+    if (!v || v.dead || v === officer) return null;
     if (v.seg.road !== officer.seg.road || Math.cos(v.h - officer.h) < 0.5 || Math.hypot(v.x - officer.x, v.y - officer.y) > LOOKUP.range) return null;
     if (v.isPlayer) { const d = this.world.drivers().find((x) => x.veh === v); if (!d || !d.road || d.officer) return null; }
+    const reg = this.registrationOf(v);
+    if (reg) log.list = [{ atMs: now, ship: v.id, plate: reg.plate }, ...log.list].slice(0, INTEL.lookupsKept);
+    return reg;
+  }
+  /** the registration of `v`, wherever it is: from a lookup, or its papers at a roadside check (#67); null for a ship that has none */
+  registrationOf(v: Veh): Registration | null {
+    const now = this.nowMs(), kind = this.kindOf(v);
+    if (!kind || (v.isPlayer && !this.world.drivers().some((x) => x.veh === v))) return null;
     const e = this.entryOf(v);
-    log.list = [{ atMs: now, ship: v.id, plate: e.plate }, ...log.list].slice(0, INTEL.lookupsKept);
     return {
       plate: e.plate, kind, colour: colourOf(kind, v.variant, v.isPlayer), trailers: v.trailers.length, keeper: e.keeper,
       offences: e.offences.filter((o) => now - o.atMs < LOOKUP.offencesMs).map((o) => ({ ...o })),
