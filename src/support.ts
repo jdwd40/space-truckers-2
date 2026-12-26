@@ -94,8 +94,11 @@ export interface SupportWorld {
 }
 
 const offRunning = (v: Veh) => v.lane < 0 || v.lane >= v.seg.lanes;
-/** off the running lanes and across with its whole body: in the strip, not on the way to it and no trailer left in the lane */
-const pulledOver = (v: Veh) => offRunning(v) && Math.abs(v.lat - v.seg.laneLat(v.lane)) < 3 && bodyOff(v);
+/**
+ * Off the running lanes and across with its whole body, standing straight: in the strip, not on the way to it, no
+ * trailer left in the lane, and the tail has followed the nose (a brake put on before that rolls the ship on, #126).
+ */
+const pulledOver = (v: Veh) => offRunning(v) && Math.abs(v.lat - v.seg.laneLat(v.lane)) < 3 && bodyOff(v) && !v.swing.length;
 /** all of the ship, trailers included, stands in the strip: the same test as `Traffic.bodyOff` (#126) */
 const bodyOff = (v: Veh) => { const [a, b] = v.bodyLat(); return a > v.seg.laneLat(v.seg.lanes) - PARKING.clear || b < v.seg.laneLat(-1) + PARKING.clear; };
 /** whether there is somewhere beside the running lanes here to pull over to */
