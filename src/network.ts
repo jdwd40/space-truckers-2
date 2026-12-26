@@ -1078,7 +1078,7 @@ export class Network {
     return out;
   }
   /** the road name and direction of seg's carriageway, as the sector map shows them */
-  private describeCarriageway(seg: Seg): { road: string; carriageway: string; towards: string | null } {
+  describeCarriageway(seg: Seg): { road: string; carriageway: string; towards: string | null } {
     const chain = this.carriageway(seg);
     const towards = chain[chain.length - 1].arrStation?.name ?? null;
     // M1 and M2 name their carriageways (M1 East); elsewhere a carriageway is known by its road and where it goes

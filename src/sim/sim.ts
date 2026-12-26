@@ -13,6 +13,7 @@ import { calculateHandling, calculateServiceBrake } from '../handling';
 import { Rng, type RandomSource } from './rng';
 import type { HQDesk } from './fleet';
 import { PATROL_CAR, type PatrolMoveRules } from './patrol';
+import type { CameraFine, Registration } from './sightings';
 import { PatrolRules, keepsStrip, onStrip, stripLimit } from './patrol-rules';
 import { edgeS, STATION_R } from './dock';
 import { SPEEDS, CLASSES, RANKS, FUEL_PRICE, PAX_MAX, PAX_PAY, CARGO, rankOf, money, tankMultOf, cabSpeedOf, cabAccelOf, type Job, type Upgrades } from './rules';
@@ -85,6 +86,9 @@ export type SimEvent =
   /** docked at a station with nothing to do but pick a contract: the job board */
   | { kind: 'board'; station: Station; jobs: Job[]; illegal?: Job[]; result: { cargo: string; pay: number; bonus: number; rankUp: string | null } | null }
   | { kind: 'police'; reason: string; fine: number }
+  /** shared worlds only (#65): this driver's own speed camera fine, and the answer to a registration lookup (null: refused) */
+  | ({ kind: 'camera' } & CameraFine)
+  | { kind: 'lookup'; ship: number; reg: Registration | null }
   | { kind: 'repairQuote'; quote: RepairQuote }
   /** parked at the Police HQ desk (#60): start or end a shift, or drive on. The authority adds the career's choices */
   | { kind: 'hqDesk'; hq: PoliceHQ; desk?: HQDesk }
@@ -988,7 +992,7 @@ export class Driver implements PlayerCtl {
       this.toast(`Speed limit here is ${this.limit} — police patrol these roads`, '#ffd27a', 3200);
     }
     if (this.policeCool <= 0 && this.pstate === 'drive' && over && !this.duty) {
-      const nearCam = net.cameras.some((c) => c.seg === seg && Math.abs(c.s - p.s) < 260);
+      const nearCam = this.sim.cameraStops && net.cameras.some((c) => c.seg === seg && Math.abs(c.s - p.s) < 260);
       const nearCop = traffic.vs.some((o) => o.type === 'police' && Math.hypot(o.x - p.x, o.y - p.y) < 650);
       if ((nearCam && this.overT > 0.3) || (nearCop && this.overT > 1.2)) this.pullOver('speed');
     }
@@ -1106,6 +1110,8 @@ export class Sim {
    * may ask is the authority's to check (`src/sim/patrol.ts`).
    */
   patrolMoves: PatrolMoveRules | null = null;
+  /** a speed camera pulls a driver over, as in solo; a shared world fines them as they pass instead (#65) */
+  cameraStops = true;
   /** events that belong to the world rather than one driver (a lay-by refilling) */
   events: SimEvent[] = [];
   /** where job boards come from when the world has a market (the authority's freight, #57); null for the solo board */

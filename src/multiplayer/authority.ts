@@ -20,6 +20,9 @@ import { HAUL, Hauliers } from '../hauliers';
 import { Patrols, type Officer } from '../patrols';
 import { rankOf, type Job } from '../sim/rules';
 import { Crime } from '../crime';
+import { Intel } from '../intel';
+import { CAMERA } from '../sim/sightings';
+import { SPEEDS } from '../speeds';
 import { contactsFor, Underworld, type Load, type ShadyViewer } from '../underworld';
 import { fleetFor, fleetVehicle, lockedReason, rankName, type OfficerStanding } from '../sim/fleet';
 import { needsLights } from '../sim/patrol';
@@ -47,6 +50,10 @@ export interface AuthorityOptions {
   underworldEntropy?: () => number;
   /** tests only: the random numbers AI drivers' identities are drawn from, in place of secure ones (`Crime`, #64) */
   crimeEntropy?: () => number;
+  /** tests only: the random numbers plates and reports are drawn from, in place of secure ones (`Intel`, #65) */
+  intelEntropy?: () => number;
+  /** the share of AI cargo ships that speed (#65, default `INTEL.speeders`) */
+  speeders?: number;
   /** AI patrol units in the world (#62, default `PATROL_AI.fleet`); 0 for the random police ships of solo play */
   patrols?: number;
   /** fill the roads with traffic before anyone joins (default true) */
@@ -101,6 +108,11 @@ export class Seat {
   boardResult: unknown = null;
   /** the version of the public market this connection was last sent (#58) */
   marketV = 0;
+  /** the sightings this connection was last sent (#65), and the version of the list they were made from */
+  intelV = 0; intelSig = '';
+  /** the last speed camera fine (see `SeatState.camera`), and those of this tick not yet settled */
+  camera: { id: string; odo: number } | null = null;
+  cameraFines: { id: string; speed: number; limit: number }[] = [];
   /** the officer career's standing, as the server last told it (#60) */
   officer: OfficerStanding = { rank: 0, reputation: 0 };
   /** distance driven, and the count of times the authority moved the rig outright */
@@ -161,6 +173,8 @@ export class Authority {
   readonly crime: Crime;
   /** AI patrol units and backup calls (#62): kept as `patrols` */
   readonly patrols: Patrols;
+  /** sightings, registrations and speed cameras (#65): kept as `intel` */
+  readonly intel: Intel;
 
   readonly seed: number;
 
@@ -188,6 +202,16 @@ export class Authority {
     // before the roads are filled, so that the first ships have identities too
     this.crime = new Crime({ net, traffic: this.sim.traffic, hauliers: this.hauliers, patrols: this.patrols, officers: () => this.officers().filter((o) => o.road).map((o) => o.veh) }, () => this.worldMs(), opts.crimeEntropy);
     this.addSystem(this.crime);
+    this.sim.cameraStops = false;
+    this.intel = new Intel({
+      net, traffic: this.sim.traffic, hauliers: this.hauliers, crime: this.crime, officers: () => this.officers(),
+      drivers: () => [...this.seats.values()].map((s) => {
+        const d = s.driver, job = d.st.job;
+        return { key: s.key, name: s.name, veh: d.veh, road: !d.held && d.st.mode === 'drive', officer: !!d.duty, illegal: !!job?.illegal && job.stage === 'deliver', dest: job?.to ?? null };
+      }),
+      crossed: (key, cam, speed, limit) => this.crossed(key, cam.id, speed, limit),
+    }, () => this.worldMs(), this.seed, opts.intelEntropy, opts.speeders);
+    this.addSystem(this.intel);
     if (opts.populate !== false) this.sim.populate();
     // every job board a driver sees here is the market's: real spare stock to real room, quoted at the stocks of the day
     this.sim.jobs = (d, st) => this.freight.board(st.id, {
@@ -241,7 +265,7 @@ export class Authority {
     seat.standing ??= standingOf(profile.underworld);
     seat.standingSent = null;
     seat.connected = true; seat.ready = false; seat.graceUntil = null; seat.rev++;
-    seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = ''; seat.marketV = 0;
+    seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = ''; seat.marketV = 0; seat.intelV = 0; seat.intelSig = '';
     seat.tokens = LIMITS.inputBurst; seat.refusals = 0;
     // a board still open is shown again to the new connection; so is the HQ desk the rig is standing at
     if (seat.driver.st.mode === 'board' && seat.driver.station && !seat.ev.some((e) => e.kind === 'board')) {
@@ -491,6 +515,7 @@ export class Authority {
       if (!seat.driver.held) this.track(seat, prev.get(seat)!);
       this.freightTick(seat);
       this.settle(seat, before.get(seat)!);
+      this.settleCameras(seat);
       if (!seat.connected) this.holdIfFree(seat);
       if (seat.graceUntil !== null && this.tick >= seat.graceUntil) { seat.graceUntil = null; seat.rev++; }
     }
@@ -543,6 +568,33 @@ export class Authority {
     const eventId = contractId ? `contract:${contractId}:delivered` : `drive:${seat.key}:${this.tick}`;
     this.outcomes.push({ t: 'money', key: seat.key, eventId, tick: this.tick, amount, reason, contractId, ...standing });
     seat.rev++;
+  }
+
+  /**
+   * A driver's truck passed a speed camera too fast (#65). False for the crossing they were last fined for, met again: a
+   * rig put back where it was a moment ago is still on that crossing.
+   */
+  private crossed(key: string, id: string, speed: number, limit: number): boolean {
+    const seat = this.seats.get(key);
+    if (!seat || seat.cameraFines.some((c) => c.id === id) || (seat.camera?.id === id && Math.abs(seat.odo - seat.camera.odo) < 1000)) return false;
+    seat.cameraFines.push({ id, speed, limit });
+    return true;
+  }
+  /** charge this tick's camera fines, each an outcome of its own, with the crossing kept in the seat it is committed with */
+  private settleCameras(seat: Seat) {
+    if (!seat.cameraFines.length) return;
+    const d = seat.driver, st = d.st;
+    for (const c of seat.cameraFines.splice(0)) {
+      seat.camera = { id: c.id, odo: seat.odo }; seat.rev++;
+      // an AI patrol already has them for this burst of speed: recorded, and not paid for twice
+      if (d.pstate === 'pulled') continue;
+      const fine = Math.min(CAMERA.fine, Math.max(0, Math.floor(st.money)));
+      // the same burst of speed is not an AI patrol's to stop them for as well
+      d.overT = -10;
+      st.money -= fine; st.fines += fine; seat.moneySeen -= fine;
+      if (fine) this.outcomes.push({ t: 'money', key: seat.key, eventId: `camera:${seat.key}:${c.id}:${this.tick}`, tick: this.tick, amount: -fine, reason: 'fine', contractId: null });
+      seat.ev.push({ kind: 'camera', fine, speed: Math.round(c.speed), limit: SPEEDS[c.limit] });
+    }
   }
 
   /** land a delivered load, and tell the board it opened what that did to the colony's stock (#58) */
@@ -724,6 +776,13 @@ export class Authority {
         why = this.patrolBlocker(seat) ?? (a.on && (st.mode !== 'drive' || d.pstate !== 'drive') ? 'not driving' : null)
           ?? (a.on ? this.patrols.request(seat.key) : this.patrols.cancel(seat.key));
         break;
+      case 'lookup': {
+        why = this.patrolBlocker(seat) ?? (this.intel.lookupWait(seat.key) > 0 ? 'wait a moment before checking another ship' : null);
+        if (!why) seat.ev.push({ kind: 'lookup', ship: a.ship, reg: this.intel.lookup(seat.key, p, a.ship) });
+        break;
+      }
+      case 'pin': why = this.patrolBlocker(seat) ?? (this.intel.pin(seat.key, a.id, a.on) ? null : 'that sighting is gone'); break;
+      case 'dismiss': why = this.patrolBlocker(seat) ?? (this.intel.dismiss(seat.key, a.id) ? null : 'that sighting is gone'); break;
       case 'move': {
         why = this.patrolBlocker(seat);
         if (why) break;
@@ -877,7 +936,7 @@ export class Authority {
       st: JSON.parse(JSON.stringify(d.st)) as DriverState,
       waypoint: d.waypoint ? [d.waypoint.x, d.waypoint.y] : null,
       odo: seat.odo, epoch: seat.epoch, underworld: seat.standing,
-      duty: d.duty ? { ...d.duty } : null, hqDone: d.hqDone,
+      duty: d.duty ? { ...d.duty } : null, hqDone: d.hqDone, camera: seat.camera && { ...seat.camera },
     };
   }
 
@@ -939,6 +998,7 @@ export class Authority {
       const d = this.sim.addDriver(ss.key, st, station ?? net.byId.harbor);
       const seat = new Seat(ss.key, ss.name, d);
       seat.rev = ss.rev + 1; seat.contractId = st.job ? ss.contractId : null; seat.moneySeen = st.money;
+      seat.camera = ss.camera ? { id: String(ss.camera.id), odo: Number(ss.camera.odo) } : null;
       seat.odo = ss.odo; seat.epoch = ss.epoch + 1;
       seat.standing = typeof ss.underworld === 'number' ? standingOf(ss.underworld) : null;
       seat.graceUntil = ss.connected ? this.tick + this.graceTicks : ss.graceUntil !== null && ss.graceUntil > this.tick ? ss.graceUntil : null;
@@ -1101,6 +1161,12 @@ export class Authority {
     }
     const backup = d.duty ? this.patrols.statusFor(seat.key) : null;
     if (backup) rec.backup = backup;
+    if (!d.duty) { seat.intelV = 0; seat.intelSig = ''; }
+    else if (seat.intelV !== this.intel.v) {
+      seat.intelV = this.intel.v;
+      const sightings = this.intel.sightingsFor(seat.key), sig = JSON.stringify(sightings);
+      if (sig !== seat.intelSig) { seat.intelSig = sig; rec.intel = { sightings }; }
+    }
     if (routeSig !== seat.routeSig) {
       seat.routeSig = routeSig; seat.routeV++;
       rec.routeV = seat.routeV; rec.route = p.route.map((t) => t.id); rec.goal = p.goal ? [goalSeg, p.goal.s] : null;

@@ -20,6 +20,7 @@ import { nextCarriagewayExit } from './guidance';
 import { SectorView } from './sectorview';
 import type { SectorMapScene } from './sectormap';
 import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type RepairQuote, type RouteComparison, type RoutePlans } from './sim/sim';
+import { cameraLine } from './sim/sightings';
 import { STATION_R } from './sim/dock';
 import { mpSession, createClient } from './multiplayer/session';
 import type { NetClient } from './multiplayer/client';
@@ -593,6 +594,7 @@ export class WorldScene extends Phaser.Scene {
       // a shared drive's first board waits behind the title screen until the player starts (openFirstBoard)
       case 'board': if (!(this.mp && G.mode === 'title')) bus.emit('board', e.station, e.jobs, e.result, e.illegal); break;
       case 'police': bus.emit('police', e.reason, e.fine); this.showEscort(); break;
+      case 'camera': toast(cameraLine(e), '#ffd27a', 5000); break;
       case 'repairQuote': bus.emit('repairQuote', e.quote); break;
       // like the board, the desk waits behind the title screen, so a key pressed there never answers it (openFirstBoard)
       case 'hqDesk': if (e.desk && !(this.mp && G.mode === 'title')) bus.emit('hqDesk', e.desk); break;
