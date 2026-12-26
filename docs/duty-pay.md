@@ -1,6 +1,6 @@
 # Duty pay, the capture bonus and conduct (#72)
 
-Rules: `src/duty.ts` (`Duty`, a world system kept as `duty`; tuning in `DUTY`). What goes on the wire: `src/sim/duty.ts`. Tests: `src/duty.test.ts` (the sums), `src/multiplayer/duty.test.ts` (in the world), `server/test/arrest.test.ts` (the books). The screens are separate work.
+Rules: `src/duty.ts` (`Duty`, a world system kept as `duty`; tuning in `DUTY`). What goes on the wire: `src/sim/duty.ts`. Tests: `src/duty.test.ts` (the sums), `src/multiplayer/duty.test.ts` (in the world), `server/test/arrest.test.ts` (the books). The screens: `src/dutyview.ts` (below).
 
 An officer earns a fixed salary for time on duty, a bonus for catching a criminal, and nothing for a fine. Bumps, crashes and wrongful arrests cost a fixed amount, once each. Nobody is suspended or dismissed: the patrol car is always available.
 
@@ -74,3 +74,12 @@ The statement is kept in the officer's seat (`SeatState.book`: the shift under w
 - `me.statement`, to the officer alone, when it changes (`DutyRec`): start and end, paid minutes and those not yet paid, base pay, adjustment, total, reputation, lines `{ atMs, text, pay, reputation }`, whether time is counting and why not, wallet and standing. The finished statement has `endedMs`. `NetClient.statement` holds the latest.
 - The HQ desk's `statements`: the last 5 shifts.
 - Salary is in `base` and `adjustment` and has no line. A statement lists its last 40 lines; `earlier` counts the rest, which stay in the totals.
+
+## The screens
+
+- **On duty**, the card at the top left shows the shift's total and reputation change, and whether time is counting; when it is not, the reason (shortened on a phone). On the narrowest screens it stops short of the MAP button and says only the total and the state. Nothing is drawn over the road or the car.
+- **When a shift ends** the truck leaves HQ at once, so the same place says "Shift over" with the total and offers the statement (tap, or U) for a minute. It opens by itself only over the HQ desk, where the truck is parked. Opened on the road it takes only Esc, Enter and U: every driving key still drives.
+- **The statement** opens from the card (or U). It shows base pay apart from adjustments, then each adjustment in plain words with its pay and reputation. A long one is paged.
+- **Past shifts** at the HQ desk goes through the last 5.
+- Close (or Esc) returns to what was there, the HQ desk included. A statement open does not pause the world.
+

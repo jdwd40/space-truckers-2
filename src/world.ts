@@ -677,6 +677,8 @@ export class WorldScene extends Phaser.Scene {
   get siren(): boolean { return this.driver.veh.siren; }
   /** the backup this officer has asked for (#62), as the authority last reported it */
   get backup() { return this.mp?.backup ?? null; }
+  /** the duty statement (#72), of the shift under way or the one just finished */
+  get statement() { return this.mp?.statement ?? null; }
   /** ask the authority to switch the lights or siren, or for a patrol manoeuvre: it answers with the new state or a refusal */
   patrolControl(a: { k: 'lights'; on: boolean } | { k: 'siren'; on: boolean } | { k: 'backup'; on: boolean } | { k: 'move'; m: PatrolMove }) {
     if (!this.onPatrol || !this.mp) return;
