@@ -5,11 +5,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { Camera } from '../network';
-import type { IntelWorld } from '../intel';
 import { Rng } from '../sim/rng';
 import { CAMERA, LOOKUP, SIGHTING, UNKNOWN, cameraLine, compare, freshness, type Registration, type Sighting } from '../sim/sightings';
 import { STEP, type SimEvent } from '../sim/sim';
 import { emptyRoads, put } from '../sim/patrol-testkit';
+import type { Job } from '../sim/rules';
 import { SPEEDS } from '../speeds';
 import { Veh, type VType } from '../traffic';
 import { Authority, type AuthorityOptions } from './authority';
@@ -235,6 +235,33 @@ describe('sightings', () => {
     expect(bad / n).toBeGreaterThan(0.35); expect(bad / n).toBeLessThan(0.65);
   }, 60_000);
 
+  it('say nothing of a human driver’s load: a smuggler and an honest driver are reported alike, and as often as any ship', () => {
+    const reports = (smuggler: string, honest: string) => {
+      const w = patrolled({ intelEntropy: seeded(3) }, 1), { a, ships } = w, seg = w.road.seg;
+      a.connect('second', { name: 'cat', station: 'kestrel' });
+      put(w.drv('hauler'), seg, 5000, 0, 0, 0); put(w.drv('second'), seg, 5600, 1, 0, 0);
+      const job = { from: 'harbor', to: 'aurum', cargo: 'Gold ×2', stage: 'deliver' };
+      w.drv(smuggler).st.job = { ...job, illegal: { source: 'market', goods: 'contraband' } } as unknown as Job;
+      w.drv(honest).st.job = { ...job } as unknown as Job;
+      ships.forEach((v, i) => Object.assign(a.crime.identityOf(v)!, { guilty: i < 2 }));
+      const intel = a.intel as unknown as { due: { s: { ship: Veh; dest: string | null } }[]; tip(now: number): void }, who: string[] = [];
+      for (let i = 0; i < 20_000; i++) {
+        intel.due = []; intel.tip(a.worldMs());
+        const v = intel.due[0].s.ship;
+        who.push(v === w.drv('hauler').veh ? 'hauler' : v === w.drv('second').veh ? 'second' : ships.indexOf(v) < 2 ? 'guilty' : 'honest');
+      }
+      return who;
+    };
+    const one = reports('hauler', 'second'), share = (k: string) => one.filter((x) => x === k).length / one.length;
+    // two drivers and five AI ships: a seventh each, whoever smuggles; the reports about AI ships are half and half
+    expect(share('hauler')).toBeCloseTo(1 / 7, 1); expect(share('second')).toBeCloseTo(1 / 7, 1);
+    expect(share('hauler') / (share('hauler') + share('second'))).toBeGreaterThan(0.47);
+    expect(share('hauler') / (share('hauler') + share('second'))).toBeLessThan(0.53);
+    expect(share('guilty') / (share('guilty') + share('honest'))).toBeCloseTo(0.5, 1);
+    // and with the loads the other way round, every report is about the same ship as before
+    expect(reports('second', 'hauler')).toEqual(one);
+  }, 60_000);
+
   it('are kept through a restart with their pins, and an older save starts with none', () => {
     const w = patrolled(), s = w.a.intel.sightingsFor('cop')[0];
     w.a.intel.pin('cop', s.id, true);
@@ -341,9 +368,6 @@ describe('two clients on real roads', () => {
     // every AI driver a criminal, or none: the draw alone stops at each sector's share
     const of = a.crime.identityOf.bind(a.crime);
     if (everyone !== undefined) a.crime.identityOf = (v) => { const i = of(v); return i && Object.assign(i, { guilty: everyone }); };
-    // and the human trucker with them
-    const seen = (a.intel as unknown as { world: IntelWorld }).world, drivers = seen.drivers.bind(seen);
-    if (everyone !== undefined) seen.drivers = () => drivers().map((d) => ({ ...d, illegal: everyone }));
     const net = new LocalNet(a), sent: Record<string, string[]> = { cop: [], hauler: [] };
     net.tap = (k, raw) => { sent[k].push(raw); };
     const cop = net.connect('cop', 'ada', { station: 'terra', rttMs: 60 }), hauler = net.connect('hauler', 'bo', { station: 'terra', rttMs: 60 });

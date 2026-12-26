@@ -220,6 +220,8 @@ export class Driver implements PlayerCtl {
       if (so && so.dir === d && this.clk - so.t < 4 && p.pend === null) { p.squeeze = true; this.squeezeOffer = null; this.toast('Squeezing in — watch the other ships!', '#ffb4a0', 1500); }
       traffic.ask(p, tgt, true); p.state = 'drive'; this.sfx('whoosh'); return;
     }
+    // a driver ordered to stop by an officer may pull onto the hard shoulder (#66)
+    if (tgt === n && p.goShoulder && seg.admits(n, 'stop')) { traffic.ask(p, tgt, true); this.sfx('whoosh'); return; }
     if (tgt === n || tgt === -1) {
       const side = tgt < 0 ? -1 : 1;
       const z = seg.auxAt(p.s + 40, side) || seg.auxAt(p.s, side);
@@ -949,7 +951,8 @@ export class Driver implements PlayerCtl {
       const z = seg.auxAt(p.s, side);
       // a patrol car on the shoulder (#61) drives past a lay-by, and keeps the strip while its lights are on and the
       // strip carries on; otherwise it heads back into the running lanes like any ship out of an aux lane
-      if (keepsStrip(p)) { /* stays where it is */ }
+      // and a driver an officer has ordered to stop (#66) keeps the shoulder they pulled onto until they are let go
+      if (keepsStrip(p) || (p.goShoulder && p.lane === seg.lanes)) { /* stays where it is */ }
       else if (z && z.type === 'layby' && this.pstate === 'drive' && !this.leavingLayby && !p.emergency) {
         this.pstate = 'park';
         this.laybySlot = z.slots!.find((sl) => !sl.occ && sl.s > p.s + 40) ?? null;
@@ -993,14 +996,14 @@ export class Driver implements PlayerCtl {
     }
     if (this.policeCool <= 0 && this.pstate === 'drive' && over && !this.duty) {
       const nearCam = this.sim.cameraStops && net.cameras.some((c) => c.seg === seg && Math.abs(c.s - p.s) < 260);
-      const nearCop = traffic.vs.some((o) => o.type === 'police' && Math.hypot(o.x - p.x, o.y - p.y) < 650);
+      const nearCop = this.sim.policeStops && traffic.vs.some((o) => o.type === 'police' && Math.hypot(o.x - p.x, o.y - p.y) < 650);
       if ((nearCam && this.overT > 0.3) || (nearCop && this.overT > 1.2)) this.pullOver('speed');
     }
     // red lights
     this.redAhead = false;
     for (const st of seg.stops) {
       const state = st.sig.state(st.group);
-      if (seg === prevSeg && prevS < st.s && p.s >= st.s && state === 'R' && this.pstate === 'drive' && this.policeCool <= 0 && !this.duty) this.pullOver('red');
+      if (seg === prevSeg && prevS < st.s && p.s >= st.s && state === 'R' && this.pstate === 'drive' && this.policeCool <= 0 && !this.duty && this.sim.policeStops) this.pullOver('red');
       const d = st.s - p.s;
       if (d > 0 && d < 850 && state !== 'G' && !s.braking) this.redAhead = true;
       if (this.autoHold && state === 'G' && d > -5 && d < 1000) {
@@ -1112,6 +1115,11 @@ export class Sim {
   patrolMoves: PatrolMoveRules | null = null;
   /** a speed camera pulls a driver over, as in solo; a shared world fines them as they pass instead (#65) */
   cameraStops = true;
+  /**
+   * whether a passing AI police ship pulls a speeding driver over, and a red light jumped is fined on the spot. Off in
+   * multiplayer (#66): there only an officer's order stops a driver, and AI patrol units stop AI ships alone
+   */
+  policeStops = true;
   /** events that belong to the world rather than one driver (a lay-by refilling) */
   events: SimEvent[] = [];
   /** where job boards come from when the world has a market (the authority's freight, #57); null for the solo board */
