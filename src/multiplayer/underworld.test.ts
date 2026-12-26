@@ -3,9 +3,10 @@
  * purpose, standing, confiscation, and settling once across reconnects and restarts. The offers and the books are
  * tested in src/underworld.test.ts; the database side in server/test/underworld.test.ts.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { COLONIES } from '../colonies';
 import { cargoLabel } from '../freight';
+import { Rng } from '../sim/rng';
 import type { Job } from '../sim/rules';
 import { STEP } from '../sim/sim';
 import { declarationOf, UNDERWORLD } from '../underworld';
@@ -13,7 +14,12 @@ import { Authority, type AuthorityOptions } from './authority';
 import type { Checkpoint, Outcome } from './lifecycle';
 import { parseClientMessage, type EvWire, type ServerMsg, type Snap } from './protocol';
 
-const world = (o: AuthorityOptions = {}) => new Authority({ seed: 11, roadworks: false, populate: false, hauliers: 0, graceSeconds: 1, ...o });
+// several of these drive whole worlds, which a busy machine can take more than the usual five seconds over
+vi.setConfig({ testTimeout: 60_000 });
+
+/** illegal offers are drawn from secure random numbers; most tests here want the same ones each time */
+const entropy = (seed: number) => { const r = new Rng(seed); return () => Math.floor(r.next() * 2 ** 32); };
+const world = (o: AuthorityOptions = {}) => new Authority({ seed: 11, roadworks: false, populate: false, hauliers: 0, graceSeconds: 1, underworldEntropy: entropy(o.seed ?? 11), ...o });
 const run = (a: Authority, seconds: number, each?: () => boolean | void) => { for (let i = 0; i < Math.round(seconds / STEP); i++) { a.step(); if (each?.()) return true; } return false; };
 const seqs = new WeakMap<object, number>();
 /** one control from `key`; the refusal it got, or null */
@@ -106,7 +112,7 @@ describe('what a driver is offered', () => {
 describe('what everyone else is sent', () => {
   /** a driver takes a load and drives all of it past another; every byte the other is sent, and the public records of the rig */
   function journey(a: Authority, accept: () => string | null) {
-    a.connect('a2', { name: 'bob', station: a.seat('a1')!.driver.station!.id });
+    const at = a.seat('a1')!.driver.station!.id, first = a.connect('a2', { name: 'bob', station: at });
     const sent: ServerMsg[] = [], rigs: Record<string, unknown>[] = [];
     const watch = () => { a.seat('a2')!.ready = true; for (const m of a.outbox('a2', a.snapshotDue())) { sent.push(JSON.parse(JSON.stringify(m)) as ServerMsg); if (m.t === 'snap') for (const r of m.rigs) rigs.push(r as unknown as Record<string, unknown>); } };
     watch();
@@ -119,7 +125,7 @@ describe('what everyone else is sent', () => {
     sent.push(JSON.parse(JSON.stringify(a.welcome(a.seat('a2')!))) as ServerMsg);
     run(a, 12, watch as () => void);
     expect(a.freight.contract(c.id)!.status).toBe('delivered');
-    return { sent, rigs, c };
+    return { first: JSON.parse(JSON.stringify(first)) as ServerMsg, sent, rigs, c, at };
   }
   /** every field path in a set of messages, array indices apart */
   const shape = (x: unknown, at = '', out = new Set<string>()): Set<string> => {
@@ -130,7 +136,6 @@ describe('what everyone else is sent', () => {
   };
 
   it('says nothing of an illegal load in any byte, and shows the same rig as a legal one', () => {
-    // the bystander's own board at a black market would list illegal work of its own: these journeys keep to other docks
     const { a, job, seed, station } = diverted();
     const bad = journey(a, () => take(a, 'a1', job));
     const b = world({ seed }); b.connect('a1', { name: 'ada', station });
@@ -144,7 +149,18 @@ describe('what everyone else is sent', () => {
     expect([...shape(bad.rigs)].sort()).toEqual([...shape(good.rigs)].sort());
     const kinds = (r: Record<string, unknown>[]) => [...new Set(r.map((x) => JSON.stringify([x.name, x.trailers, x.patrol])))];
     expect(kinds(bad.rigs)).toEqual(kinds(good.rigs));
-    // the bystander's own illegal offers are theirs to see; what is left must not name the load, its papers or its id
+    // a witness: docked where it was taken, the bystander was offered the job too (docs/underworld.md), and is then sent
+    // the same rows without it. Those rows are all they are told of illegal work, and none says who took the job
+    type Shown = { station: string; illegal: Job[] };
+    const boards = (ms: ServerMsg[]): Shown[] => ms.flatMap((m) => (m.t === 'welcome' ? m.snap.ev : m.t === 'snap' ? m.ev : [])).flatMap((e) => (e.kind === 'board' ? [{ station: e.station, illegal: (e.illegal ?? []) as Job[] }] : []));
+    const was = boards([bad.first])[0].illegal, later = boards(bad.sent).filter((b) => b.station === bad.at);
+    expect(was.map((j) => j.id)).toContain(bad.c.id);
+    expect(later.length).toBeGreaterThan(0);
+    for (const b of later) expect(b.illegal).toEqual(was.filter((j) => j.id !== bad.c.id));
+    for (const row of [...was, ...boards(bad.sent).flatMap((b) => b.illegal)]) expect(JSON.stringify(row)).not.toMatch(/ada|"a1"|holder/);
+    // once it is taken nothing at all names the contract, those rows included
+    expect(JSON.stringify(bad.sent)).not.toContain(bad.c.id);
+    // and outside those rows nothing names the load, its papers or that there is any illegal work
     const mine = (m: ServerMsg) => {
       const c = JSON.parse(JSON.stringify(m)), snap = c.t === 'welcome' ? c.snap : c;
       for (const e of snap.ev ?? []) if (e.kind === 'board') delete e.illegal;
@@ -168,6 +184,20 @@ describe('what everyone else is sent', () => {
     expect(JSON.stringify(a.welcome(a.seat('a2')!).snap.market)).not.toContain(job.id);
     const c = a.freight.contractOf('a1')!, col = COLONIES.find((k) => k.station === c.from)!;
     expect(declarationOf(c).cargo).toBe(cargoLabel(col.exports, c.qty));
+  });
+});
+
+describe('how offers are drawn', () => {
+  it('cannot be worked out from the seed every client is told', () => {
+    const plain = (rows: Job[]) => JSON.stringify(rows, (k, v) => (k === 'id' ? undefined : v));
+    const all = (a: Authority) => COLONIES.map((c) => plain(a.underworld!.board(c.station, { rank: 9, standing: 99, nowMs: 0 })));
+    const real = world({ underworldEntropy: undefined }), told = (real.connect('a1', { name: 'ada', station: 'jove' })).seed;
+    const guess = world({ seed: told, underworldEntropy: undefined });
+    guess.connect('a1', { name: 'eve', station: 'jove' });
+    expect(all(guess)).not.toEqual(all(real));
+    for (const at of UNDERWORLD.sites) { const i = COLONIES.findIndex((c) => c.station === at); expect(all(guess)[i]).not.toBe(all(real)[i]); }
+    // the legal market is the seed's, as it was
+    expect(plain(guess.seat('a1')!.offered!)).toBe(plain(real.seat('a1')!.offered!));
   });
 });
 
@@ -310,6 +340,28 @@ describe('reconnecting and restarting with a load aboard', () => {
       expect(b.drainOutcomes().filter((o) => o.eventId === `contract:${id}:delivered`)).toEqual([expect.objectContaining({ standing: job.illegal!.gain })]);
       expect(b.seat('a1')!.standing).toBe(5 + job.illegal!.gain);
       expect(b.economy.totals().diverted).toBe(gone);
+    }
+  });
+
+  it('does not offer a carried job again when neither it nor its offer was kept', () => {
+    const c = UNDERWORLD.contacts[0];
+    for (const source of ['board', 'market', 'contact'] as const) for (const pick of source === 'market' ? [0, 1] : [0]) {
+      const d = source === 'board' ? diverted() : null, seed = d?.seed ?? 11, at = d?.station ?? (source === 'market' ? 'harbor' : c.station);
+      const fresh = kept(world({ seed })); // kept before anyone looked at a board
+      const a = world({ seed }); a.connect('a1', { name: 'ada', station: at, underworld: 20 });
+      a.seat('a1')!.driver.st.earned = 1e6; run(a, 5); // of a rank for either of a black market's offers
+      const job = shady(a, 'a1', source)[pick];
+      expect(take(a, 'a1', job)).toBeNull();
+      a.disconnect('a1', true);
+      const late = kept(a), b = world({ seed, underworldEntropy: entropy(99) });
+      b.restore({ ...fresh, tick: late.tick, seats: late.seats }, late.tick);
+      expect(b.freight.contractOf('a1')!.id).toBe(job.id);
+      b.connect('a2', { name: 'bob', station: at, underworld: 20 });
+      expect(shady(b, 'a2', source)).toHaveLength(source === 'market' ? UNDERWORLD.siteOffers - 1 : 0);
+      expect(b.economy.totals().diverted).toBe(source === 'board' ? job.qty! * 1000 : 0);
+      // the next window is as any other
+      const next = b.underworld!.board(at, { rank: 9, standing: 20, nowMs: b.worldMs() + UNDERWORLD.windowMs }).filter((j) => j.illegal!.source === source);
+      if (source !== 'board') expect(next).toHaveLength(source === 'market' ? UNDERWORLD.siteOffers : 1);
     }
   });
 

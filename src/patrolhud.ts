@@ -72,7 +72,7 @@ export const TOUCH_MIN = 44;
 export function patrolPhoneLayout(W: number, H: number, room: PatrolRoom): { lights: Rect; siren: Rect; more: Rect; moves: Rect[] } {
   const gap = 4, x0 = 8, rig = rigArea(W, H, false).y - 2;
   if (W < H) {
-    const w = Math.min(84, (room.navLeft - 8 - x0 - 2 * gap) / 3), h = 46, y = room.bottom - h;
+    const w = Math.min(84, (room.navLeft - 8 - x0 - 2 * gap) / 3), h = H < 600 ? TOUCH_MIN : 46, y = room.bottom - h;
     const cell = (i: number): Rect => ({ x: x0 + i * (w + gap), y, w, h });
     const mw = (W - 2 * x0 - 2 * gap) / 3, y1 = Math.min(room.top + 6, rig - 2 * TOUCH_MIN - gap);
     const moves = PATROL_MOVES.map((_, i) => ({ x: x0 + (i % 3) * (mw + gap), y: y1 + Math.floor(i / 3) * (TOUCH_MIN + gap), w: mw, h: TOUCH_MIN }));

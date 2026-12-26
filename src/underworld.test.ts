@@ -2,17 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { COLONIES } from './colonies';
 import { Economy } from './economy';
 import { FREIGHT, Freight, lotMax, type Contract, type FreightRoads } from './freight';
+import { Rng } from './sim/rng';
 import type { Job } from './sim/rules';
 import { contactsFor, declarationOf, UNDERWORLD, Underworld, type ShadyViewer } from './underworld';
 
 const HOUR = 3_600_000, stations = COLONIES.map((c) => c.station);
 const legal: FreightRoads['legal'] = Object.fromEntries(stations.flatMap((a, i) => stations.map((b, j) => [`${a}>${b}`, { time: 40 + 12 * Math.abs(i - j), distance: 9000 + 3000 * Math.abs(i - j) }])));
 const rule = { slack: 1.5, startStop: 10, grace: 20 };
+/** repeatable numbers in place of the secure ones */
+const entropy = (seed: number) => { const r = new Rng(seed); return () => Math.floor(r.next() * 2 ** 32); };
 function world(seed = 11) {
   let n = 0;
   const economy = new Economy();
   const freight = new Freight(economy, { legal, corridor: () => false, deadline: rule, corridorDeadline: rule }, { seed, ids: () => `c_${++n}` });
-  return { economy, freight, shady: new Underworld(freight, seed) };
+  return { economy, freight, shady: new Underworld(freight, entropy(seed)) };
 }
 const who = (standing: number, nowMs = 0, rank = 9): ShadyViewer => ({ rank, standing, nowMs });
 const units = (e: Economy) => { const t = e.totals(); return t.held - t.made + t.used + t.diverted; };
@@ -66,10 +69,9 @@ describe('illegal offers', () => {
     }
   });
 
-  it('is drawn the same whenever and however often it is looked at, and taken by one driver', () => {
-    const a = world(), b = world(), plain = (rows: Job[]) => rows.map(({ id: _, ...j }) => j);
-    for (const at of stations) a.shady.board(at, who(99));
-    for (const at of [...stations].reverse()) for (let i = 0; i < 3; i++) expect(plain(b.shady.board(at, who(99, i * 60_000)))).toEqual(plain(a.shady.board(at, who(99))));
+  it('stays as first drawn for its window, whoever looks and however often, and is taken by one driver', () => {
+    const a = world(), first = stations.map((at) => a.shady.board(at, who(99)));
+    for (let i = 0; i < 3; i++) for (const [k, at] of stations.entries()) expect(a.shady.board(at, who(99, i * 60_000))).toEqual(first[k]);
     const { job, at } = find(a, 'market');
     expect(a.shady.accept(job.id, 'a1', at, who(0))).not.toBeNull();
     expect(a.shady.accept(job.id, 'a2', at, who(0))).toBeNull();
