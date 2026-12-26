@@ -102,6 +102,8 @@ describe('AI units on a pursuit', () => {
       expect(units(w).find((x) => x.id === u)!.task).toBe('pursuit');
       if (v.target) expect(road.has(v.target.seg)).toBe(true);
     }
+    // a unit on the pursuit is not free for anything else: the roster counts it as busy
+    expect(w.a.patrols.coverage().busy).toBeGreaterThanOrEqual(seen[2].length);
     // they order nobody to stop and hold nobody: the only stop record is the one the officer's order made
     expect(w.a.stops.records()).toHaveLength(1);
     expect(w.bob.driver.held).toBe(false);

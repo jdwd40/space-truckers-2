@@ -145,7 +145,7 @@ export class Pursuits implements WorldSystem {
   private ships = new Map<number, { v: Veh; haste: number }>();
   /**
    * stop records a pursuit has gone back into, and the level it had: there is one warning for a stop, so driving off
-   * from it again is wanted at once, at no less than that level
+   * from it again is wanted at once, one level above that
    */
   private past = new Map<number, number>();
   /** where each suspect was at the last step, to see what it has passed */
@@ -168,7 +168,8 @@ export class Pursuits implements WorldSystem {
     const found = r.why === 'drove off' && this.world.found(r.id), now = this.nowMs(), again = this.past.get(r.id);
     const p: Pursuit = {
       id: this.next++, key, stop: r.id, officer: r.officer, target: { ...r.target }, state: 'warning', why: found ? 'drove off from an inspection' : r.why,
-      base: Math.max(found ? PURSUIT.foundLevel : 1, again ?? 0), level: 0, raised: null, startedMs: now, warnLeftMs: PURSUIT.warnS * 1000, waiting: false, note: '',
+      // (driving off again from the stop they had gone back into: one level up on what they had, each time)
+      base: Math.min(PURSUIT.maxLevel, Math.max(found ? PURSUIT.foundLevel : 1, again === undefined ? 0 : again + 1)), level: 0, raised: null, startedMs: now, warnLeftMs: PURSUIT.warnS * 1000, waiting: false, note: '',
       wantedMs: 0, did: { speed: false, shoulder: false, closed: false }, overMs: 0, shoulderMs: 0, collisions: 0, offences: 0,
       seen: null, outMs: 0, restMs: 0, nearMs: 0, aloneMs: 0, away: false,
     };

@@ -12,7 +12,7 @@ A refusal is not a pursuit yet. Both parties are shown the reason and a **20 s f
 - A driver who comes to rest off the running lanes inside it has **complied**: the same stop record is open again as `stopped`, and nothing is added.
 - The officer who gave the order may call it off (`stopEnd`) during the warning, and not afterwards. It ends too if that officer ends the shift or leaves for good.
 - When it runs out the driver is **wanted at level 1**, for the reason the stop recorded.
-- **One warning for a stop.** A driver who complied, gave up or was stopped is back in the same stop record. Driving off from it again is wanted at once, at no less than the level they had: there is no second warning, and no starting again at level 1.
+- **One warning for a stop.** A driver who complied, gave up or was stopped is back in the same stop record. Driving off from it again is wanted at once, one level above the level they had (level 1 after complying): there is no second warning, and each time round costs a level.
 - A driver who drives off from a stop after a check had found something is wanted at once at **level 2**, with no second warning. With nothing found yet, driving off is a refusal like any other and gets the warning.
 
 ## Wanted level, 1 to 5

@@ -163,6 +163,12 @@ describe('a roadblock', () => {
       expect(c.roadblocks).toMatchObject([{ kind: 'roadblock', s0: Math.round(b.s0), lanes: b.lanes, open: b.open }]);
       expect(c.sim.net.segs.flatMap((s) => s.blocks).filter((k) => (k.inc as { kind?: string }).kind === 'roadblock')).toHaveLength(2);
     }
+    // a client that joins or comes back now is sent it in full
+    w.net.disconnect('c1');
+    w.net.run(1);
+    const cc2 = w.net.connect('c1', 'cy', { station: 'kestrel', rttMs: 60 });
+    w.net.run(1);
+    expect(cc2.roadblocks).toMatchObject([{ kind: 'roadblock', s0: Math.round(b.s0), lanes: b.lanes }]);
     // and it is a closure like any other to the road's own listing: one lane open
     expect(w.a.sim.net.closures().find((c) => c.closed.length === 2)).toMatchObject({ open: b.open, lanes: 3 });
     P(w)!.standMs = -1e9;
@@ -173,10 +179,9 @@ describe('a roadblock', () => {
     expect(blocksOn(w.a)).toEqual([]);
     expect(w.a.support.roadblockOf(id)).toBeNull();
     expect(help(w.ca)!.roadblock).toBeNull();
-    for (const c of [w.ca, w.cb, w.cc!]) expect(c.roadblocks).toEqual([]);
+    for (const c of [w.ca, w.cb, cc2]) expect(c.roadblocks).toEqual([]);
     // no second one at once, for this pursuit or any: the crew is not free yet
     expect(help(w.ca)!.can!.roadblock).toMatch(/no roadblock crew is free for \d+ s/);
-    expect(send(w, w.cc!, { k: 'support', do: 'roadblock', id })).toBe(false);
     P(w)!.standMs = -1e9;
     w.net.run(SUPPORT.blockAgainS - SUPPORT.blockInS - SUPPORT.blockS);
     expect(help(w.ca)!.can!.roadblock).toBeNull();

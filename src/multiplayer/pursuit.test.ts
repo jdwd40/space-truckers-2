@@ -601,7 +601,7 @@ describe('giving up, running dry and being away', () => {
 });
 
 describe('no way round it', () => {
-  it('there is one warning for a stop: driving off after complying or giving up is wanted at once, at no less than the level they had', () => {
+  it('there is one warning for a stop: driving off after complying or giving up is wanted at once, one level above what they had', () => {
     const w = world();
     refuse(w);
     expect(runUntil(w, 40, () => !P(w), () => { tail(w, w.B)(); pullOver(w); })).toBe(true);
@@ -612,19 +612,19 @@ describe('no way round it', () => {
     expect(runUntil(w, 20, () => !!P(w), tail(w, w.B))).toBe(true);
     expect(P(w)).toMatchObject({ state: 'wanted', level: 1, stop: 1 });
     expect(w.cb.pursuit[0]).toMatchObject({ role: 'suspect', state: 'wanted', leftS: 0 });
-    // two more offences, then they give up at level 3 and pay for it
-    P(w)!.offences = 2;
+    // one more offence, then they give up at level 2 and pay for it
+    P(w)!.offences = 1;
     put(w.bob.driver, w.seg, w.B.s, 1, 90, 1);
     expect(runUntil(w, 40, () => !P(w), () => { tail(w, w.B)(); pullOver(w); })).toBe(true);
-    expect(last(w)).toMatchObject({ how: 'surrendered', charge: 300 });
+    expect(last(w)).toMatchObject({ how: 'surrendered', charge: 200 });
     expect(rec(w)).toMatchObject({ id: 1, state: 'stopped' });
-    // and off once more: wanted at once at level 3, not at 1 after a new warning
+    // and off once more: wanted at once one level up, at 3, not at 1 after a new warning
     put(w.bob.driver, w.seg, w.B.s, 1, 200, 4);
     expect(runUntil(w, 20, () => !!P(w), tail(w, w.B))).toBe(true);
     expect(P(w)).toMatchObject({ state: 'wanted', level: 3 });
     // that is kept through a restart
     const cp = w.a.pursuits.checkpoint();
-    expect(cp.past).toEqual([[1, 3]]);
+    expect(cp.past).toEqual([[1, 2]]);
   }, 240_000);
 
   it('a crash or a breakdown during the warning is not complying: the clock waits until the ship can move', () => {
