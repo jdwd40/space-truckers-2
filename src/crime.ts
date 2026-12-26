@@ -44,7 +44,8 @@ export const PERSONALITIES: readonly Personality[] = ['nervous', 'calculating', 
  * - `windowS`, `enough`, `tolerance`: the measured share is criminal ship-seconds over eligible ship-seconds in a
  *   sector over the last `windowS`; it is held to within `tolerance` of the window's mean target once the window has
  *   seen `enough` different eligible ships.
- * - `gain`, `few`, `most`: a new ship is criminal with chance target + gain × (target − share now), at most `most`;
+ * - `gain`, `few`, `most`: a new ship is criminal with chance target + gain × (target − share now), at most `most`
+ *   (the gain is high because ships drive in from sectors with other targets);
  *   with fewer than `few` ships about, the target itself.
  */
 export const CRIME = {
@@ -57,7 +58,7 @@ export const CRIME = {
   road: 0.6, roadFull: 1.5,
   beatMs: 6000,
   windowS: 1200, enough: 300, tolerance: 0.03,
-  gain: 1, few: 8, most: 0.5,
+  gain: 3, few: 8, most: 0.6,
   /** what a caught driver stands to pay when the stop system gives no figure, and the scale value and penalty are judged on */
   penalty: 1500, scale: 800,
 } as const;
