@@ -12,7 +12,7 @@ export interface SeatProfile {
   /** The trucker career's underworld standing (#63), read when the seat is made. */
   readonly underworld?: number;
   /** The officer career's standing: which department vehicles the HQ desk offers (#60). */
-  readonly officer?: { readonly rank: number; readonly reputation: number };
+  readonly officer?: { readonly rank: number; readonly reputation: number; readonly funds?: number };
   /** The department vehicle issued for a shift under way: the driver rejoins on duty at HQ. */
   readonly duty?: string | null;
 }
@@ -105,8 +105,21 @@ export type EngineOutcome = (
         readonly contractId: string | null;
       };
       readonly subject: string | null;
-      /** professional reputation lost by a wrongful arrest, negative */
+      /** professional reputation and officer pay lost by a wrongful arrest, negative */
       readonly reputation?: number;
+      readonly pay?: number;
+    }
+  | {
+      /** what a shift did to an officer's own pay and reputation (#72): salary, a deduction, a bonus share or a mark for conduct */
+      readonly t: "duty";
+      readonly key: string;
+      readonly eventId: string;
+      readonly tick: number;
+      readonly entries: readonly { readonly balance: "funds" | "reputation"; readonly amount: number; readonly reason: string }[];
+      /** the recorded capture a bonus share is for; the first share marks it paid */
+      readonly capture?: { readonly id: string; readonly first: boolean };
+      /** a complete inspection, kept as an incident of the officer's */
+      readonly inspection?: true;
     }
   | {
       /** a career change at the Police HQ desk (#60): a shift started in department vehicle `vehicle`, or ended */

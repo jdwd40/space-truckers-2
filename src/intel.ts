@@ -263,6 +263,12 @@ export class Intel implements WorldSystem {
   /** what an officer has looked up, newest first: evidence for a stop (#66). Server only */
   lookupsOf(key: string): readonly { atMs: number; ship: number; plate: string }[] { return this.asked.get(key)?.list ?? []; }
 
+  /** when a camera or a witness last saw `v`, of the sightings officers have now; null if none has (#72). Server only */
+  lastSeen(v: Veh): number | null {
+    const at = this.open.filter((s) => s.ship === v).map((s) => s.atMs);
+    return at.length ? Math.max(...at) : null;
+  }
+
   /** the sightings an officer is shown */
   sightingsFor(key: string): Sighting[] {
     return this.open.filter((s) => !s.dismissed.has(key))

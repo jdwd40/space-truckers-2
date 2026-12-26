@@ -132,6 +132,9 @@ export interface StopWorld {
 /** a stop's name for good: its number alone can come round again after a crash, as the world restarts from its last save */
 export const stopKey = (r: Pick<StopRecord, 'id' | 'orderedMs'>) => `stop:${r.id}:${r.orderedMs}`;
 
+/** why an order the officer called off themselves ended (#72 counts those) */
+export const CANCELLED_BY_OFFICER = 'cancelled by the officer';
+
 export interface StopsCheckpoint { v: number; next: number; open: StopRecord[]; closed: StopRecord[] }
 export const STOPS_VERSION = 1;
 
@@ -199,7 +202,7 @@ export class Stops implements WorldSystem {
   end(officerKey: string): string | null {
     const r = this.open.find((x) => x.officer === officerKey);
     if (!r) return 'you have no vehicle stopped';
-    this.close(r, r.state === 'stopped' ? 'released' : 'cancelled', r.state === 'stopped' ? 'released by the officer' : 'cancelled by the officer');
+    this.close(r, r.state === 'stopped' ? 'released' : 'cancelled', r.state === 'stopped' ? 'released by the officer' : CANCELLED_BY_OFFICER);
     return null;
   }
 

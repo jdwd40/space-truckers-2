@@ -140,6 +140,12 @@ export class Inspect implements WorldSystem {
   /** everyone who finished a check at a stop, in the order of their first */
   attended(stop: number): string[] { return [...new Set(this.list.get(stop)?.done.map((d) => d.by) ?? [])]; }
 
+  /** whether a check is running at a stop, and not standing still (#72) */
+  working(stop: number): boolean {
+    const i = this.list.get(stop), r = this.world.stops.record(stop), v = this.world.stops.vehicle(stop);
+    return !!i?.running && !!r && !!v && !this.pause(i, r, v);
+  }
+
   private free(i: Inspection): boolean { return i.handingOver || i.awayMs >= INSPECT.awayS * 1000; }
   /** a stop `key` is parked beside and may take over now */
   offeredTo(key: string): TakeOver | null {
@@ -173,7 +179,7 @@ export class Inspect implements WorldSystem {
   }
 
   /** why the officer cannot work on the vehicle from where they are; null when they can */
-  private apart(r: StopRecord, v: Veh): string | null {
+  private apart(r: Readonly<StopRecord>, v: Veh): string | null {
     const o = this.world.officers().find((x) => x.key === r.officer);
     if (!o || !o.road) return 'the officer is away';
     if (gap(o.veh, v) > INSPECT.near) return 'park nearer the vehicle';
@@ -204,7 +210,7 @@ export class Inspect implements WorldSystem {
   }
 
   /** why the check under way is standing still; null while it runs */
-  private pause(i: Inspection, r: StopRecord, v: Veh): string | null {
+  private pause(i: Inspection, r: Readonly<StopRecord>, v: Veh): string | null {
     return (r.waiting ? r.why : null) ?? this.apart(r, v) ?? (i.running === 'deep' && !this.deep(r.officer, v) ? 'the inspection unit has gone' : null);
   }
 
