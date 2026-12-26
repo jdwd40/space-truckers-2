@@ -144,7 +144,7 @@ describe('a collision', () => {
     expect(runUntil(w, 120, () => inc.done)).toBe(true);
     // finished: one service, the cordon gone, no police ship ever sent, nothing left of the call
     expect(services(w.ca)).toMatchObject([{ call: id, type: 'collision' }]);
-    expect(w.a.dispatch.services).toMatchObject([{ id, type: 'collision', officers: ['a1'] }]);
+    expect(w.a.dispatch.services).toMatchObject([{ id, type: 'collision', officers: ['a1'], drivers: [] }]);
     expect(cordons(w, inc)).toBe(0);
     expect(police(w)).toEqual([]);
     expect(w.a.dispatch.openCalls()).toEqual([]);
@@ -237,6 +237,9 @@ describe('a stranded ship', () => {
     expect(w.bob.driver.st.fuel).toBeCloseTo(0.25, 1);
     expect(w.B.state).toBe('drive');
     expect(services(w.ca)).toMatchObject([{ call: id, type: 'stranded' }]);
+    // the ledger names the driver who was helped (for duty pay); the event the officer is sent does not
+    expect(w.a.dispatch.services).toMatchObject([{ type: 'stranded', officers: ['a1'], drivers: ['b1'] }]);
+    expect(JSON.stringify(services(w.ca))).not.toContain('b1');
     expect(police(w)).toEqual([]);
     expect(cordons(w, inc)).toBe(0);
   }, 240_000);

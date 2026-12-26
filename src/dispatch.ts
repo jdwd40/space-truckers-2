@@ -55,6 +55,8 @@ export interface DispatchWorld {
   officers(): DispatchOfficer[];
   /** the roster unit driving `v`, by its id; null for a crew brought in */
   unitOf(v: Veh): string | null;
+  /** the account key of the human driver of `v`; null for an AI ship */
+  driverOf(v: Veh): string | null;
   /** a finished call an officer is credited with: told once to each of its officers */
   served(key: string, s: ServiceRec): void;
   /** a line for one officer: why they are no longer on a call */
@@ -334,7 +336,8 @@ export class Dispatch implements WorldSystem {
     }).map((m) => m.key);
     if (!by.length) { this.stats.aiFinished++; return; }
     const now = this.nowMs();
-    const s: ServiceRec = { id: c.id, type: c.type, officers: by, atMs: now, tookS: Math.round((now - c.openedMs) / 1000) };
+    const drivers = (c.inc?.cas ?? []).map((v) => (v.isPlayer ? this.world.driverOf(v) : null)).filter((k): k is string => !!k);
+    const s: ServiceRec = { id: c.id, type: c.type, officers: by, drivers, atMs: now, tookS: Math.round((now - c.openedMs) / 1000) };
     this.services = [s, ...this.services].slice(0, DISPATCH.servicesKept);
     this.stats.served++;
     for (const k of by) this.world.served(k, s);
@@ -421,12 +424,13 @@ export class Dispatch implements WorldSystem {
   // ---------- saving ----------
 
   /** incidents are not kept, so nor are their calls: only what was served, and the next call number */
-  checkpoint(): DispatchCheckpoint { return { v: DISPATCH_VERSION, next: this.next, services: this.services.map((s) => ({ ...s, officers: [...s.officers] })) }; }
+  checkpoint(): DispatchCheckpoint { return { v: DISPATCH_VERSION, next: this.next, services: this.services.map((s) => ({ ...s, officers: [...s.officers], drivers: [...s.drivers] })) }; }
   restore(data: unknown): void {
     const d = data as Partial<DispatchCheckpoint> | null;
     if (!d || d.v !== DISPATCH_VERSION) return;
     this.calls = [];
     this.next = Math.max(1, Math.floor(Number(d.next) || 1));
-    this.services = (d.services ?? []).filter((s) => s && typeof s.id === 'number' && Array.isArray(s.officers)).slice(0, DISPATCH.servicesKept);
+    this.services = (d.services ?? []).filter((s) => s && typeof s.id === 'number' && Array.isArray(s.officers)).slice(0, DISPATCH.servicesKept)
+      .map((s) => ({ ...s, drivers: Array.isArray(s.drivers) ? s.drivers : [] }));
   }
 }

@@ -27,7 +27,7 @@ Nobody has to answer. Left alone, an incident is attended by the patrol roster o
 
 ## When it finishes
 
-Units are released and the cordon removed by the incident's own code, as before; a managed closure gets its usual approach warning back. One **service** is recorded per call, crediting the officers whose action counted and who were still on the call: `{ id, type, officers, atMs, tookS }` in `dispatch.services` (last 200), and event `service` to each. A queue credits those who managed it for 30 s or more and were still there when it cleared; one who stays away 10 s is taken off the call. A queue held up by a patrol car standing in a running lane, or by an incident's cordon, is not a call. An officer whose own ship is one of the casualties gets no credit and cannot accept the call. A call the world finished alone records no service. Duty pay (#72) can read the ledger.
+Units are released and the cordon removed by the incident's own code, as before; a managed closure gets its usual approach warning back. One **service** is recorded per call, crediting the officers whose action counted and who were still on the call: `{ id, type, officers, drivers, atMs, tookS }` in `dispatch.services` (last 200), and event `service` to each. `drivers` names the human drivers whose ships were casualties; it stays on the server. A queue credits those who managed it for 30 s or more and were still there when it cleared; one who stays away 10 s is taken off the call. A queue held up by a patrol car standing in a running lane, or by an incident's cordon, is not a call. An officer whose own ship is one of the casualties gets no credit and cannot accept the call. A call the world finished alone records no service. Duty pay (#72) can read the ledger.
 
 ## On the wire
 

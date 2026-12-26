@@ -43,8 +43,12 @@ export interface CallMine {
 
 export interface DispatchRec { calls: CallView[]; mine: CallMine | null }
 
-/** one finished call an officer is credited with */
-export interface ServiceRec { id: number; type: CallType; officers: string[]; atMs: number; tookS: number }
+/**
+ * One finished call an officer is credited with. `drivers`: the human drivers whose ships were casualties of the
+ * incident, by account key (none for AI ships and for queues); kept on the server only, for duty pay (#72) to see a
+ * crash staged with a friend.
+ */
+export interface ServiceRec { id: number; type: CallType; officers: string[]; drivers: string[]; atMs: number; tookS: number }
 
 export const CALL_NAMES: Record<CallType, string> = { collision: 'Collision', stranded: 'Stranded ship', traffic: 'Queue' };
 

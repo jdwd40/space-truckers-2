@@ -257,6 +257,7 @@ export class Authority {
       net, traffic: this.sim.traffic, inc: this.sim.inc, works: this.sim.works,
       officers: () => this.officers().map((o) => { const s = this.seats.get(o.key)!; return { ...o, name: s.name, connected: s.connected }; }),
       unitOf: (v) => this.patrols.unitOf(v)?.id ?? null,
+      driverOf: (v) => [...this.seats.values()].find((s) => s.driver.veh === v)?.key ?? null,
       served: (key, s) => this.seats.get(key)?.ev.push({ kind: 'service', call: s.id, type: s.type, tookS: s.tookS }),
       tell: (key, msg) => this.seats.get(key)?.ev.push({ kind: 'toast', msg, color: '#ffd27a', dur: 4500 }),
     }, () => this.worldMs());
