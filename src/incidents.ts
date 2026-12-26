@@ -11,6 +11,8 @@ import type { Site } from './roadworks';
 export interface Block { lane: number; s0: number; s1: number; inc: Incident; seg: Seg }
 /** how far ahead of the wreck's nose the last crew vehicle (the repair truck) parks */
 const CREW_AHEAD = 24 + 28 + 24 + 34;
+/** how far ahead a crew on its way looks for a lane that is shut for good, and how near the scene and for how long (s) it stands with no way past before it sets to work from there (#105) */
+const CREW_LOOK = 2000, CREW_REACH = 1500, CREW_WAIT = 4;
 
 export interface Incident {
   id: number; kind: 'breakdown' | 'accident'; seg: Seg;
@@ -66,6 +68,8 @@ export class Incidents {
   private turn = 0;
   /** the patrol roster that attends scenes (#62); null where there is none */
   responders: Responders | null = null;
+  /** seconds each crew has stood behind its scene with no way past (#105) */
+  private held = new WeakMap<Veh, number>();
   constructor(public net: Network, public tr: Traffic, public hooks: IncHooks) {
     tr.onCollide = (a, b, rv) => this.collision(a, b, rv);
   }
@@ -108,12 +112,8 @@ export class Incidents {
       }
       if (!inc.police && inc.t >= inc.policeAt) this.dispatch(inc, 'police');
       if (!inc.tow && inc.t >= inc.towAt) this.dispatch(inc, 'tow');
-      for (const r of [inc.police, inc.tow]) {
-        if (!r || r.dead || r.pend !== null) continue;
-        const lane = Math.min(inc.lanes[0], r.seg.lanes - 1), off = this.net.offset(inc.seg, r.seg);
-        if (r.lane !== lane && off !== null && off + r.s - r.totLen > inc.front + 6) this.tr.ask(r, lane, true);
-      }
-      const here = (r: Veh | null) => !!r && !r.dead && r.v < 3 && r.stopAt !== null && r.stopAt - r.s < 40;
+      for (const r of [inc.police, inc.tow]) if (r) this.held.set(r, this.drive(inc, r) ? (this.held.get(r) ?? 0) + dt : 0);
+      const here = (r: Veh | null) => !!r && !r.dead && ((r.v < 3 && r.stopAt !== null && r.stopAt - r.s < 40) || this.held.get(r)! > CREW_WAIT);
       if (here(inc.police)) inc.policeHere = true;
       if (here(inc.tow)) inc.towHere = true;
       const policeOk = inc.policeHere || (!!inc.police && inc.police.dead);
@@ -121,12 +121,51 @@ export class Incidents {
       if (policeOk && towOk) { inc.phase = 'repair'; inc.repairT = inc.repairDur; }
       else if (inc.t > 90) { inc.phase = 'repair'; inc.repairT = 1; }
     } else if (inc.phase === 'repair') {
+      this.drive(inc, inc.police); this.drive(inc, inc.tow);
       inc.repairT -= dt;
       if (inc.repairT <= 0) this.release(inc);
     } else {
       inc.clearT -= dt;
       if (inc.clearT <= 0) this.finish(inc);
     }
+  }
+
+  /**
+   * The lanes a crew keeps to: a responder makes no lane changes of its own (`Traffic.decide`). Past the casualties it
+   * moves across to park in front of them. Before that it stays in the lane it is in unless something stands there for
+   * good: another scene's wreck or crew, a driver who has stopped, its own wreck. Then it moves over, a lane at a time,
+   * towards the lane that is clear for longest. True while it stands near the scene with every lane shut (#105).
+   */
+  private drive(inc: Incident, r: Veh | null): boolean {
+    if (!r || r.dead || !r.emergency || r.resp !== inc) return false;
+    const off = this.net.offset(inc.seg, r.seg);
+    if (off === null) return false;
+    const at = off + r.s, settled = r.pend === null && Math.abs(r.lat - r.seg.laneLat(r.lane)) < 3;
+    if (at - r.totLen > inc.front + 6) {
+      const lane = Math.min(inc.lanes[0], r.seg.lanes - 1);
+      if (r.lane !== lane && settled) this.tr.ask(r, r.lane + Math.sign(lane - r.lane), true);
+      return false;
+    }
+    if (r.lane < 0 || r.lane >= r.seg.lanes) return false;
+    // as in dispatch(), a lane only has to last until the crew is past the casualties
+    const to = Math.min(at + CREW_LOOK, r.stopAt === null ? inc.front : off + r.stopAt), parts = this.net.span(inc.seg, at, to);
+    const n = Math.min(...this.net.span(inc.seg, at, Math.max(at + 1, Math.min(to, inc.front))).map((x) => x.seg.lanes));
+    const shut: number[] = Array(Math.max(n, r.lane + 1)).fill(Infinity);
+    for (const { seg, off: o0 } of parts) for (const o of seg.veh) {
+      const tail = o0 + o.s - o.totLen;
+      if (o === r || o.dead || o0 + o.s < at || tail > to || !(o.lane in shut) || !this.standsForGood(o)) continue;
+      shut[o.lane] = Math.min(shut[o.lane], tail);
+    }
+    if (shut[r.lane] === Infinity) return false;
+    let best = r.lane;
+    for (let l = 0; l < n; l++) if (shut[l] > shut[best] || (shut[l] === shut[best] && Math.abs(l - r.lane) < Math.abs(best - r.lane))) best = l;
+    if (best !== r.lane && shut[best] > shut[r.lane] + 60) { if (settled) this.tr.ask(r, r.lane + Math.sign(best - r.lane), true); return false; }
+    return r.v < 1 && inc.rear - at < CREW_REACH && shut.slice(0, n).every((x) => x < Infinity);
+  }
+
+  /** a ship that will not move out of a crew's way: a casualty, a crew at work, a ship pulled over, a driver standing still */
+  private standsForGood(o: Veh): boolean {
+    return o.v < 1 && (o.isPlayer || o.state === 'broken' || o.state === 'crashed' || o.state === 'stopped' || (o.emergency && o.stopAt !== null));
   }
 
   private settle(inc: Incident) {

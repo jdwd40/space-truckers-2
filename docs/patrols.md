@@ -46,6 +46,14 @@ A unit holds one assignment at most. Only a `patrol` unit on the road, in a runn
 - A unit that stands still for 30 s on the way is taken off; the crew is then brought in.
 - On release the unit goes back to its beat (`released`); a crew drives off to a station as before.
 
+### How a crew gets through (#105)
+
+This is `Incidents.drive`. It is the same for a crew brought in, a unit on its approach and the repair truck, and the same in solo play.
+
+- A crew ignores cones and keeps to its lane. If something stands in that lane for good within the next 2000 units, the crew moves over, a lane at a time, to the lane that is clear for longest. That can be another scene's wreck or crew, a driver who has stopped, or its own wreck.
+- Past the casualties it moves across and parks in front of them.
+- If every lane is shut, or the only open one has a stopped driver in it, the crew cannot pass. After standing for 4 s within 1500 units of the scene it counts as arrived and works from there.
+
 The tow truck is unchanged. Nothing here creates a scene.
 
 ## Backup
