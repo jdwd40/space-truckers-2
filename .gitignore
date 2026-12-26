@@ -22,3 +22,5 @@ desktop-export/
 
 # headless simulation bundle
 dist-sim/
+playtest-out/
+dist-playtest/
