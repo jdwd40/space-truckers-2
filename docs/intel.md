@@ -25,7 +25,8 @@ Server code: `src/intel.ts` (`Intel`, a world system kept as `intel`). What goes
 
 - **Age:** fresh for 60 s, stale until 180 s, then gone. A sighting never moves or changes, and does not go early if the ship docks or leaves the road. The same ship is not reported again while a report of it is open.
 - An officer sees at most 12: those they pinned, then the newest. Pinning and dismissing are each officer's own. A pin does not extend a sighting's life.
-- **A report proves nothing.** Half are about a ship with something to hide and half about one without (`INTEL.tipGuilty`), in the same form. A driver carrying an illegal load counts as the first kind.
+- **A report proves nothing.** Of those about AI ships, half are about one with something to hide and half about one without (`INTEL.tipGuilty`), in the same form.
+- **A report about a human driver says nothing about their load.** They are reported as often as any one ship on the road, and what they carry never reaches this system. It has to be so because a red truck shows that a report is about a human.
 
 ## Registration lookup
 
