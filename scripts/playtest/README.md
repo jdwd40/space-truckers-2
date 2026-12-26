@@ -6,8 +6,8 @@ Once, after `npm ci`: `npx playwright-core install chromium-headless-shell` (or 
 
 | Command | Checks | What it does | State |
 | --- | --- | --- | --- |
-| `npm run playtest:solo` | A4, A6, A7, A8 | old save loads and saves, upgrade, pause, out of fuel, accident | partly run: old save, upgrade, reload and pause passed; fuel and accident not yet run to the end |
-| `npm run playtest:shift` | D1 to D7 | one duty shift: forged manifest, release, wrongful arrest, assist, books against the ledger | never run |
+| `npm run playtest:solo` | A4, A6, A7, A8 | old save loads and saves, upgrade, pause, out of fuel, accident | old save, upgrade, reload, pause and empty-tank breakdown passed; rescue and accident not run |
+| `npm run playtest:shift` | D1 to D7 | one duty shift: forged manifest, release, wrongful arrest, assist, books against the ledger | partly run: forged manifest, arrest, release and ledger passed. Known fault: the wrongful-arrest step asks for the cargo check without the papers check first |
 | `npm run playtest:lanes` (`-- portrait`) | B2 to B5 | loaded truck across ten lanes, missed and blocked exits | never run |
 | `npm run playtest:water` | C1, C2 | two drivers and the AI: a shortage, one load, delivery, new stock and pay | never run |
 
