@@ -674,11 +674,12 @@ export class UIScene extends Phaser.Scene {
       if (job) {
         const dest = w.net.byId[job.stage === 'pickup' ? job.from : job.to].name;
         this.jobT.setText(`${shady ? '⚠ ' : ''}${job.stage === 'pickup' ? 'Collect: ' : ''}${job.cargo}`);
+        this.jobT.setScale(Math.min(1, (272 * u) / this.jobT.width));
         const left = Math.max(0, job.target - job.elapsed);
         const bonus = left > 0 ? `On-time bonus: ${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}` : 'Bonus time passed — no rush';
         this.jobSub.setText(`${job.stage === 'pickup' ? 'Pick up at' : 'Deliver to'} ${dest}\nPays ${money(job.pay)} · ${distTxt(w.remain)} to go\n${shady && fav ? fav : bonus}` + (shady ? `\n${cardLine(shady)}` : fav ? `\n${fav}` : ''));
       } else {
-        this.jobT.setText(G.mode === 'title' ? 'Welcome, hauler' : 'No job right now');
+        this.jobT.setText(G.mode === 'title' ? 'Welcome, hauler' : 'No job right now').setScale(1);
         this.jobSub.setText('Dock at a station to pick one' + (fav ? `\n${fav}` : ''));
       }
     }
