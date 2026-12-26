@@ -128,7 +128,8 @@ describe('a roadblock', () => {
   it('goes up ahead of the suspect after its notice, leaves one lane open, is shown to both and to every client’s road, and comes down on time', () => {
     const w = world({ car2: 'patrol' });
     wanted(w, 4);
-    const id = P(w)!.id, at = w.B.s;
+    const id = P(w)!.id, at = w.B.s, ahead = w.a.support.ahead(w.B);
+    expect(ahead).toBeGreaterThanOrEqual(SUPPORT.blockAhead);
     w.cb.driver.events.length = 0;
     expect(send(w, w.ca, { k: 'support', do: 'roadblock', id })).toBe(true);
     const b = w.a.support.roadblockOf(id) as Roadblock;
@@ -138,8 +139,8 @@ describe('a roadblock', () => {
     expect(b.lanes).toHaveLength(2);
     expect(b.open).toHaveLength(1);
     expect([...b.lanes, ...b.open].sort()).toEqual([0, 1, 2]);
-    expect(b.s0 - at).toBeGreaterThanOrEqual(SUPPORT.blockAhead);
-    expect(b.s0 - at).toBeLessThan(SUPPORT.blockAhead + SUPPORT.blockTries * SUPPORT.blockStep + 200);
+    expect(b.s0 - at).toBeGreaterThanOrEqual(ahead);
+    expect(b.s0 - at).toBeLessThan(ahead + SUPPORT.blockTries * SUPPORT.blockStep + 200);
     // both are told what is coming and how long it lasts; nothing is on the road yet
     expect(toasts(w.cb).some((m) => /Police roadblock ahead on Polar Express in 15 s: one lane stays open/.test(m))).toBe(true);
     expect(help(w.cb)).toMatchObject({ roadblock: { road: 'Polar Express', leftS: SUPPORT.blockS } });
@@ -186,6 +187,26 @@ describe('a roadblock', () => {
     w.net.run(SUPPORT.blockAgainS - SUPPORT.blockInS - SUPPORT.blockS);
     expect(help(w.ca)!.can!.roadblock).toBeNull();
   }, 240_000);
+
+  it('stands before a suspect going flat out gets there', () => {
+    const w = world();
+    wanted(w, 4);
+    const id = P(w)!.id;
+    w.bob.driver.st.braking = false; w.bob.driver.st.speedSet = 5;
+    runUntil(w, 40, () => w.B.v > 320, tail(w, w.B));
+    expect(w.B.v).toBeGreaterThan(300);
+    const at = w.B.s, v = w.B.v;
+    expect(send(w, w.ca, { k: 'support', do: 'roadblock', id })).toBe(true);
+    const b = w.a.support.roadblockOf(id)!;
+    // further off than the notice at this speed, where 3000 would have put it behind them
+    expect(v * SUPPORT.blockInS).toBeGreaterThan(SUPPORT.blockAhead);
+    expect(b.s0 - at).toBeGreaterThan(v * (SUPPORT.blockInS + SUPPORT.blockSpareS) - 50);
+    expect(b.seg).toBe(w.B.seg);
+    expect(runUntil(w, SUPPORT.blockInS + 2, () => b.up, tail(w, w.B))).toBe(true);
+    expect(w.B.seg).toBe(b.seg);
+    expect(w.B.s).toBeLessThan(b.s0);
+    expect(w.B.v).toBeGreaterThan(300);
+  }, 120_000);
 
   it('the suspect coming through it is seen there, and has to use the open lane', () => {
     const w = world();

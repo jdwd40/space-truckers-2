@@ -84,6 +84,14 @@ function run(seed: number, mode: Case, horizon: number, record: Frame[] | undefi
     d.laneChange(p.lane === 0 ? 1 : p.lane === p.seg.lanes - 1 ? -1 : rng.next() < 0.5 ? 1 : -1);
     return t;
   };
+  // both know of a roadblock from the moment it is asked for, and move to its open lane in good time
+  const clear = (d: Driver, t: number, last: number): number | null => {
+    const p = d.veh, id = a.pursuits.suspect('s')?.id, rb = id === undefined ? null : a.support.roadblockOf(id);
+    if (!rb || rb.seg !== p.seg || p.s > rb.s1 || rb.s0 - p.s > 2500 || !rb.lanes.includes(p.lane)) return null;
+    if (p.pend !== null || t - last < 0.8) return last;
+    d.laneChange(rb.open[0] > p.lane ? 1 : -1);
+    return t;
+  };
   const exitAhead = (p: { seg: Seg; s: number }, to?: Seg): Aux | undefined =>
     p.seg.aux.find((z) => z.type === 'exit' && z.side === 1 && z.s1 > p.s + 60 && z.s0 - p.s < 2500 && (!to || z.trans?.to === to));
 
@@ -121,8 +129,9 @@ function run(seed: number, mode: Case, horizon: number, record: Frame[] | undefi
     // ----- the suspect: flat out, round slower ships, and off at an exit when a patrol car is close behind
     sus.st.braking = false; sus.st.speedSet = 5;
     if (sus.pstate === 'drive' && S.state === 'drive' && S.seg.kind === 'motorway' && S.lane >= 0 && S.lane < S.seg.lanes) {
-      const tailed = Math.hypot(O.x - S.x, O.y - S.y) < TAILED, z = tailed ? exitAhead(S) : undefined;
-      if (z && S.lane < S.seg.lanes - 1) laneS = right(sus, t, laneS);
+      const tailed = Math.hypot(O.x - S.x, O.y - S.y) < TAILED, z = tailed ? exitAhead(S) : undefined, over = clear(sus, t, laneS);
+      if (over !== null) laneS = over;
+      else if (z && S.lane < S.seg.lanes - 1) laneS = right(sus, t, laneS);
       else if (z && S.s > z.s0 + 40 + dive * Math.max(0, z.s1 - z.s0 - 160) && S.s < z.s1 - 60) laneS = right(sus, t, laneS);
       else if (!z) laneS = round(sus, t, laneS);
     }
@@ -134,7 +143,9 @@ function run(seed: number, mode: Case, horizon: number, record: Frame[] | undefi
     off.st.braking = same && gap < 90 && gap > 0;
     off.st.speedSet = same && gap > 0 && gap < 200 ? 4 : 5;
     if (O.seg.kind !== 'motorway' || O.lane < 0 || O.lane >= O.seg.lanes) return undefined;
-    if (!same) {
+    const over = clear(off, t, laneO);
+    if (over !== null) laneO = over;
+    else if (!same) {
       // it has turned off: after it, if the way it went is still ahead
       const z = exitAhead(O, was.seg);
       if (z && O.lane < O.seg.lanes - 1) laneO = right(off, t, laneO);

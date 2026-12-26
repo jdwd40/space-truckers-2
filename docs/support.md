@@ -21,7 +21,7 @@ Support is the help a pursuit (`docs/pursuit.md`) gets once the driver is wanted
 ## Roadblock
 
 - **Who:** an officer in the Heavy response vehicle at any wanted level, or any officer from wanted level 4.
-- **Where:** 3000 ahead of the suspect on their carriageway, or up to 2500 further where the road does not allow it there (slip roads, lay-bys, signals, another closure, the end of the road). With no place the request is refused.
+- **Where:** ahead of the suspect on their carriageway: 3000, and no nearer than they get in 19 s at the speed they are doing (the 15 s it takes to go up and 4 s more), so about 6500 for a ship flat out on a motorway. Up to 2500 further where the road does not allow it there (slip roads, lay-bys, signals, another closure, the end of the road). With no place the request is refused.
 - **What:** every running lane but one is closed over 200. The open lane is for other traffic and for responders, who pass a closure in any case. Ships are held at the barrier in a closed lane until they move over, the suspect's too.
 - **When:** it goes up 15 s after the request and stands 90 s.
 - **The suspect** coming through it is a confirmed sighting there.
@@ -75,7 +75,7 @@ SupportView { units, unitsWanted,
 | `units` | units by wanted level 1 to 5 | 0, 1, 2, 3, 3 |
 | `retargetS`, `tryS`, `reached` | sent on to a newer sighting; a missing unit looked for; arrived | 3 s, 5 s, 300 |
 | `blockLevel` | level from which any officer may ask | 4 |
-| `blockAhead`, `blockStep`, `blockTries` | where it goes | 3000, then 5 more places 500 apart |
+| `blockAhead`, `blockSpareS`, `blockStep`, `blockTries` | where it goes | 3000, or 4 s beyond the notice at the suspect's speed if that is further; then 5 more places 500 apart |
 | `blockLen`, `blockInS`, `blockS`, `blockAgainS` | length, notice, standing, between two | 200, 15 s, 90 s, 120 s |
 | `immobLevel`, `immobR` | level and range | 3, 400 |
 | `immobInS`, `immobRate`, `crawl`, `immobS` | notice, fall, crawl, lasting | 3 s, 60 a second, 40, 20 s |

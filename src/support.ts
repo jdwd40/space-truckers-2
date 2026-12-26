@@ -28,7 +28,8 @@ import { MERGE_ZONE, type Veh } from './traffic';
  * - `retargetS`: a unit is sent on to a newer sighting no more often than this; `tryS`: how often a missing unit is looked for;
  * - `reached`: a unit this close to where it was sent drives on along the road until the next sighting;
  * - `blockLevel`: the wanted level from which any officer may ask for a roadblock (the Heavy response vehicle may at any);
- * - `blockAhead`, `blockStep`, `blockTries`: it goes up this far ahead of the suspect, or further by steps where the road does not allow it;
+ * - `blockAhead`, `blockSpareS`, `blockStep`, `blockTries`: it goes up this far ahead of the suspect, and no nearer than they get at their
+ *   speed in the time it takes to go up and `blockSpareS` more; or further by steps where the road does not allow it;
  * - `blockLen`: how long the closed stretch is; `blockInS`: how long it takes to go up; `blockS`: how long it stands;
  * - `blockAgainS`: the time between two roadblocks, for all officers and pursuits together;
  * - `immobLevel`: the wanted level the immobiliser needs; `immobR`: how near the officer must be, on the same road;
@@ -40,7 +41,7 @@ import { MERGE_ZONE, type Veh } from './traffic';
 export const SUPPORT = {
   units: [0, 0, 1, 2, 3, 3],
   retargetS: 3, tryS: 5, reached: 300,
-  blockLevel: 4, blockAhead: 3000, blockStep: 500, blockTries: 6, blockLen: 200, blockInS: 15, blockS: 90, blockAgainS: 120,
+  blockLevel: 4, blockAhead: 3000, blockSpareS: 4, blockStep: 500, blockTries: 6, blockLen: 200, blockInS: 15, blockS: 90, blockAgainS: 120,
   immobLevel: 3, immobR: 400, immobInS: 3, immobRate: 60, crawl: 40, immobS: 20, immobStopS: 12, immobAgainS: 180,
 } as const;
 
@@ -224,11 +225,14 @@ export class Support implements WorldSystem {
     return null;
   }
 
+  /** how far ahead of `v` a roadblock goes: where it stands before they get there, at the speed they are doing now */
+  ahead(v: Veh): number { return Math.max(SUPPORT.blockAhead, v.v * (SUPPORT.blockInS + SUPPORT.blockSpareS)); }
+
   /** where a roadblock ahead of `v` can go: the first place the road allows, with one lane left open */
   private place(v: Veh): { seg: Seg; s0: number; s1: number; lanes: number[]; open: number[] } | null {
-    const net = this.world.net;
+    const net = this.world.net, ahead = this.ahead(v);
     for (let k = 0; k < SUPPORT.blockTries; k++) {
-      const at = net.place(v.seg, v.s + SUPPORT.blockAhead + k * SUPPORT.blockStep), seg = at.seg, n = seg.lanes;
+      const at = net.place(v.seg, v.s + ahead + k * SUPPORT.blockStep), seg = at.seg, n = seg.lanes;
       if (at.s > seg.len || n < 2) continue;
       const s0 = at.s, s1 = s0 + SUPPORT.blockLen;
       // every lane but one, against one edge: the nearside lanes first, so the open lane is the one furthest from the shoulder
