@@ -17,6 +17,7 @@
     "mp:evidence": "esbuild src/multiplayer/evidence.ts --bundle --platform=node --format=esm --outfile=dist-sim/evidence.mjs --log-level=warning && node dist-sim/evidence.mjs",
     "mp:freight": "esbuild src/multiplayer/freight-evidence.ts --bundle --platform=node --format=esm --outfile=dist-sim/freight-evidence.mjs --log-level=warning && node dist-sim/freight-evidence.mjs",
     "mp:hauliers": "esbuild src/multiplayer/haul-evidence.ts --bundle --platform=node --format=esm --outfile=dist-sim/haul-evidence.mjs --log-level=warning && node dist-sim/haul-evidence.mjs",
+    "mp:patrols": "esbuild src/multiplayer/patrol-seen.ts --bundle --platform=node --format=esm --outfile=dist-sim/patrol-seen.mjs --log-level=warning && node dist-sim/patrol-seen.mjs",
     "mp:capacity": "esbuild src/multiplayer/capacity.ts --bundle --platform=node --format=esm --outfile=dist-sim/capacity.mjs --log-level=warning && node dist-sim/capacity.mjs"
   },
   "dependencies": {

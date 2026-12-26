@@ -665,8 +665,10 @@ export class WorldScene extends Phaser.Scene {
   get onPatrol(): boolean { return !!this.mp && !!this.driver.duty && this.driver.veh.livery === 'patrol' && G.mode === 'drive'; }
   get beacons(): boolean { return this.driver.veh.beacons; }
   get siren(): boolean { return this.driver.veh.siren; }
+  /** the backup this officer has asked for (#62), as the authority last reported it */
+  get backup() { return this.mp?.backup ?? null; }
   /** ask the authority to switch the lights or siren, or for a patrol manoeuvre: it answers with the new state or a refusal */
-  patrolControl(a: { k: 'lights'; on: boolean } | { k: 'siren'; on: boolean } | { k: 'move'; m: PatrolMove }) {
+  patrolControl(a: { k: 'lights'; on: boolean } | { k: 'siren'; on: boolean } | { k: 'backup'; on: boolean } | { k: 'move'; m: PatrolMove }) {
     if (!this.onPatrol || !this.mp) return;
     this.mp.control(a); this.drainEvents();
   }

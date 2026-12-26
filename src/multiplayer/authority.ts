@@ -17,6 +17,7 @@ import { Freight, FREIGHT, type Contract } from '../freight';
 import { COLONIES } from '../colonies';
 import { marketWire, type Landed, type MarketWire } from '../market';
 import { HAUL, Hauliers } from '../hauliers';
+import { Patrols, type Officer } from '../patrols';
 import { rankOf, type Job } from '../sim/rules';
 import { contactsFor, Underworld, type Load, type ShadyViewer } from '../underworld';
 import { fleetFor, fleetVehicle, lockedReason, rankName, type OfficerStanding } from '../sim/fleet';
@@ -43,6 +44,8 @@ export interface AuthorityOptions {
   underworld?: boolean;
   /** tests only: the random numbers illegal offers are drawn from, in place of secure ones (`Underworld`) */
   underworldEntropy?: () => number;
+  /** AI patrol units in the world (#62, default `PATROL_AI.fleet`); 0 for the random police ships of solo play */
+  patrols?: number;
   /** fill the roads with traffic before anyone joins (default true) */
   populate?: boolean;
   /** world seconds a disconnected driver keeps their admission slot (ADR 0002 `gracePeriodSeconds`) */
@@ -151,6 +154,8 @@ export class Authority {
   readonly hauliers: Hauliers;
   /** illegal work (#63): its offers, kept as `underworld`; its contracts are the freight market's. Null where it is switched off */
   readonly underworld: Underworld | null;
+  /** AI patrol units and backup calls (#62): kept as `patrols` */
+  readonly patrols: Patrols;
 
   readonly seed: number;
 
@@ -160,7 +165,6 @@ export class Authority {
     this.sim.net.segs.forEach((s, i) => this.segIndex.set(s, i));
     this.snapshotHz = opts.snapshotHz ?? 20;
     this.graceTicks = Math.round((opts.graceSeconds ?? 120) / STEP);
-    if (opts.populate !== false) this.sim.populate();
     const colonies = new ColonyEconomy();
     this.economy = colonies.economy;
     this.addSystem(colonies);
@@ -173,6 +177,10 @@ export class Authority {
     this.addSystem(this.hauliers);
     this.underworld = opts.underworld === false ? null : new Underworld(this.freight, opts.underworldEntropy);
     if (this.underworld) this.addSystem(this.underworld);
+    // before the roads are filled: with a roster, no police ship is drawn at random
+    this.patrols = new Patrols({ net, traffic: this.sim.traffic, inc: this.sim.inc, legal: this.sim.legalRoutes, officers: () => this.officers() }, () => this.worldMs(), opts.patrols);
+    this.addSystem(this.patrols);
+    if (opts.populate !== false) this.sim.populate();
     // every job board a driver sees here is the market's: real spare stock to real room, quoted at the stocks of the day
     this.sim.jobs = (d, st) => this.freight.board(st.id, {
       rank: rankOf(d.st.earned), first: d.st.deliveries === 0, nowMs: this.worldMs(),
@@ -256,6 +264,19 @@ export class Authority {
     const seat = this.seats.get(key);
     return !!seat && (seat.connected || (seat.graceUntil !== null && this.tick < seat.graceUntil));
   }
+  /**
+   * Officers on duty who still hold a place in the world (#62): the patrol roster drops the call of anyone not listed.
+   * `road` is false while the car is off the road or standing at a desk.
+   */
+  officers(): Officer[] {
+    const out: Officer[] = [];
+    for (const seat of this.seats.values()) {
+      const d = seat.driver;
+      if (!d.duty || d.veh.livery !== 'patrol' || !this.holdsSlot(seat.key)) continue;
+      out.push({ key: seat.key, veh: d.veh, road: !d.held && d.pstate === 'drive' && d.st.mode === 'drive' });
+    }
+    return out;
+  }
   /** admission slots in use */
   slotCount(): number { let n = 0; for (const k of this.seats.keys()) if (this.holdsSlot(k)) n++; return n; }
 
@@ -333,6 +354,7 @@ export class Authority {
     for (const seg of this.sim.net.segs) seg.veh = seg.veh.filter((v) => keep.has(v));
     // named freight trips (#59) go back on the road where they have got to, and the rest is drawn around them
     this.hauliers.wake();
+    this.patrols.wake();
     this.sim.populate();
   }
 
@@ -689,6 +711,10 @@ export class Authority {
       case 'siren':
         why = this.patrolBlocker(seat) ?? (a.on && !p.beacons ? 'turn the lights on first' : a.on === p.siren ? `the siren is already ${a.on ? 'on' : 'off'}` : null);
         if (!why) p.siren = a.on;
+        break;
+      case 'backup':
+        why = this.patrolBlocker(seat) ?? (a.on && (st.mode !== 'drive' || d.pstate !== 'drive') ? 'not driving' : null)
+          ?? (a.on ? this.patrols.request(seat.key) : this.patrols.cancel(seat.key));
         break;
       case 'move': {
         why = this.patrolBlocker(seat);
@@ -1065,6 +1091,8 @@ export class Authority {
       seat.standingSent = seat.standing;
       rec.underworld = { standing: seat.standing, contacts: contactsFor(seat.standing).map(({ id, name, station }) => ({ id, name, station })) };
     }
+    const backup = d.duty ? this.patrols.statusFor(seat.key) : null;
+    if (backup) rec.backup = backup;
     if (routeSig !== seat.routeSig) {
       seat.routeSig = routeSig; seat.routeV++;
       rec.routeV = seat.routeV; rec.route = p.route.map((t) => t.id); rec.goal = p.goal ? [goalSeg, p.goal.s] : null;

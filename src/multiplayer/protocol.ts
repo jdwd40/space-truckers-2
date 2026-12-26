@@ -70,7 +70,12 @@ export type Action =
   | { k: 'lights'; on: boolean }
   | { k: 'siren'; on: boolean }
   /** officer-only (#61): a patrol manoeuvre, by its stable public id; the authority validates and makes it, or refuses */
-  | { k: 'move'; m: PatrolMove };
+  | { k: 'move'; m: PatrolMove }
+  /**
+   * officer-only (#62, src/sim/backup.ts): ask for an AI patrol unit to come (`on: true`), or cancel the call and let
+   * the unit go (`on: false`). Refused when it would change nothing
+   */
+  | { k: 'backup'; on: boolean };
 
 /**
  * `in`: one control. `seq` numbers a connection's inputs from 1 upwards; `tick` is the authority tick the client's
@@ -89,6 +94,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const isInt = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= lo && v <= hi;
 const isNum = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
 import type { HQDesk } from '../sim/fleet';
+import type { BackupRec } from '../sim/backup';
+export type { BackupRec, BackupState } from '../sim/backup';
 import type { MarketWire } from '../market';
 export type { HQDesk } from '../sim/fleet';
 
@@ -132,6 +139,7 @@ function parseAction(a: unknown): Action | string {
     case 'lights': return extra(['on']) ?? (typeof a.on === 'boolean' ? { k: 'lights', on: a.on } : 'lights on must be true or false');
     case 'siren': return extra(['on']) ?? (typeof a.on === 'boolean' ? { k: 'siren', on: a.on } : 'siren on must be true or false');
     case 'move': return extra(['m']) ?? (typeof a.m === 'string' && (PATROL_MOVES as readonly string[]).includes(a.m) ? { k: 'move', m: a.m as PatrolMove } : `move m must be one of ${PATROL_MOVES.join(', ')}`);
+    case 'backup': return extra(['on']) ?? (typeof a.on === 'boolean' ? { k: 'backup', on: a.on } : 'backup on must be true or false');
     default: return `unknown control ${String(a.k).slice(0, 20)}`;
   }
 }
@@ -218,6 +226,8 @@ export interface SelfRec {
   hqDone: boolean;
   /** the driver's own underworld standing (#63): on joining, then only in the snapshot after it changed */
   underworld?: UnderworldRec;
+  /** the backup this officer has asked for (#62): absent or null with no call open */
+  backup?: BackupRec | null;
 }
 
 /** a driver's standing with the underworld, and the contacts who deal with them: told to nobody else */

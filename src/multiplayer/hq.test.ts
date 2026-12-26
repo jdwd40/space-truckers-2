@@ -45,6 +45,8 @@ class Client {
 
 function world(profile: Partial<SeatProfile> = {}) {
   const a = new Authority({ seed: 11, roadworks: false });
+  // no chance breakdowns or crashes: a cordon across the patrol's lane is not what these tests are about (#62 changed the dice)
+  a.sim.inc.spawnT = 1e9;
   const welcome = a.connect('a1', { name: 'ada', station: 'kestrel', ...profile });
   const c = new Client(a, 'a1');
   // the welcome would have handed the first board over; nothing is waiting for it here
