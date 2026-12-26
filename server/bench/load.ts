@@ -28,6 +28,8 @@ const arg = (name: string, fallback: string) => {
   return i > 0 ? process.argv[i + 1]! : fallback;
 };
 const RUNS = arg("runs", "2c,2s,8c,8s").split(","), WARM_S = Number(arg("warm", "60")), SECONDS = Number(arg("seconds", "180")), QUIET_S = Number(arg("quiet", "0")), OUT = arg("out", ""), PORT = Number(arg("port", "18787"));
+// the server gives tick times by the minute: a shorter run would have none to report
+if (!(SECONDS >= 60) || SECONDS % 60) throw new Error("--seconds must be whole minutes, at least 60");
 const SPREAD = ["terra", "glacier", "harbor", "vesta", "kestrel", "aurum", "jove", "ember"];
 const INVITE = "load-run-invite-code-0000", ORIGIN = `http://127.0.0.1:${PORT}`;
 const { loadDriver } = (await import(join(ROOT, "dist-sim/loaddriver.mjs"))) as { loadDriver: LoadDriver };
