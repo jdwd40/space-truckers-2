@@ -117,6 +117,10 @@ function run(seed: number, mode: Case, horizon: number, record: Frame[] | undefi
         record.push({ t: t - wantedAt, x: S.x, y: S.y, limit: SPEEDS[S.seg.limitAt(S.s)], same, any, cam: cam ? { x: cam.x, y: cam.y } : null });
       }
     }
+    if (process.env.PURSUIT_TRACE && p.state === 'wanted' && frame2 % 60 === 0) {
+      const rb = a.support.roadblockOf(p.id), us = a.support.unitsOf(p.id).map((u) => { const v = a.patrols.vehOf(u); return v ? `${v.seg === S.seg ? Math.round(v.s - S.s) : v.seg.road}@${Math.round(v.v)}` : '-'; });
+      console.log(`TR t ${(t - wantedAt).toFixed(0)} L${p.level} S ${S.seg.road} ${Math.round(S.s)} lane ${S.lane} v ${Math.round(S.v)} | O ${O.seg === S.seg ? Math.round(O.s - S.s) : O.seg.road} lane ${O.lane} v ${Math.round(O.v)} lead ${Math.round(O.leadGap)} | seen ${p.seen?.by} age ${Math.round((p.seen?.ageMs ?? 0) / 100) / 10} d ${p.seen ? Math.round(Math.hypot(p.seen.x - S.x, p.seen.y - S.y)) : '-'} out ${Math.round(p.outMs / 100) / 10} | rb ${rb ? `${rb.seg === S.seg ? Math.round(rb.s0 - S.s) : rb.seg.road} up ${rb.up} closed ${rb.lanes}` : '-'} | units ${us.join(' ')}`);
+    }
     wasSeg = S.seg; wasS = S.s;
     // with help (#70): the officer asks for whatever they may, the moment they may
     if (mode === 'backup' && p.state === 'wanted' && frame2++ % 30 === 0) for (const what of ['immobilise', 'roadblock'] as const) a.support.ask('o', what, p.id);

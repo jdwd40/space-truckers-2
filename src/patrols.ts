@@ -484,13 +484,14 @@ export class Patrols implements WorldSystem, Responders {
   /** whether the unit `id` is still on the pursuit it was taken for (it may be out of sight at a station for a moment) */
   holds(id: string): boolean { const u = this.units.find((x) => x.id === id); return !!u && u.task === 'pursuit'; }
   /**
-   * Send a pursuit unit somewhere else; `goal` null lets it drive on the way it is going. False when it is no longer on
-   * the pursuit, or has no ship on the road just now
+   * Send a pursuit unit somewhere else; `goal` null lets it drive on the way it is going, at `pace` times the limit
+   * when one is given (a unit waiting ahead of a suspect to be caught up). False when it is no longer on the pursuit,
+   * or has no ship on the road just now
    */
-  retarget(id: string, goal: Goal | null): boolean {
+  retarget(id: string, goal: Goal | null, pace: number = PATROL_AI.haste): boolean {
     const v = this.holds(id) ? this.units.find((x) => x.id === id)!.veh : null;
     if (!v || v.dead) return false;
-    v.target = goal; v.siren = true; v.haste = PATROL_AI.haste;
+    v.target = goal; v.siren = true; v.haste = pace;
     this.world.traffic.reroute(v);
     return true;
   }

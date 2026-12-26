@@ -27,6 +27,10 @@ import { MERGE_ZONE, type Veh } from './traffic';
  * - `units`: AI units on a pursuit, by wanted level (index 0 is unused);
  * - `retargetS`: a unit is sent on to a newer sighting no more often than this; `tryS`: how often a missing unit is looked for;
  * - `reached`: a unit this close to where it was sent drives on along the road until the next sighting;
+ * - `leadS`: units are sent to where the suspect will be this long after a sighting, at the speed they were doing: a unit
+ *   behind a ship going flat out never catches it up, one ahead of it can meet it;
+ * - `waitAhead`, `waitPace`: a unit this far or less ahead of the suspect on their carriageway waits for them, driving
+ *   on at this share of the limit, and goes after them once they are past;
  * - `blockLevel`: the wanted level from which any officer may ask for a roadblock (the Heavy response vehicle may at any);
  * - `blockAhead`, `blockSpareS`, `blockStep`, `blockTries`: it goes up this far ahead of the suspect, and no nearer than they get at their
  *   speed in the time it takes to go up and `blockSpareS` more; or further by steps where the road does not allow it;
@@ -40,7 +44,7 @@ import { MERGE_ZONE, type Veh } from './traffic';
  */
 export const SUPPORT = {
   units: [0, 0, 1, 2, 3, 3],
-  retargetS: 3, tryS: 5, reached: 300,
+  retargetS: 3, tryS: 5, reached: 300, leadS: 10, waitAhead: 9000, waitPace: 0.55,
   blockLevel: 4, blockAhead: 3000, blockSpareS: 4, blockStep: 500, blockTries: 6, blockLen: 200, blockInS: 15, blockS: 90, blockAgainS: 120,
   immobLevel: 3, immobR: 400, immobInS: 3, immobRate: 60, crawl: 40, immobS: 20, immobStopS: 12, immobAgainS: 180,
 } as const;
@@ -53,7 +57,9 @@ export interface Roadblock {
 interface Immob { by: string; holdMs: number; endMs: number; v0: number; nearMs: number }
 interface Help {
   units: string[]; tryMs: number; sentMs: number;
-  /** where the units were last sent: the latest sighting */
+  /** the units ahead of the suspect that are waiting to be caught up */
+  waiting: Set<string>;
+  /** where the units were last sent: ahead of the latest sighting */
   goal: { seg: Seg; s: number } | null;
   block: Roadblock | null;
   immob: Immob | null; immobUsed: boolean;
@@ -88,7 +94,7 @@ export class Support implements WorldSystem {
 
   private of(id: number): Help {
     let h = this.help.get(id);
-    if (!h) this.help.set(id, (h = { units: [], tryMs: 0, sentMs: 0, goal: null, block: null, immob: null, immobUsed: false, was: null }));
+    if (!h) this.help.set(id, (h = { units: [], tryMs: 0, sentMs: 0, waiting: new Set(), goal: null, block: null, immob: null, immobUsed: false, was: null }));
     return h;
   }
 
@@ -113,24 +119,33 @@ export class Support implements WorldSystem {
 
   private units(p: Readonly<Pursuit>, h: Help, v: Veh | null, now: number): void {
     const patrols = this.world.patrols;
-    for (const id of [...h.units]) if (!patrols.holds(id)) { patrols.giveBack(id); h.units = h.units.filter((x) => x !== id); }
+    for (const id of [...h.units]) if (!patrols.holds(id)) { patrols.giveBack(id); h.units = h.units.filter((x) => x !== id); h.waiting.delete(id); }
     if (!v) return;
+    const net = this.world.net, lead = () => net.place(v.seg, v.s + v.v * SUPPORT.leadS);
     const want = SUPPORT.units[Math.min(p.level, SUPPORT.units.length - 1)];
     // (never fewer once sent: the level only rises)
     if (h.units.length < want && now >= h.tryMs) {
       h.tryMs = now + SUPPORT.tryS * 1000;
-      h.goal ??= { seg: v.seg, s: v.s };
+      h.goal ??= lead();
       const id = patrols.take(h.goal, h.units);
       if (id) { h.units.push(id); this.stats.unitsTaken++; }
     }
     // a newer sighting: every unit is sent on to it
     const fresh = !!p.seen && p.seen.ageMs < 1000;
     if (fresh && now - h.sentMs >= SUPPORT.retargetS * 1000) {
-      h.sentMs = now; h.goal = { seg: v.seg, s: v.s };
-      for (const id of h.units) patrols.retarget(id, h.goal);
+      h.sentMs = now; h.goal = lead();
+      for (const id of h.units) if (!h.waiting.has(id)) patrols.retarget(id, h.goal);
     }
     for (const id of h.units) {
       const u = patrols.vehOf(id), t = u?.target;
+      if (!u) continue;
+      // ahead of the suspect on their carriageway: it waits to be caught up, and goes after them once they are past
+      const off = net.offset(v.seg, u.seg), d = off === null ? null : off + u.s - v.s;
+      if (d !== null && d > 0 && d < SUPPORT.waitAhead) {
+        if (!h.waiting.has(id)) { h.waiting.add(id); patrols.retarget(id, null, SUPPORT.waitPace); }
+        continue;
+      }
+      if (h.waiting.delete(id)) { if (h.goal) patrols.retarget(id, h.goal); continue; }
       // where it was sent and nothing newer: on along the road rather than standing in it
       if (u && t && u.seg === t.seg && Math.abs(u.s - t.s) < SUPPORT.reached) patrols.retarget(id, null);
       // back on the road out of a station it had to pass through: after the suspect again, by the last sighting

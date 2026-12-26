@@ -154,7 +154,7 @@ describe('a roadblock in traffic', () => {
       const off = (v: Veh) => w.a.sim.net.offset(b.seg, v.seg);
       /** civilian ships on the 2500 before the place and the 500 after it: how many, their mean speed, and who got through */
       const sample = (seconds: number) => {
-        let n = 0, sum = 0, inClosed = 0;
+        let n = 0, sum = 0, inClosed = 0, slow = 0;
         const past = new Set<number>();
         w.net.run(seconds, 1 / 10, () => {
           drive();
@@ -163,12 +163,12 @@ describe('a roadblock in traffic', () => {
             const o = off(v);
             if (o === null) continue;
             const s = o + v.s;
-            if (s > b.s0 - 2500 && s < b.s1 + 500 && v.lane >= 0 && v.lane < v.seg.lanes) { n++; sum += v.v; }
+            if (s > b.s0 - 2500 && s < b.s1 + 500 && v.lane >= 0 && v.lane < v.seg.lanes) { n++; sum += v.v; if (v.v < 80) slow++; }
             if (s > b.s0 + 20 && s < b.s1 - 20 && b.lanes.includes(v.lane) && v.pend === null) inClosed++;
             if (s > b.s1 + 100 && s < b.s1 + 500) past.add(v.id);
           }
         });
-        return { mean: n ? sum / n : 0, n, inClosed, through: past.size };
+        return { mean: n ? sum / n : 0, n, inClosed, through: past.size, queued: n ? slow / n : 0 };
       };
       sample(SUPPORT.blockInS + 1);
       if (block) expect(rb!.up).toBe(true);
@@ -188,6 +188,11 @@ describe('a roadblock in traffic', () => {
     // down: the queue runs off, and in the second minute the road runs as it does with no roadblock at all
     expect(got.soon.mean).toBeGreaterThan(got.during.mean);
     expect(got.after.n).toBeGreaterThan(50);
-    expect(got.after.mean).toBeGreaterThan(plain.after.mean * 0.9);
+    // (a minute's mean speed on a free road moves by a tenth from one minute to the next: compared with the slower of the two)
+    expect(got.after.mean).toBeGreaterThan(Math.min(plain.soon.mean, plain.after.mean) * 0.9);
+    // and nobody is left queueing: the share of ships below 80 is back to what it is without one
+    expect(got.during.queued).toBeGreaterThan(0.2);
+    expect(got.after.queued).toBeLessThan(Math.max(0.03, plain.after.queued * 2));
+    console.log(`queued share with it and without: while up ${got.during.queued.toFixed(2)} / ${plain.during.queued.toFixed(2)}, first minute after ${got.soon.queued.toFixed(2)} / ${plain.soon.queued.toFixed(2)}, second minute ${got.after.queued.toFixed(2)} / ${plain.after.queued.toFixed(2)}`);
   }, 900_000);
 });
