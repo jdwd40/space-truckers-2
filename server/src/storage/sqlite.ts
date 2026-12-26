@@ -17,9 +17,11 @@ export class Store {
   #inTransaction = false;
   #savepoints = 0;
 
-  constructor(path: string) {
+  /** `readOnly` looks at a finished copy: nothing is created beside it and nothing is changed. */
+  constructor(path: string, opts: { readonly readOnly?: boolean } = {}) {
     this.path = path;
-    this.#db = new DatabaseSync(path);
+    this.#db = new DatabaseSync(path, { readOnly: opts.readOnly ?? false });
+    if (opts.readOnly) return;
     // WAL lets readers run beside the writer. synchronous=FULL makes a
     // committed ledger entry survive power loss, not only a process crash.
     this.#db.exec(`
@@ -122,6 +124,28 @@ export class Store {
 }
 
 /**
+ * A consistent copy of a database another process may be using (#74), as one
+ * self-contained file. It is copied in a single step, so a busy writer cannot
+ * keep starting it over.
+ */
+export async function backupFile(source: string, target: string): Promise<void> {
+  if (!existsSync(source)) throw new Error(`database not found: ${source}`);
+  const from = new DatabaseSync(source, { readOnly: true });
+  try {
+    await sqliteBackup(from, target, { rate: 1_000_000 });
+  } finally {
+    from.close();
+  }
+  const copy = new DatabaseSync(target);
+  try {
+    copy.exec("PRAGMA journal_mode = DELETE");
+  } finally {
+    copy.close();
+  }
+  fsyncFile(target);
+}
+
+/**
  * First step of a restore: copies a backup to a staging file beside target,
  * after checking that it is an intact SQLite database with a migration
  * history. The live database is not touched. The caller validates the
@@ -150,6 +174,8 @@ export function discardStaged(staging: string): void {
   for (const suffix of ["", "-wal", "-shm", "-journal"]) rmSync(staging + suffix, { force: true });
 }
 
+const IN_USE = "the live database is still in use; stop the server before restoring";
+
 /**
  * Last step of a restore: makes a validated staged database the live one.
  * The server must have closed target. Committed WAL frames of the live
@@ -162,7 +188,13 @@ export function installStaged(staging: string, target: string, keepPreviousAs: s
     const live = new DatabaseSync(target);
     try {
       const r = live.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number } | undefined;
-      if (r && r.busy !== 0) throw new Error("the live database is still in use; stop the server before restoring");
+      if (r && r.busy !== 0) throw new Error(IN_USE);
+      // the checkpoint succeeds beside an idle server; leaving WAL mode needs every other connection gone
+      try {
+        live.exec("PRAGMA journal_mode = DELETE");
+      } catch (err) {
+        throw new Error(IN_USE, { cause: err });
+      }
     } finally {
       live.close();
     }

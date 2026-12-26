@@ -64,6 +64,11 @@ export function createGameServer(deps: GatewayDeps): Server {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://localhost");
     if (url.pathname.startsWith("/api/")) return api(req, res, url.pathname);
+    // for the machine's own monitor (#74): the web server in front passes on /api/ and /ws only
+    if (req.method === "GET" && url.pathname === "/healthz") {
+      const h = host.health();
+      return json(res, h.ok ? 200 : 503, { ...h, rssBytes: process.memoryUsage().rss, cpuMs: Math.round(Object.values(process.cpuUsage()).reduce((a, b) => a + b) / 1000) });
+    }
     if (net.staticDir && (req.method === "GET" || req.method === "HEAD")) return serveStatic(req, res, net.staticDir, url.pathname);
     json(res, 404, { error: "not-found" });
   }
