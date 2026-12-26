@@ -38,18 +38,19 @@ const made = (commodity: Commodity, produce: number): StockProfile => ({ commodi
 const needs = (commodity: Commodity, consume: number): StockProfile => ({ commodity, produce: 0, consume, ...NEED });
 
 /**
- * Starting balance, units per hour. Each commodity is made at a little over a quarter more than all colonies use, so a
- * hauled economy keeps up and an unhauled one runs dry in about a day (a need starts at 100 and costs 4 to 8 an hour):
- *   water  make 20+20 = 40, use 8+6+6+6+5 = 31     ore   make 10+10 = 20, use 5+6+5 = 16
- *   food   make 10+10+10 = 30, use 7+6+5+6 = 24    gold  make 22, use 4+5+5+4 = 18
+ * The balance, units per hour, set so that four drivers in constant work always find a load (#98; three times the first
+ * values). Each commodity is made at a little over a quarter more than all colonies use, so a hauled economy keeps up
+ * and an unhauled one runs dry in 4 to 8 hours (a need starts at 100 and costs 12 to 24 an hour):
+ *   water  make 60+60 = 120, use 24+18+18+18+15 = 93     ore   make 30+30 = 60, use 15+18+15 = 48
+ *   food   make 30+30+30 = 90, use 21+18+15+18 = 72      gold  make 66, use 12+15+15+12 = 54
  */
 export const PROFILES: Readonly<Record<string, readonly StockProfile[]>> = {
-  terra: [made('food', 10), needs('water', 8), needs('ore', 5)],
-  kestrel: [made('food', 10), needs('water', 6), needs('gold', 4)],
-  jove: [made('water', 20), needs('food', 7), needs('gold', 5)],
-  vesta: [made('ore', 10), needs('water', 6), needs('food', 6)],
-  harbor: [made('food', 10), needs('ore', 6), needs('gold', 5)],
-  glacier: [made('water', 20), needs('food', 5), needs('ore', 5)],
-  ember: [made('ore', 10), needs('water', 6), needs('gold', 4)],
-  aurum: [made('gold', 22), needs('food', 6), needs('water', 5)],
+  terra: [made('food', 30), needs('water', 24), needs('ore', 15)],
+  kestrel: [made('food', 30), needs('water', 18), needs('gold', 12)],
+  jove: [made('water', 60), needs('food', 21), needs('gold', 15)],
+  vesta: [made('ore', 30), needs('water', 18), needs('food', 18)],
+  harbor: [made('food', 30), needs('ore', 18), needs('gold', 15)],
+  glacier: [made('water', 60), needs('food', 15), needs('ore', 15)],
+  ember: [made('ore', 30), needs('water', 18), needs('gold', 12)],
+  aurum: [made('gold', 66), needs('food', 18), needs('water', 15)],
 };

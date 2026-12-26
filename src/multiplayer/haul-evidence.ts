@@ -44,6 +44,21 @@ const seqs = keys.map(() => 0);
 let waitMs = 0, boards = 0, dry = 0, liveMs = 0, firstDry: number | null = null, roadMs = 0;
 const onRoad = new Map<string, { from: string; to: string; ms: number }>();
 const legs: { from: string; to: string; seconds: number; legal: number }[] = [];
+/** what the live ticks cost (wall ms) and how many ships were about, and ships that should be driving but have not moved for five minutes */
+const stepMs: number[] = [], stuckShips = new Map<number, string>(), last = new Map<number, { seg: number; s: number; since: number }>();
+let ships = 0, looks = 0;
+function lookForStuck() {
+  const now = a.worldMs(), here = new Set<number>();
+  looks++; ships += a.sim.traffic.vs.length;
+  for (const v of a.sim.traffic.vs) {
+    if (v.isPlayer || v.dead || v.state !== 'drive') continue;
+    here.add(v.id);
+    const was = last.get(v.id);
+    if (!was || was.seg !== v.seg.id || Math.abs(was.s - v.s) > 20) { last.set(v.id, { seg: v.seg.id, s: v.s, since: now }); continue; }
+    if (now - was.since >= 300_000) stuckShips.set(v.id, `${v.durable ?? 'ambient'} ship ${v.id} at ${v.seg.id} ${v.s.toFixed(0)}, ${r1((now - was.since) / 60_000)} min`);
+  }
+  for (const id of last.keys()) if (!here.has(id)) last.delete(id);
+}
 
 function live(ms: number) {
   keys.forEach((k, i) => { a.connect(k, { name: `d${i + 1}`, station: at(i) }); seqs[i] = 0; });
@@ -62,9 +77,12 @@ function live(ms: number) {
       stuck[i] = false;
       a.receive(k, JSON.stringify({ t: 'in', seq: ++seqs[i], tick: a.tick, a: { k: 'accept', job: job.id } }));
     });
+    const s0 = performance.now();
     a.step();
+    stepMs.push(performance.now() - s0);
     outcomes.push(...a.drainOutcomes());
     if (a.tick % 25) continue;
+    if (a.tick % 500 === 0) lookForStuck();
     if (a.tick % 300 === 0) audit.check();
     for (const h of a.hauliers.states()) {
       const run = onRoad.get(h.id);
@@ -77,7 +95,7 @@ function live(ms: number) {
     }
   }
   liveMs += ms;
-  onRoad.clear();
+  onRoad.clear(); last.clear();
   for (const k of keys) a.disconnect(k, true);
   // a rig in a crash is cleared before the world can go quiet
   for (let i = 0; keys.length && !a.isQuiet() && i < 300 / STEP; i++) { a.step(); outcomes.push(...a.drainOutcomes()); if (a.tick % 300 === 0) audit.check(); }
@@ -136,6 +154,11 @@ if (audit.shortages.length) console.log(table(['colony', 'goods', 'from', 'to', 
   audit.shortages.map((s) => [s.station, s.commodity, hm(s.fromMs), hm(s.toMs), r1(((s.toMs ?? now) - s.fromMs) / 60_000), r1(s.idleMs / 60_000)])));
 for (const s of audit.shortages) if (size && s.idleMs > 60_000) failures.push(`${s.station} went short of ${s.commodity} at ${hm(s.fromMs)} with a haulier idle and goods to send for ${r1(s.idleMs / 60_000)} min`);
 
+for (const m of stuckShips.values()) failures.push(`stood still for five minutes or more: ${m}`);
+if (stepMs.length) {
+  const by = Float64Array.from(stepMs).sort(), pc = (p: number) => by[Math.min(by.length - 1, Math.floor(by.length * p))].toFixed(2);
+  console.log(`\nlive ticks: ${(stepMs.reduce((x, y) => x + y, 0) / stepMs.length).toFixed(2)} ms mean, ${pc(0.5)} median, ${pc(0.99)} at the 99th percentile, ${pc(1)} most (20 ms is real time); ${Math.round(ships / looks)} ships about; ${stuckShips.size} stood still for five minutes or more`);
+}
 if (legs.length) {
   const pace = legs.map((l) => l.legal / l.seconds).sort((x, y) => x - y);
   console.log(`\nlive AI legs: ${legs.length}; pace against the posted limits: median ${pace[pace.length >> 1].toFixed(2)}, ${pace[0].toFixed(2)} to ${pace[pace.length - 1].toFixed(2)}; ${(roadMs / liveMs).toFixed(2)} hauliers on the road at a time; longest leg ${r1(audit.longestTripMs / 60_000)} min`);

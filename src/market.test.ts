@@ -132,7 +132,7 @@ describe('the market in a shared world', () => {
 
   it('shows the second driver the same load requoted for less once the colony is better supplied and the old quote runs out', () => {
     const w = new Authority({ seed: 11, populate: false, hauliers: 0 });
-    w.quietStep(14 * 3600_000); // the colonies have used most of what they had
+    w.quietStep(14 * 1200_000); // the colonies have used most of what they had
     w.connect('a1', { name: 'ada', station: 'jove' });
     const second = w.connect('a2', { name: 'bob', station: 'terra' }).snap.market!, a1 = w.seat('a1')!, a2 = w.seat('a2')!;
     a1.ready = a2.ready = true;
@@ -141,6 +141,9 @@ describe('the market in a shared world', () => {
     w.accept(a1, { t: 'in', seq: 1, tick: w.tick, a: { k: 'accept', job: job.id } });
     run(w, 2);
     w.freight.deliver(job.id, w.worldMs());
+    // and a bigger load from elsewhere: a starter load alone is used up again while the old quote runs out
+    expect(w.economy.reserve('glacier', 'water', 30) && w.economy.dispatch('glacier', 'aurum', 'water', 30)).toBe(true);
+    expect(w.economy.arrive('aurum', 'water', 30)).toBe(30);
     w.quietStep(FREIGHT.offerTtlMs);
     run(w, BOARD_REFRESH_TICKS + 1);
     const later = w.snapshot(a2).market!;
