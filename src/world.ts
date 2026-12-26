@@ -23,8 +23,10 @@ import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type R
 import { cameraLine, type Registration } from './sim/sightings';
 import { serviceLine } from './callview';
 import type { CallView } from './sim/dispatch';
-import type { PursuitView } from './sim/pursuit';
-import { navWords } from './callview';
+import type { PursuitView, SupportDo } from './sim/pursuit';
+import { supportRefusal } from './supportview';
+import { blockWord, drawBlockMark, drawRoadblock } from './roadblock';
+import { navWords, partDone } from './callview';
 import { canCheck, openStop, shipChosen, shipsAhead } from './stopview';
 import type { StopDir, StopPlaceView } from './sim/stop';
 import type { CheckKind } from './sim/inspection';
@@ -707,6 +709,29 @@ export class WorldScene extends Phaser.Scene {
   get stop() { return this.mp?.stop ?? null; }
   /** the pursuits this driver is shown (#69): their own as the suspect, or for an officer those that are on */
   get pursuits(): readonly PursuitView[] { return this.mp?.pursuit ?? []; }
+  /** the roadblocks of the pursuits this driver is shown (#70), on their way or up */
+  get roadblocksShown(): { x: number; y: number; up: boolean }[] { return this.pursuits.flatMap((v) => (v.state === 'wanted' && v.support?.roadblock ? [{ x: v.support.roadblock.x, y: v.support.roadblock.y, up: v.support.roadblock.inS <= 0 }] : [])); }
+  private blockWords: Phaser.GameObjects.Text[] = [];
+  /** the barriers standing on this client's road, for everyone on it */
+  private drawRoadblocks(cx: number, cy: number, r: number) {
+    let n = 0;
+    for (const b of this.mp?.roadblocks ?? []) {
+      const at = b.seg.path.at(b.s0);
+      if (Math.hypot(at.x - cx, at.y - cy) > r + 2000) continue;
+      const g = this.incG[b.seg.level], q = blockWord(b);
+      drawRoadblock(g, this.glow[b.seg.level], b, this.clk);
+      let t = this.blockWords[n];
+      if (!t) { t = this.blockWords[n] = this.add.text(0, 0, 'POLICE', { fontFamily: '"Trebuchet MS", Arial', fontSize: '40px', fontStyle: 'bold', color: '#ffffff' }).setOrigin(0.5); this.layer.add(t); }
+      t.setVisible(true).setPosition(q.x, q.y).setRotation(q.rot).setScale(q.w / t.width).setDepth(g.depth + 0.01); n++;
+    }
+    for (const t of this.blockWords.slice(n)) t.setVisible(false);
+  }
+  /** the officer asks for support on a pursuit, or is told why it cannot be had */
+  askSupport(what: SupportDo, v: PursuitView) {
+    const no = supportRefusal(what, v);
+    if (no) { toast(no, '#ffd27a', 4000); return; }
+    this.mp?.control({ k: 'support', do: what, id: v.id }); this.drainEvents();
+  }
   /** the suspect gives themselves up */
   surrender() { this.mp?.control({ k: 'surrender' }); this.drainEvents(); }
   /** the inspection at that stop (#67), as this party may see it; null with none */
@@ -750,7 +775,7 @@ export class WorldScene extends Phaser.Scene {
   callControl(a: { k: 'call'; do: 'accept'; id: number } | { k: 'call'; do: 'handback' | 'assist' }) {
     if (!this.onPatrol || !this.mp) return;
     // once their part is done a call handed back is credit lost, and it cannot be taken again: that takes a second press
-    if (a.do === 'handback' && this.dispatch?.mine?.stage === 'hold' && this.clk - this.handBackAt > 4) { this.handBackAt = this.clk; toast('Your part is done: press again to hand it back without credit', '#ffd27a', 4000); return; }
+    if (a.do === 'handback' && partDone(this.dispatch) && this.clk - this.handBackAt > 4) { this.handBackAt = this.clk; toast('Your part is done: press again to hand it back without credit', '#ffd27a', 4000); return; }
     this.handBackAt = -Infinity;
     this.mp.control(a); this.drainEvents();
   }
@@ -913,6 +938,7 @@ export class WorldScene extends Phaser.Scene {
     const viewR = Math.hypot(cam.width, cam.height) / 2 / this.zoomCur;
     this.inc.draw(this.incG, this.glow, this.clk, cam.midPoint.x, cam.midPoint.y, viewR);
     this.works.draw(this.incG, this.glow, this.clk, cam.midPoint.x, cam.midPoint.y, viewR);
+    this.drawRoadblocks(cam.midPoint.x, cam.midPoint.y, viewR);
     this.decoG.clear(); this.landG.clear();
     this.outposts.update(this.decoG, this.fxTop, this.glowTop, this.net, this.clk, cam.midPoint.x, cam.midPoint.y, viewR);
     this.landmarks.update(this.landG, this.fxTop, this.glowTop, this.clk, cam.midPoint.x, cam.midPoint.y, viewR);
@@ -1217,6 +1243,7 @@ export class WorldScene extends Phaser.Scene {
       this.mapMarker.fillStyle(0xffb020, 0.9); this.mapMarker.fillCircle(q.x, q.y, 170);
     }
     for (const v of this.pursuits) if (v.area && v.state === 'wanted') drawSearchArea(this.mapMarker, v.area, 90, 200);
+    for (const b of this.roadblocksShown) drawBlockMark(this.mapMarker, b.x, b.y, 230, b.up);
     const t = p.route.find((x) => x.type === 'exit');
     if (t) {
       const q = t.from.path.at(t.fromS);

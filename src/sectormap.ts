@@ -14,6 +14,7 @@ import { RoutePanel } from './routepanel';
 import { IntelMap } from './intelmap';
 import { CallMap } from './callmap';
 import { drawSearchArea } from './render';
+import { drawBlockMark } from './roadblock';
 import { FONT, strokeRoute, markRouteEnd } from './render';
 
 const BG = 0x070c22;
@@ -189,6 +190,7 @@ export class SectorMapScene extends Phaser.Scene {
     // the search area of a pursuit (#69), for the suspect and for officers
     this.overlays.push((g, _v, px) => {
       for (const v of this.world.pursuits) if (v.area && v.state === 'wanted') drawSearchArea(g, v.area, Math.max(60, px * 3), px * 7);
+      for (const b of this.world.roadblocksShown) drawBlockMark(g, b.x, b.y, Math.max(140, px * 9), b.up);
     });
     // the waypoint: a pin on the road, drawn over the route
     this.overlays.push((g, _v, px) => {
