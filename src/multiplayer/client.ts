@@ -309,7 +309,7 @@ export class NetClient {
           // giving a job up (#104)
           if (was?.a.k === 'cancel') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
           // a patrol control the authority refused (#61, backup #62): say why; the lights and siren keep showing its state
-          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move' || was?.a.k === 'backup' || was?.a.k === 'lookup' || was?.a.k === 'pin' || was?.a.k === 'dismiss' || was?.a.k === 'stop' || was?.a.k === 'stopEnd' || was?.a.k === 'stopPlaces' || was?.a.k === 'check' || was?.a.k === 'handOver' || was?.a.k === 'takeOver') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
+          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move' || was?.a.k === 'backup' || was?.a.k === 'lookup' || was?.a.k === 'pin' || was?.a.k === 'dismiss' || was?.a.k === 'stop' || was?.a.k === 'stopEnd' || was?.a.k === 'stopPlaces' || was?.a.k === 'check' || was?.a.k === 'handOver' || was?.a.k === 'takeOver' || was?.a.k === 'arrest') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
           // a shift the desk would not start or end: say why, and show the desk again (#60)
           if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
             this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });

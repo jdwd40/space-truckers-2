@@ -9,6 +9,7 @@
  *   rewind its position by one checkpoint interval after a crash; never its money or contract.
  */
 import type { DriveState, DriverState } from '../sim/sim';
+import type { StopState } from '../sim/stop';
 
 export const CHECKPOINT_VERSION = 1;
 
@@ -43,6 +44,25 @@ export interface SeatState {
   hqDone?: boolean;
   /** the last speed camera this driver was fined at and how far they had driven then (#65), so that one crossing is fined once */
   camera?: { id: string; odo: number } | null;
+  /** the last few traffic stops this account was party to that have ended (#68), and how: a restart from an older save does not take them up again */
+  ended?: EndedStop[];
+  /** the arrests this officer has made that the duty statement has not counted yet (#68, for #72) */
+  cases?: ArrestCase[];
+}
+
+export interface EndedStop { id: string; state: StopState; why: string }
+/** one arrest: `capture` on evidence, or `wrongful`. Server only */
+export interface ArrestCase {
+  /** the stop's name for good (`stopKey`): one case per stop */
+  id: string;
+  kind: 'capture' | 'wrongful';
+  atMs: number;
+  /** the officer who made the arrest */
+  by: string;
+  /** everyone who finished a check at that stop, in order: who shares in a capture is #72's to decide */
+  attended: string[];
+  /** the contract that failed with a capture; null for an AI driver and a wrongful arrest */
+  contractId: string | null;
 }
 
 /** the world apart from its seats: the clock, what quiet steps have left over, signal phases, passengers waiting */
@@ -87,6 +107,15 @@ export type Outcome = (
       reason: string;
       /** underworld standing lost with it (#63), as a negative number, settled in the same event */
       standing?: number;
+      /** ended by an arrest (#68): the fine charged, and the legitimate reputation lost as a negative number, in the same event */
+      fine?: number; legit?: number;
+    }
+  | {
+      /**
+       * an officer's arrest (#68), once per stop: `key` is the officer. A capture follows the `contract` outcome of the
+       * same tick that failed its contract; a wrongful arrest costs the officer `reputation` (negative)
+       */
+      t: 'arrest'; key: string; eventId: string; tick: number; arrest: ArrestCase; subject: string | null; reputation?: number;
     }
   | {
       /** a career change at the Police HQ desk (#60): a shift started in department vehicle `vehicle`, or ended */

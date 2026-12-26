@@ -282,7 +282,7 @@ describe('confiscation', () => {
     expect(take(a, 'a1', job)).toBeNull();
     seat.standing = 10; a.drainOutcomes();
     const id = seat.contractId!, money = seat.driver.st.money, books = JSON.stringify(a.economy.checkpoint());
-    expect(a.confiscate('a1')).toEqual({ contractId: id, load: job.illegal!.truth });
+    expect(a.confiscate('a1')).toEqual({ contractId: id, load: job.illegal!.truth, fine: 0 });
     expect(a.confiscate('a1')).toBeNull();
     expect(a.confiscate('nobody')).toBeNull();
     expect(a.drainOutcomes()).toEqual([expect.objectContaining({ t: 'contract', eventId: `contract:${id}:failed`, reason: 'confiscated', standing: -job.illegal!.lose })]);

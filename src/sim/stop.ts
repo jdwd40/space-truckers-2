@@ -7,9 +7,9 @@ export const STOP_DIRS: readonly StopDir[] = ['nearest', 'place', 'follow'];
 /**
  * `ordered`: the order is given. `complying`: the driver is on the way to stopping. `stopped`: at rest in a safe
  * place. `refused`: a real chance to stop was ignored. `cancelled`: ended before the vehicle stopped. `released`:
- * let go after stopping.
+ * let go after stopping. `arrested`: arrested on what an inspection found (#68).
  */
-export type StopState = 'ordered' | 'complying' | 'stopped' | 'refused' | 'cancelled' | 'released';
+export type StopState = 'ordered' | 'complying' | 'stopped' | 'refused' | 'cancelled' | 'released' | 'arrested';
 export type StopPlaceKind = 'shoulder' | 'layby';
 
 /** a safe place to stop, as it is offered and shown: `dist` is along the road from the stopped vehicle, to the nearest 50 */
@@ -37,6 +37,7 @@ export function stopLine(v: StopView): string {
   const you = v.role === 'driver';
   if (v.state === 'stopped') return you ? 'Stopped. Wait for the officer' : 'Vehicle stopped';
   if (v.state === 'released') return you ? 'You are free to go' : 'Vehicle released';
+  if (v.state === 'arrested') return you ? 'You have been arrested' : 'Arrest made';
   if (v.state === 'cancelled') return `Stop cancelled: ${v.why}`;
   if (v.state === 'refused') return you ? `You did not stop: ${v.why}` : `Refused: ${v.why}`;
   const where = v.dir === 'follow' ? (you ? 'Follow the patrol car and stop behind it' : 'Lead the vehicle to a safe place and stop')

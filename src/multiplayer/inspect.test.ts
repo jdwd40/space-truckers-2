@@ -7,99 +7,14 @@ import { describe, expect, it } from 'vitest';
 import type { Contract } from '../freight';
 import type { Identity } from '../crime';
 import { INSPECT } from '../inspect';
-import { doneLine, runningLine, type CheckKind, type DriverInspection, type OfficerInspection } from '../sim/inspection';
+import { doneLine, runningLine, type CheckKind, type OfficerInspection } from '../sim/inspection';
 import { emptyRoads, npc, put } from '../sim/patrol-testkit';
-import { Rng } from '../sim/rng';
 import { STOP } from '../stops';
-import { Veh } from '../traffic';
-import { Authority, type AuthorityOptions } from './authority';
-import type { NetClient } from './client';
-import { LocalNet } from './link';
+import { Authority } from './authority';
 import { parseClientMessage } from './protocol';
+import { LOADS, OPTS, PERMITS, backup, check, drv, halt, off, park, reads, rec, refusal, rig, send, ship, smuggler, world } from './inspect-testkit';
 
 emptyRoads();
-
-const seeded = (seed: number) => { const r = new Rng(seed); return () => Math.floor(r.next() * 4294967296); };
-/** a reading of this share of the scale, every time */
-const reads = (x: number) => () => Math.floor(x * 4294967295);
-const OPTS: AuthorityOptions = { seed: 11, roadworks: false, hauliers: 0, patrols: 0, speeders: 0 };
-
-/** officer ada, trucker bob and, when `two`, a second officer cy, on a long empty road */
-function world(o: { bobAt?: string; two?: boolean; reading?: number; graceSeconds?: number; patrols?: number } = {}) {
-  Veh.NID = 1;
-  const a = new Authority({ ...OPTS, patrols: o.patrols ?? 0, crimeEntropy: seeded(5), underworldEntropy: seeded(2), intelEntropy: seeded(6), inspectEntropy: reads(o.reading ?? 0.9), graceSeconds: o.graceSeconds });
-  a.sim.inc.spawnT = 1e9; a.sim.inc.stopT = 1e9;
-  const net = new LocalNet(a);
-  const ca = net.connect('a1', 'ada', { station: 'kestrel', rttMs: 60 }), cb = net.connect('b1', 'bob', { station: o.bobAt ?? 'kestrel', rttMs: 60 });
-  const cc = o.two ? net.connect('c1', 'cy', { station: 'kestrel', rttMs: 60 }) : null;
-  const ada = a.seat('a1')!, bob = a.seat('b1')!, cy = o.two ? a.seat('c1')! : null;
-  ada.driver.startDuty('patrol'); cy?.driver.startDuty('patrol');
-  const seg = a.sim.net.roads.find((r) => r.name === 'Polar Express')!.f[0];
-  put(ada.driver, seg, 8000, 1, 200, 4); ada.driver.veh.beacons = true;
-  if (!o.bobAt) { put(bob.driver, seg, 2000, 0, 0, 3); bob.driver.st.braking = true; }
-  if (cy) { put(cy.driver, seg, 3000, 1, 0, 0); cy.driver.st.braking = true; cy.driver.veh.beacons = true; }
-  net.run(0.5);
-  return { a, net, ca, cb, cc, ada, bob, cy, seg };
-}
-type World = ReturnType<typeof world>;
-const send = (w: World, c: NetClient, a: Parameters<NetClient['control']>[0]) => {
-  const before = c.stats.refused;
-  c.driver.events.length = 0;
-  c.control(a); w.net.run(0.4);
-  return c.stats.refused === before;
-};
-const refusal = (c: NetClient) => (c.driver.events.filter((e) => e.kind === 'toast').pop() as { msg: string } | undefined)?.msg ?? '';
-const off = (w: World) => w.ca.inspect as OfficerInspection;
-const drv = (w: World) => w.cb.inspect as DriverInspection;
-const rec = (w: World) => w.a.stops.records()[0];
-
-/** an officer's car standing on the shoulder just behind `v` */
-function park(w: World, v: Veh, who = w.ada, gap = 30) { put(who.driver, w.seg, v.s - v.totLen - gap, w.seg.lanes, 0, 0); who.driver.st.braking = true; who.driver.veh.emergency = true; }
-/** `v` ordered to stop and standing in its place, with ada parked behind it */
-function halt(w: World, v: Veh) {
-  put(w.ada.driver, w.seg, v.s - 260, 1, 200, 4);
-  expect(send(w, w.ca, { k: 'stop', ship: v.id, dir: 'nearest' })).toBe(true);
-  for (let i = 0; i < 200 && rec(w).target.kind === 'ai' && rec(w).state === 'ordered'; i++) w.net.run(0.1);
-  const s = rec(w).place!.s0 + 200;
-  if (v.isPlayer) { put(w.bob.driver, w.seg, s, w.seg.lanes, 0, 0); w.bob.driver.st.braking = true; }
-  else { v.s = s; v.lane = w.seg.lanes; v.lat = w.seg.laneLat(v.lane); v.v = 0; v.pend = null; v.state = 'stopped'; v.stopT = 1e9; v.resetTrail(); }
-  park(w, v); w.net.run(0.4);
-  expect(rec(w).state).toBe('stopped');
-}
-/** an AI rig with the load the test wants, stopped at the roadside */
-function ship(w: World, id: Partial<Identity> = {}): Veh {
-  const v = npc(w.a.sim, w.seg, 8250, 1, 'rig', 200);
-  Object.assign(w.a.crime.identityOf(v)!, { guilty: false, personality: 'calculating', nerve: 0.5, manifest: { label: 'Food ×4', qty: 4 }, hidden: null, value: 0, ...id });
-  halt(w, v);
-  return v;
-}
-/** bob's rig with a load, stopped at the roadside */
-function rig(w: World, c: Partial<Contract> | null) {
-  const f = w.a.freight, real = f.contractOf.bind(f);
-  f.contractOf = (h) => (h === 'b1' && c ? { id: 'load-1', holder: 'b1', status: 'loaded', from: 'harbor', to: 'aurum', commodity: 'food', qty: 4, ...c } as Contract : real(h));
-  put(w.bob.driver, w.seg, 8300, 1, 200, 3); w.net.run(0.3);
-  halt(w, w.bob.driver.veh);
-}
-/** run a check to its end */
-function check(w: World, k: CheckKind, c = w.ca) {
-  expect(send(w, c, { k: 'check', check: k }), refusal(c)).toBe(true);
-  w.net.run(INSPECT.seconds[k] + 0.5);
-  return (c.inspect as OfficerInspection).done.find((d) => d.check === k);
-}
-const backup = (w: World, v: Veh) => {
-  const u = npc(w.a.sim, w.seg, v.s - 250, w.seg.lanes, 'police', 0);
-  u.state = 'stopped'; u.stopT = 1e9;
-  w.a.patrols.states = () => [{ id: 'p1' }] as never; w.a.patrols.vehOf = () => (u.dead ? null : u);
-  return u;
-};
-
-const PERMITS = { label: 'Blank permits ×3', qty: 3 };
-const LOADS: Record<'genuine' | 'short' | 'forged' | 'hidden', Partial<Identity>> = {
-  genuine: {},
-  short: { guilty: true, hidden: { label: 'Food ×3', qty: 3 }, short: true, value: 400 },
-  forged: { guilty: true, personality: 'nervous', hidden: PERMITS, value: 1500 },
-  hidden: { guilty: true, personality: 'calculating', nerve: 1, hidden: PERMITS, value: 100 },
-};
 
 describe('the wire', () => {
   it('parses the three controls and nothing else', () => {
@@ -234,13 +149,6 @@ describe('the checks', () => {
 });
 
 describe('a stopped driver’s load', () => {
-  /** bob with a real black market load under forged papers, ordered to stop */
-  const smuggler = () => {
-    const w = world({ bobAt: 'harbor' }), job = w.bob.shady.find((j) => j.illegal!.source === 'market' && !j.locked)!;
-    expect(send(w, w.cb, { k: 'accept', job: job.id, illegal: true })).toBe(true);
-    expect(w.a.freight.contractOf('b1')).toMatchObject({ status: 'loaded', illicit: { manifest: 'forged' } });
-    return { w, job };
-  };
   it('cannot be given up from the order on, whichever check is under way, and is found', () => {
     const { w, job } = smuggler();
     const refused = () => {
@@ -270,7 +178,7 @@ describe('a stopped driver’s load', () => {
     put(w.bob.driver, w.seg, 8300, 1, 200, 3); w.net.run(0.3);
     halt(w, w.bob.driver.veh);
     const job = w.bob.driver.st.job!;
-    job.elapsed = job.target * 2 + 5; w.net.run(1);
+    job.elapsed = job.target * 2 + 200; // (the time held is given back when it ends, #68) w.net.run(1);
     check(w, 'papers');
     expect(check(w, 'cargo')).toMatchObject({ code: 'other' });
     expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
