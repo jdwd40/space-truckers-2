@@ -1,0 +1,88 @@
+# AI crime and driver personalities (#64)
+
+Server code: `src/crime.ts` (`Crime`, a world system kept as `crime`). Tests: `src/multiplayer/crime.test.ts`. Measured shares: `npm run mp:crime -- <seconds> <seeds>`.
+
+Everything here is private to the server. No message to any client carries any of it.
+
+## Who has an identity
+
+Every AI cargo ship: vans, rigs, long rigs, tankers and trains, whether ordinary traffic or an AI haulier. Police, incident crews, tows, passenger ships and players have none.
+
+An identity is drawn once, when the ship is created:
+
+| Part | Meaning |
+| --- | --- |
+| `guilty` | carries something beyond its papers |
+| `manifest` | what the papers say |
+| `hidden` | what is aboard beyond that: more of the same goods than declared, or contraband; null on an honest ship |
+| `value` | what the hidden load is worth to the driver |
+| `personality` | nervous, calculating, experienced or reckless |
+| `nerve` | a fixed number, 0 to 1, that settles close calls; shown to nobody, officers included |
+
+Nothing changes it afterwards: not a moving target, not crossing into another sector, not leaving every driver's view, not a reconnect, not a save.
+
+- **Ordinary traffic** out of every driver's view is removed, as before; ship ids are never used again. Once an officer has engaged a ship (`know`), it is kept alive wherever it goes and written to the save.
+- **AI hauliers** keep their personality and nerve for good and get a new load identity with each contract. An empty haulier is honest. Their identities are saved.
+- Identities come from secure random numbers. They cannot be worked out from the world's seed and a ship's id, both of which clients know. Tests pass their own source (`AuthorityOptions.crimeEntropy`).
+- An identity changes nothing about how a ship is drawn or driven. Two worlds with the same seed and different identities have exactly the same traffic.
+
+## The share of criminal traffic
+
+**Sector:** the area nearest one colony; eight in all.
+
+**Target**, per sector, worked out every 6 s and always between 5% and 25%:
+
+`target = base + time + activity - police + spill`, then bounded.
+
+| Term | Size | From |
+| --- | --- | --- |
+| base | 18% with a black market (harbor, ember, aurum), 14% where a contact deals (vesta, glacier, terra), 10% elsewhere | #63 |
+| time | ±4 points | the game has no day and night: a cycle of 30 minutes of world clock, the same in every sector |
+| activity | 0 to +5 points | eligible ships in the sector, smoothed; full at 100 |
+| police | 0 to −12 points | patrol units and on-duty officers in the sector, smoothed over 3 minutes so that only presence which lasts counts. An officer counts 1.5, a unit waiting at a station 0.5. The first 1.5 cost nothing; 4.5 cost it all |
+| spill | up to +3 points from each neighbour | a quarter of what police take off each of the three nearest sectors |
+
+**Steering:** only through new ships. A new ship is criminal with chance `target + (target − share now)`, at most 50%; with fewer than 8 ships about, the target itself. A haulier's load is steered by the sector it loads in. No ship on the road is ever changed, so a sector reaches a new target as its traffic turns over.
+
+**Routes:** sustained police in a sector lower the share on its roads and raise it on the roads of the sectors beside it. Individual criminal ships do not re-plan their routes: that would let a client tell guilt from driving, and make the traffic depend on secret numbers.
+
+## Measuring it
+
+- **Population:** eligible ships on the road, sampled every 6 s. A haulier kept off the road while nobody is about is not counted.
+- **Measured share:** criminal ship-seconds over eligible ship-seconds in a sector, over the last 20 minutes.
+- **Tolerance:** within 3 percentage points of the window's mean target once the window has seen 300 different eligible ships. Smaller samples are reported and not judged; a handful of visible ships need not meet a quota.
+- `Crime.report()` gives each sector's target, mean target, share, ship-seconds, ships and police pressure.
+
+## The four behaviours
+
+Every eligible driver has one, guilty or not. An honest driver always stops; how promptly depends on the driver and not on the cargo, so the delay says nothing about guilt.
+
+| Personality | Starts to stop after | Refuses when guilty |
+| --- | --- | --- |
+| Nervous | 1.5–3.5 s | panics with a valuable load and a way out; a heavy penalty holds them back |
+| Calculating | 3–5 s | running is expected to pay better than stopping: escape chance, value, penalty and the chance of discovery |
+| Experienced | 2.5–4 s | discovery is near certain (above about 0.75) and escape is good |
+| Reckless | 5–10 s | often, little moved by risk |
+
+## For the stop system (#66) and inspections (#65)
+
+All on `authority.crime`, server only:
+
+```ts
+identityOf(v: Veh): Readonly<Identity> | null        // null for ships without one
+decide(v: Veh, risk: Risk): Decision | null          // { comply, delayS }
+know(v: Veh): boolean                                // an officer has engaged it: keep it alive and saved
+forget(v: Veh): void                                 // let it go
+keptIdentity(shipId: number): Readonly<Identity> | null   // an engaged ship off the road (after a restart)
+adopt(v: Veh, shipId: number): boolean               // give a ship put back on the road that identity
+
+interface Risk { police: number; exits: number; traffic: number; penalty?: number; exposed?: number }
+```
+
+- `police`: police ships near enough to chase, the one giving the order included. `exits`: ways off the road within reach. `traffic`: 0 to 1. `penalty`: what being caught costs (default 1500). `exposed`: how likely the hidden load is to be found if the driver stops (default 0.5; better equipment raises it).
+- `decide` draws nothing: the same ship and risk give the same answer, and a changed risk can change it.
+- Never send `guilty`, `hidden`, `value`, `personality` or `nerve`, or `decide`'s answer before the driver acts on it. An inspection reveals `manifest`, and `hidden` only by what it finds.
+
+## Tuning values
+
+`CRIME` in `src/crime.ts`: bounds 5% and 25%; bases 18/14/10%; cycle 30 min, ±4 points; activity +5 points at 100 ships; police −12 points, free 1.5, span 3, smoothing 180 s; spill 0.25 to 3 neighbours; beat 6 s; window 20 min, 300 ships, tolerance 3 points; steering gain 1, at most 50%; default penalty 1500, value scale 800. Cargo units by type: van 2, rig 6, tanker 8, long 10, train 16.

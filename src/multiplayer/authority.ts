@@ -19,6 +19,7 @@ import { marketWire, type Landed, type MarketWire } from '../market';
 import { HAUL, Hauliers } from '../hauliers';
 import { Patrols, type Officer } from '../patrols';
 import { rankOf, type Job } from '../sim/rules';
+import { Crime } from '../crime';
 import { contactsFor, Underworld, type Load, type ShadyViewer } from '../underworld';
 import { fleetFor, fleetVehicle, lockedReason, rankName, type OfficerStanding } from '../sim/fleet';
 import { needsLights } from '../sim/patrol';
@@ -44,6 +45,8 @@ export interface AuthorityOptions {
   underworld?: boolean;
   /** tests only: the random numbers illegal offers are drawn from, in place of secure ones (`Underworld`) */
   underworldEntropy?: () => number;
+  /** tests only: the random numbers AI drivers' identities are drawn from, in place of secure ones (`Crime`, #64) */
+  crimeEntropy?: () => number;
   /** AI patrol units in the world (#62, default `PATROL_AI.fleet`); 0 for the random police ships of solo play */
   patrols?: number;
   /** fill the roads with traffic before anyone joins (default true) */
@@ -154,6 +157,8 @@ export class Authority {
   readonly hauliers: Hauliers;
   /** illegal work (#63): its offers, kept as `underworld`; its contracts are the freight market's. Null where it is switched off */
   readonly underworld: Underworld | null;
+  /** what each AI cargo ship carries and what kind of driver it has (#64): server only, kept as `crime` */
+  readonly crime: Crime;
   /** AI patrol units and backup calls (#62): kept as `patrols` */
   readonly patrols: Patrols;
 
@@ -180,6 +185,9 @@ export class Authority {
     // before the roads are filled: with a roster, no police ship is drawn at random
     this.patrols = new Patrols({ net, traffic: this.sim.traffic, inc: this.sim.inc, legal: this.sim.legalRoutes, officers: () => this.officers() }, () => this.worldMs(), opts.patrols);
     this.addSystem(this.patrols);
+    // before the roads are filled, so that the first ships have identities too
+    this.crime = new Crime({ net, traffic: this.sim.traffic, hauliers: this.hauliers, patrols: this.patrols, officers: () => this.officers().filter((o) => o.road).map((o) => o.veh) }, () => this.worldMs(), opts.crimeEntropy);
+    this.addSystem(this.crime);
     if (opts.populate !== false) this.sim.populate();
     // every job board a driver sees here is the market's: real spare stock to real room, quoted at the stocks of the day
     this.sim.jobs = (d, st) => this.freight.board(st.id, {
