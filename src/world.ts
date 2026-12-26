@@ -21,6 +21,8 @@ import { SectorView } from './sectorview';
 import type { SectorMapScene } from './sectormap';
 import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type RepairQuote, type RouteComparison, type RoutePlans } from './sim/sim';
 import { cameraLine, type Registration } from './sim/sightings';
+import { serviceLine } from './callview';
+import type { CallView } from './sim/dispatch';
 import { canCheck, openStop, shipChosen, shipsAhead } from './stopview';
 import type { StopDir, StopPlaceView } from './sim/stop';
 import type { CheckKind } from './sim/inspection';
@@ -600,6 +602,7 @@ export class WorldScene extends Phaser.Scene {
       case 'police': bus.emit('police', e.reason, e.fine); this.showEscort(); break;
       case 'lookup': this.checked = e.reg ? { ship: e.ship, reg: e.reg, at: performance.now() } : this.checked; bus.emit('lookup', e.reg); break;
       case 'stopPlaces': this.stopPlaces = { ship: e.ship, places: e.places }; break;
+      case 'service': toast(serviceLine(e.type, e.tookS), '#b8ffd8', 6000); sfx.chime(); break;
       case 'camera': toast(cameraLine(e), '#ffd27a', 5000); break;
       case 'repairQuote': bus.emit('repairQuote', e.quote); break;
       // like the board, the desk waits behind the title screen, so a key pressed there never answers it (openFirstBoard)
@@ -733,6 +736,33 @@ export class WorldScene extends Phaser.Scene {
     if (!this.onPatrol || !this.mp) return;
     this.mp.control(a); this.drainEvents();
   }
+  /** the dispatch calls this officer is shown, and their own (#71); null off duty */
+  get dispatch() { return this.onPatrol ? this.mp?.dispatch ?? null : null; }
+  /** accept a call, hand it back, or arrange recovery at it */
+  callControl(a: { k: 'call'; do: 'accept'; id: number } | { k: 'call'; do: 'handback' | 'assist' }) {
+    if (!this.onPatrol || !this.mp) return;
+    this.mp.control(a); this.drainEvents();
+  }
+  private callAway = new Map<number, { at: number; d: number | null }>();
+  /** how far a call is by road, on its own carriageway; worked out afresh every two seconds */
+  callDistance(c: CallView): number | null {
+    const now = performance.now(), had = this.callAway.get(c.id), p = this.player;
+    if (had && now - had.at < 2000) return had.d;
+    if (this.callAway.size > 60) this.callAway.clear();
+    const goals = this.net.waypointGoals(c.x, c.y), own = goals.filter((g) => this.net.describeCarriageway(g.seg).carriageway === c.road);
+    const d = this.net.route(p.seg, p.s, own.length ? own : goals)?.distance ?? null;
+    this.callAway.set(c.id, { at: now, d });
+    return d;
+  }
+  private callWay: { id: number; x: number; y: number } | null = null;
+  /** the sat-nav goes to an accepted call, once; a waypoint the officer sets instead stands. It goes with the call */
+  private followCall() {
+    const rec = this.dispatch, m = rec?.mine, c = m && rec!.calls.find((x) => x.id === m.id), was = this.callWay, wp = this.waypoint;
+    if (was && was.id !== m?.id) { this.callWay = null; if (wp && Math.hypot(wp.x - was.x, wp.y - was.y) < 400) this.clearWaypoint(); }
+    if (!c || this.callWay) return;
+    this.callWay = { id: c.id, x: c.x, y: c.y };
+    if (m!.stage === 'travel') this.setWaypoint(c.x, c.y);
+  }
   /** ask for a ship's registration, or keep or drop a sighting (#65) */
   intelControl(a: { k: 'lookup'; ship: number } | { k: 'pin'; id: number; on: boolean } | { k: 'dismiss'; id: number }) {
     if (!this.onPatrol || !this.mp) return;
@@ -743,6 +773,7 @@ export class WorldScene extends Phaser.Scene {
     if (!g) return;
     g.clear();
     if (!this.onPatrol) { this.checked = null; this.chosen = null; this.stopPlaces = null; }
+    this.followCall();
     // a driver told to stop sees the same corners round the patrol car
     const st = this.stop, v = this.onPatrol ? this.checkTarget : openStop(st) ? this.traffic.vs.find((o) => o.id === st!.ship && !o.dead) : null;
     if (!v || v.alpha < 0.3) return;
