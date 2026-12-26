@@ -3,6 +3,7 @@
 // bounded frames and what each driver is sent.
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
+import type { Duplex } from "node:stream";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -246,6 +247,34 @@ describe("the game connection", () => {
     const b = await connect(r, cookie);
     b.ws.send("x".repeat(10_000));
     expect((await b.closed).code).toBe(1009);
+  });
+
+  it("says why it closed on an oversized frame, even with a snapshot still being compressed", async () => {
+    const r = await start(), cookie = await register(r, "ada"), codes: number[] = [];
+    // every tick sends something slow to compress, so the close always has to wait its turn
+    const pad = Array.from({ length: 6000 }, (_, i) => Math.sin(i)), outbox = r.engine.outbox.bind(r.engine);
+    Object.assign(r.engine, { outbox: (key: string, snap: boolean) => [...outbox(key, snap), { t: "pad", pad }] });
+    for (let i = 0; i < 8; i++) {
+      const c = await connect(r, cookie);
+      await until(() => ofType(c, "pad").length > 1);
+      c.ws.send("x".repeat(10_000));
+      codes.push((await c.closed).code);
+    }
+    expect(codes).toEqual(codes.map(() => 1009));
+  });
+
+  it("cuts a client that ignores the close within moments, and lets go of the driver at once", async () => {
+    const r = await start(), cookie = await register(r, "ada");
+    let socket: Duplex | null = null;
+    r.server.on("upgrade", (_req, s: Duplex) => { socket = s; });
+    const c = await connect(r, cookie);
+    await until(() => ofType(c, "welcome")[0]);
+    c.ws.send("x".repeat(10_000));
+    c.ws.pause(); // reads nothing more, so it never answers the close
+    await until(() => !r.engine.isConnected("a1"), 500);
+    expect(socket!.destroyed).toBe(false);
+    await until(() => socket!.destroyed, 3000);
+    expect(r.engine.hasSeat("a1")).toBe(true); // the rig keeps its grace period, as for any lost connection
   });
 
   it("ends the game connection when the driver signs out", async () => {

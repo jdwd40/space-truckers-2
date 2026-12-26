@@ -35,6 +35,9 @@ interface Conn {
   joining: SeatProfile | null;
 }
 
+/** how long a connection that broke the framing rules may take to be told so before its socket is cut */
+const ERROR_CLOSE_MS = 1000;
+
 export interface HostOptions {
   readonly tickHz: number;
   readonly capacity: number;
@@ -359,12 +362,19 @@ export class AuthorityHost {
     ws.on("pong", () => {
       conn.lastHeard = this.#opts.now();
     });
-    ws.on("close", () => {
+    const gone = () => {
       if (this.#conns.get(key) !== conn) return;
       this.#conns.delete(key);
       if (!conn.joining) this.#disconnect(key);
+    };
+    // A frame the library refuses (too large, malformed) ends the connection here at once. The library has queued
+    // its close code behind any snapshot still being compressed, so the socket gets a moment to send it, and no more.
+    ws.on("error", () => {
+      const kill = setTimeout(() => ws.terminate(), ERROR_CLOSE_MS);
+      ws.once("close", () => clearTimeout(kill));
+      gone();
     });
-    ws.on("error", () => ws.terminate());
+    ws.on("close", gone);
   }
 
   /** The seat joins: the engine takes the driver back and the welcome goes out. */
