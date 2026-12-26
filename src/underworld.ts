@@ -72,7 +72,7 @@ export const UNDERWORLD = {
   },
   /** standing lost by giving a job up before the load is aboard */
   cancel: 1,
-  /** how much of a diverted load the manifest owns up to */
+  /** how much of a short load an AI ship's manifest owns up to (`crime.ts`); a driver's names any figure a legal load on that trailer could have */
   shortManifest: 0.4,
   contraband: ['Untaxed spirits', 'Cloned drive parts', 'Blank permits', 'Stripped beacons'] as readonly string[],
 } as const;
@@ -148,14 +148,15 @@ export class Underworld implements WorldSystem {
     const to = rng.pick(COLONIES.filter((c) => c.needs.includes(from.exports) && c.station !== from.station && c.station !== station));
     // the first black market offer and the first contact's are always within a new driver's class
     const cls = (source === 'market' && n === 0) || contact?.id === UNDERWORLD.contacts[0].id ? 0 : rng.int(2);
-    const qty = lotMin(cls) + rng.int(lotMax(cls) - lotMin(cls) + 1);
+    // a short load needs room below it for a figure its trailer could honestly carry, or the papers would give it away (#67)
+    const least = lotMin(cls) + (source === 'board' ? 1 : 0), qty = least + rng.int(lotMax(cls) - least + 1);
     const p = this.freight.price(from.station, to.station, cls), t = UNDERWORLD.terms[source];
     const pay = round5(p.base * t.pay);
     const goods: Goods = source === 'board' ? 'diverted' : 'contraband', name = cargoLabel(from.exports, 1).split(' ')[0];
     const illicit: Illicit = {
       source, goods, risk: t.risk, contact: contact?.id ?? null,
       truth: { label: goods === 'diverted' ? name : rng.pick(UNDERWORLD.contraband), qty },
-      declared: { label: name, qty: goods === 'diverted' ? Math.max(1, Math.floor(qty * UNDERWORLD.shortManifest)) : qty },
+      declared: { label: name, qty: goods === 'diverted' ? lotMin(cls) + rng.int(qty - lotMin(cls)) : qty },
       manifest: goods === 'diverted' ? 'short' : 'forged', compartment: source === 'contact',
       gain: t.gain, lose: t.lose, cancel: UNDERWORLD.cancel,
     };

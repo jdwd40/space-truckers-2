@@ -32,7 +32,7 @@ Underworld standing is a balance of the trucker career (`underworld_reputation`)
 
 - `truth`: what is aboard.
 - `declared`: what the manifest says. It always names the depot's own export, bound for a colony that uses it.
-- `manifest`: `short` (the right goods, but fewer than are aboard) or `forged` (another load altogether).
+- `manifest`: `short` (the right goods, but fewer than are aboard: any figure below the true one that a legal load on that trailer could have) or `forged` (another load altogether).
 - `compartment`: whether the load is hidden from a look into the trailer.
 
 `declarationOf(contract)` gives an officer's view of the papers. It has the same fields for a legal load and says nothing about which it is. Inspections should read this, and get at the truth only through the authority's own checks.
