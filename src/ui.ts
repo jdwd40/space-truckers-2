@@ -4,7 +4,7 @@ import { GIVE_UP_KEY, GIVE_YES_KEY, giveRow, giveTextWidth, giveUpBox, giveUpLin
 import type { UnderworldRec } from './multiplayer/protocol';
 import { backupButton, backupLine } from './sim/backup';
 import { ANSWER_MS, CHECK_KEY, INTEL_KEY, NEWS_MS, answerLines, descText } from './intelview';
-import { END_GUARD_MS, FOLLOW_KEY, NEXT_SHIP_KEY, PLACE_KEYS, SHIP_CHOICES, STOP_KEY, choiceGrid, openStop, placeFace, shipChoiceLayout, shipName, stopCard, stopCardLayout, type ShipChoice } from './stopview';
+import { END_GUARD_MS, FOLLOW_KEY, NEXT_SHIP_KEY, PLACE_KEYS, SHIP_CHOICES, STOP_KEY, choiceGrid, openStop, placeFace, shipChoiceLayout, shipName, stopCard, stopCardLayout, type ShipChoice, cardWords } from './stopview';
 import { INSPECT_CHOICES, INSPECT_KEY, arrestAsk, arrestCost, choiceFace, choiceLive, driverCard, pagesOf, recordCard, recordLayout, takeOverCard, type InspectChoice } from './inspectview';
 import type { OfficerInspection } from './sim/inspection';
 import { SURRENDER_KEY, endedStrip, ownPursuit, ownWarning, pursuitStrip, suspectCard, wantedList, warningCard } from './pursuitview';
@@ -791,6 +791,8 @@ export class UIScene extends Phaser.Scene {
     this.closeArrest(); sfx.click(); this.world.inspectControl({ k: 'arrest' });
   }
   private stopC: Phaser.GameObjects.Container | null = null; private stopState = '';
+  /** what the card on screen looks like but for its numbers, and what shows those */
+  private stopFace: { shape: string; words: Phaser.GameObjects.Text[]; bar: (part: number | null) => void } | null = null;
   /** the guidance card, over the sat-nav banner while there is a stop to show, for the officer and the driver alike */
   private drawStop() {
     const w = this.world, W = this.scale.width, H = this.scale.height, over = W < H && !!this.patrolBtns.more;
@@ -810,11 +812,15 @@ export class UIScene extends Phaser.Scene {
     const was = this.stopState, now = s ? `${s.id}:${s.state}` : '';
     if (now && now !== was) { if (s!.role === 'driver' && s!.state === 'ordered') sfx.warn(); else sfx.click(); }
     this.last.stop = key; this.stopState = now;
-    this.stopC?.destroy(true); this.stopC = null;
+    // while only its numbers count, a card keeps its buttons: one made afresh cannot be pressed until the next frame
+    const gauge = chase && card === chase ? chase.bar : scene && card === scene ? scene.bar : null;
+    const shape = card && !mine ? JSON.stringify({ ...card, bar: gauge !== null }).replace(/\d/g, '0') : '';
+    if (shape && shape === this.stopFace?.shape && this.stopC?.active) { this.stopFace.words.forEach((x, i) => x.setText(cardWords(card!)[i])); this.stopFace.bar(gauge); return; }
+    this.stopC?.destroy(true); this.stopC = null; this.stopFace = null;
     if (!card) return;
     const b = this.banner, c = this.stopC = this.add.container(0, 0), size = Math.max(11, Math.round(13 * this.bu)), g = this.add.graphics(), keys = !this.patrolBtns.more;
     c.add(g);
-    const words = [card.title, ...card.lines, card.clock].map((x, i, all) => this.txt(0, 0, x, 13, i === 0 ? '#ffffff' : i === all.length - 1 && card.clock ? '#ffe27a' : x.startsWith('EVIDENCE') ? '#ffd27a' : '#cfe6ff', i === 0 || (i === all.length - 1 && !!card.clock) || x.startsWith('EVIDENCE')).setFontSize(i === 0 ? size + 3 : size).setLineSpacing(1)).filter((x) => x.text || (x.destroy(), false));
+    const words = cardWords(card).map((x, i, all) => this.txt(0, 0, x, 13, i === 0 ? '#ffffff' : i === all.length - 1 && card.clock ? '#ffe27a' : x.startsWith('EVIDENCE') ? '#ffd27a' : '#cfe6ff', i === 0 || (i === all.length - 1 && !!card.clock) || x.startsWith('EVIDENCE')).setFontSize(i === 0 ? size + 3 : size).setLineSpacing(1));
     let shown = words, box: Rect, at: { x: number; y: number }, buttons: { q: Rect; label: string; run: () => void; end: boolean; dim?: boolean }[] = [];
     // a pursuit's card and the one at the scene of a call are laid out alike: what to do, a measure, and up to two buttons
     const face: Record<SceneButton | 'surrender' | 'callOff', string> = { assist: 'Arrange recovery', handback: 'Hand back', surrender: 'Give yourself up', callOff: 'Call off' };
@@ -847,10 +853,13 @@ export class UIScene extends Phaser.Scene {
     g.lineStyle(3, card.tone, 1); g.strokeRoundedRect(box.x, box.y, box.w, box.h, 12);
     let y = at.y;
     for (const x of shown) { x.setPosition(at.x, y); y += x.height + 3; c.add(x); }
-    if (plain && plain.bar !== null) {
-      const bw = words[0].style.wordWrapWidth!; // (the number is in the words too)
-      g.fillStyle(0x2a3456, 1); g.fillRect(at.x, y + 1, bw, 5); g.fillStyle(0xffffff, 1); g.fillRect(at.x, y + 1, bw * plain.bar, 5);
-    }
+    const bw = words[0].active ? words[0].style.wordWrapWidth! : 0, barG = this.add.graphics(), barY = y + 1; c.add(barG);
+    const bar = (part: number | null) => { // (the number is in the words too)
+      barG.clear(); if (part === null) return;
+      barG.fillStyle(0x2a3456, 1); barG.fillRect(at.x, barY, bw, 5); barG.fillStyle(0xffffff, 1); barG.fillRect(at.x, barY, bw * part, 5);
+    };
+    bar(gauge);
+    this.stopFace = shape ? { shape, words, bar } : null;
     for (const o of buttons) { const q = o.q, e = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, o.label, 12, o.run, ...(o.end ? [0x5a1f28, 0xff6b6b] : o.dim ? [0x161c30, 0x2a3456] : [])); if (o.dim) e.t.setColor('#8fa6d8'); e.t.setFontSize(12).setAlign('center').setWordWrapWidth(q.w - 6); c.add(e.c); }
     this.root.add(c);
     if (this.arrestQ) this.root.bringToTop(this.arrestQ.box);

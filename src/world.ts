@@ -124,7 +124,9 @@ export class WorldScene extends Phaser.Scene {
   get redAhead() { return this.driver.redAhead; }
   get limit() { return this.driver.limit; }
   get remain() { return this.driver.remain; }
-  get nav(): NavInfo | null { const n = this.driver.nav; return n && navWords(n, this.onPatrol, !!this.callWay); }
+  get nav(): NavInfo | null { const n = this.driver.nav; return n && navWords(n, this.onPatrol, this.wayToCall); }
+  /** what kind of call the sat-nav leads to, or null: an officer may set another waypoint while on a call */
+  private get wayToCall() { const c = this.callWay, w = this.waypoint; return c && w && Math.hypot(w.x - c.x, w.y - c.y) < 400 ? c.type : null; }
   get routeDiverted() { return this.driver.routeDiverted; }
   get armed() { return this.driver.armed; }
   set armed(v) { this.driver.armed = v; }
@@ -760,13 +762,13 @@ export class WorldScene extends Phaser.Scene {
     this.callAway.set(c.id, { at: now, d });
     return d;
   }
-  private callWay: { id: number; x: number; y: number } | null = null;
+  private callWay: { id: number; type: CallView['type']; x: number; y: number } | null = null;
   /** the sat-nav goes to an accepted call, once; a waypoint the officer sets instead stands. It goes with the call */
   private followCall() {
     const rec = this.dispatch, m = rec?.mine, c = m && rec!.calls.find((x) => x.id === m.id), was = this.callWay, wp = this.waypoint;
     if (was && was.id !== m?.id) { this.callWay = null; if (wp && Math.hypot(wp.x - was.x, wp.y - was.y) < 400) this.clearWaypoint(); }
     if (!c || this.callWay) return;
-    this.callWay = { id: c.id, x: c.x, y: c.y };
+    this.callWay = { id: c.id, type: c.type, x: c.x, y: c.y };
     if (m!.stage === 'travel') this.setWaypoint(c.x, c.y);
   }
   /** ask for a ship's registration, or keep or drop a sighting (#65) */
