@@ -91,12 +91,12 @@ describe('keys and tags', () => {
 describe('the sat-nav', () => {
   const nav = (title: string) => ({ title, sub: 's', dist: 5 });
   it('names the way to a call or a waypoint, never a dock without a name', () => {
-    expect(navWords(nav('Dock at '), true, true)).toEqual({ title: 'To the call', sub: 's', dist: 5 });
-    expect(navWords(nav('Dock at '), false, false).title).toBe('Your waypoint');
-    expect(navWords(nav('Dock at Vesta Colony'), false, false).title).toBe('Dock at Vesta Colony');
+    expect(navWords(nav('Dock at '), true, 'stranded')).toEqual({ title: 'Stranded ship', sub: 'Stop behind it', dist: 5 });
+    expect(navWords(nav('Dock at '), false, null).title).toBe('Your waypoint');
+    expect(navWords(nav('Dock at Vesta Colony'), false, null).title).toBe('Dock at Vesta Colony');
   });
   it('offers an officer calls, not jobs', () => {
-    expect(navWords(nav('Free roam'), true, false).sub).not.toMatch(/job/);
-    expect(navWords(nav('Free roam'), false, false).title).toBe('Free roam');
+    expect(navWords(nav('Free roam'), true, null).sub).not.toMatch(/job/);
+    expect(navWords(nav('Free roam'), false, null).title).toBe('Free roam');
   });
 });
