@@ -61,7 +61,7 @@ Controls, for officers only and refused with the reason otherwise: `{ k: 'check'
 
 Wording and layout are pure functions in `src/inspectview.ts`.
 
-- **The choices** open by themselves once the officer is parked beside the vehicle: Papers (Z), Cargo (X), Scan (J), Deep scan (F), Hand over (G), Release (O) and Arrest (Y). U, or "Checks" on the card, opens and shuts them. A check that cannot be made says why: "after papers", "needs a unit", "done". On an upright phone they share the sat-nav banner's place with the record; elsewhere both show together.
+- **The choices** open by themselves once the officer is parked beside the vehicle: Papers (Z), Cargo (X), Scan (J), Deep scan (F), Hand over (G), Release (O) and Arrest (Y). T, or "Checks" on the card, opens and shuts them. A check that cannot be made says why: "after papers", "needs a unit", "done". On an upright phone they share the sat-nav banner's place with the record; elsewhere both show together.
 - **The record** has the time left of a check or why it waits, what is declared beside what was found, evidence marked with the word, whether it supports an arrest, and background apart from all of it. A long one turns its pages. It never says what a clear check could have missed.
 - **The driver** sees the check under way, and "clear" or "not clear" for each finished one.
 - **Taking over** a stop is a card with one button (G).

@@ -13,7 +13,7 @@ import { SHIP_LABEL } from './sim/sightings';
 /** the choices, in the order they are laid out; on a phone the last goes back to the record */
 export const INSPECT_CHOICES = ['papers', 'cargo', 'scan', 'deep', 'handOver', 'release', 'arrest', 'back'] as const;
 export type InspectChoice = (typeof INSPECT_CHOICES)[number];
-export const INSPECT_KEY: Record<InspectChoice, string> = { papers: 'z', cargo: 'x', scan: 'j', deep: 'f', handOver: 'g', release: 'o', arrest: 'y', back: 'u' };
+export const INSPECT_KEY: Record<InspectChoice, string> = { papers: 'z', cargo: 'x', scan: 'j', deep: 'f', handOver: 'g', release: 'o', arrest: 'y', back: 't' };
 const isCheck = (k: InspectChoice): k is CheckKind => k in CHECK_LABEL;
 
 /** whether a choice can be made now */

@@ -12,7 +12,7 @@ describe("the officer's choices at a stopped vehicle", () => {
   it('each have a key of their own, none of them a speed or driving key', () => {
     const keys = INSPECT_CHOICES.map((k) => INSPECT_KEY[k]);
     expect(new Set(keys).size).toBe(keys.length);
-    for (const k of keys) expect('12345abdwsklhcimpqrenv '.includes(k)).toBe(false);
+    for (const k of keys) expect('12345abdwsklhcimpqrenuv '.includes(k)).toBe(false);
   });
   it('say why a check cannot be made', () => {
     expect(choiceFace('cargo', off())).toBe('Cargo\nafter papers'); expect(choiceFace('deep', off())).toBe('Deep scan\nneeds a unit');
