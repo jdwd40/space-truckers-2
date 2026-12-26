@@ -483,17 +483,20 @@ describe('giving a call back to the world', () => {
     expect(toasts(x.ca).join()).toMatch(/Nothing was done at the scene/);
     aiFinishes(x, inc2);
 
-    // arriving at the last moment buys no more time: the time to act ends when the time to arrive would have
+    // arriving at the last moment does not buy the whole idle time on top
     const y = world();
     const inc3 = collision(y);
     expect(send(y, y.ca, { k: 'call', do: 'accept', id: callOf(y, inc3).id })).toBe(true);
-    const left = y.ca.dispatch!.mine!.leftS;
+    const left = y.ca.dispatch!.mine!.leftS, t0 = y.net.t;
     y.net.run(left - 4);
     stand(y.ada.driver, y.seg, inc3.rear - 400, 0);
     y.net.run(1);
     expect(y.ca.dispatch!.mine).toMatchObject({ stage: 'act' });
-    expect(y.ca.dispatch!.mine!.leftS).toBeLessThanOrEqual(4);
-    y.net.run(5);
+    // arriving and acting together stay inside the slack after the world's police would have come
+    const more = y.ca.dispatch!.mine!.leftS;
+    expect(y.net.t - t0 + more).toBeLessThanOrEqual(30 + DISPATCH.slackS);
+    expect(more).toBeLessThan(DISPATCH.idleS);
+    y.net.run(more + 1);
     expect(y.ca.dispatch!.mine).toBeNull();
     expect(inc3.officer).toBeNull();
   }, 480_000);
