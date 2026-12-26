@@ -1,6 +1,6 @@
 # Roadside inspections (#67)
 
-Server code: `src/inspect.ts` (`Inspect`, a world system kept as `inspect`). What goes on the wire, with the wording: `src/sim/inspection.ts`. Tests: `src/multiplayer/inspect.test.ts`. Solo play is unchanged. The screens are a separate piece of work, and so are arrests (#68).
+Server code: `src/inspect.ts` (`Inspect`, a world system kept as `inspect`). What goes on the wire, with the wording: `src/sim/inspection.ts`. Tests: `src/multiplayer/inspect.test.ts`. Solo play is unchanged. Arrests (#68) are in [arrests.md](arrests.md).
 
 An inspection belongs to a traffic stop ([stops.md](stops.md)) and has the stop's id. It begins when the vehicle has stopped.
 
@@ -56,6 +56,15 @@ Controls, for officers only and refused with the reason otherwise: `{ k: 'check'
 
 - `me.inspect: InspectView | null`, in the snapshot after it changed; null when the stop is over. `NetClient.inspect` holds the latest. The officer's view has `can`, the checks that can be started now, and `blocked`, why none can.
 - `me.takeOver: { ship, by }`, in every snapshot while there is a stop to take over.
+
+## On screen
+
+Wording and layout are pure functions in `src/inspectview.ts`.
+
+- **The choices** open by themselves once the officer is parked beside the vehicle: Papers (Z), Cargo (X), Scan (J), Deep scan (F), Hand over (G), Release (O) and Arrest (Y). T, or "Checks" on the card, opens and shuts them. A check that cannot be made says why: "after papers", "needs a unit", "use deep", "wait", "done". On an upright phone they share the sat-nav banner's place with the record; elsewhere both show together.
+- **The record** has the time left of a check or why it waits, what is declared beside what was found, evidence marked with the word, whether it supports an arrest, and background apart from all of it. A long one turns its pages. It never says what a clear check could have missed.
+- **The driver** sees the check under way, and "clear" or "not clear" for each finished one.
+- **Taking over** a stop is a card with one button (G).
 
 ## Keeping it
 
