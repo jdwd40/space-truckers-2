@@ -3,6 +3,9 @@
  * Shared with the browser, so nothing here decides anything.
  */
 
+/** salary for a paid minute. A career's time on duty is read back from the salary paid (#73), so this cannot change by itself */
+export const PAY_RATE = 100;
+
 /** one thing that changed an officer's pay or reputation, or that was looked at and changed neither */
 export interface DutyLine { atMs: number; text: string; pay: number; reputation: number }
 

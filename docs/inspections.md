@@ -17,7 +17,7 @@ The officer chooses which to run, one at a time, standing still within 60 of the
 
 - **Only a finding in bold supports an arrest** (`grounds`). A heavy reading says it is inconclusive. It is a reason to call for a better scanner, and never evidence. Neither is speed, a sighting, nerves or a refused order.
 - **A load has one reading.** It is drawn once and kept, so scanning or stopping the ship again cannot average it out. A driver's or a haulier's reading is kept in the save; that of an ordinary AI ship lasts as long as the ship. An empty rig's is for that stop only.
-- **`deep` needs an inspection unit at the vehicle:** the officer's own vehicle if its scanner can (`FleetVehicle.deepScan`, the Inspection unit), or an AI backup unit (#62) standing within 300. Until officers are promoted (#73) that means calling for backup.
+- **`deep` needs an inspection unit at the vehicle:** the officer's own vehicle if its scanner can (`FleetVehicle.deepScan`, the Inspection unit), or an AI backup unit (#62) standing within 300. An officer below Sergeant calls for backup ([careers](careers.md)).
 - **Papers name what is declared**, a true manifest or not. An empty rig, a job not yet collected and a passenger ship declare "No cargo".
 - **AI ships:** half of the guilty ones carry more of what they declare. The others carry contraband, in a compartment if the driver is calculating or experienced and in the open if not. Honest AI manifests run from nearly empty to full, so a small figure does not mark a false one.
 

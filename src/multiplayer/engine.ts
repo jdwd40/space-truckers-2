@@ -45,6 +45,7 @@ export function createEngine(opts: EngineOptions) {
     wake: () => a.wake(),
     worldMs: () => a.worldMs(),
     drainOutcomes: () => a.drainOutcomes(),
+    correctOfficer: (key: string, officer: NonNullable<SeatProfile['officer']>) => a.correctOfficer(key, officer),
     seatState: (key: string) => a.seatState(key),
     worldState: () => a.worldState(),
     checkpoint: () => a.checkpoint(),

@@ -53,14 +53,16 @@ Controls run in the order they were sent, so `ack` (cumulative) never passes a c
 
 ## Police HQ: changing career (#60)
 
-A driver changes career only in person, at the Police HQ off Kestrel Link. A trucker with no contract leaves a job board for it with **Police HQ ▸** (where the solo Rig Garage button is), by the gate towards HQ. Turn in from either carriageway (left northbound, right southbound) and the rig stops at the duty desk on the loop; the desk (`hqDesk` event) lists the department's vehicles and the way out. Desktop: 1–4 takes a vehicle, Enter takes the first open one or ends the shift, A/D (or the arrows) picks the way out, Esc drives on. Touch: the same as buttons on the desk panel (Take, End shift, ◀ Polar Express, Kestrel Station ▶, Drive on). A locked vehicle says why on its row and in a toast when picked (`needs rank Sergeant (you are Patrol Officer)`, `needs professional reputation 100 (you have 40)`).
+A driver changes career only in person, at the Police HQ off Kestrel Link. A trucker with no contract leaves a job board for it with **Police HQ ▸** (where the solo Rig Garage button is), by the gate towards HQ. Turn in from either carriageway (left northbound, right southbound) and the rig stops at the duty desk on the loop; the desk (`hqDesk` event) lists the department's vehicles and the way out. Desktop: 1–4 takes a vehicle, Enter takes the first open one or ends the shift, A/D (or the arrows) picks the way out, Esc drives on. Touch: the same as buttons on the desk panel (Take, End shift, ◀ Polar Express, Kestrel Station ▶, Drive on). A locked vehicle says why on its row and in a toast when picked (`needs rank Sergeant (you are Patrol Officer)`, `needs professional reputation 35 (you have 20)`).
 
 | Vehicle | Rank | Professional reputation |
 | --- | --- | --- |
-| Patrol car | any | 0 |
-| Interceptor | Senior Patrol Officer | 50 |
-| Inspection unit | Sergeant | 100 |
-| Heavy response | Inspector | 150 |
+| Patrol car | any | any |
+| Interceptor | Senior Patrol Officer | 15 |
+| Inspection unit | Sergeant | 35 |
+| Heavy response | Inspector | 60 |
+
+What each rank asks for, how promotion is given at this desk and what each vehicle can do: [officer careers](careers.md) (#73).
 
 The authority decides, from its own state, not the client's:
 
