@@ -356,6 +356,52 @@ describe('the immobiliser', () => {
     expect(w.bob.driver.capV).toBeNull();
   }, 240_000);
 
+  it('a caught driver who just drives on is brought in: after 30 s the ship is steered to the shoulder, stops there, and the stop opens and stays open', () => {
+    const w = world({ car: 'interceptor' });
+    wanted(w, 3);
+    const id = P(w)!.id, n = w.seg.lanes, d = w.bob.driver;
+    // (the patrol car keeps behind the rig's tail: alongside it would be in the way of the move across, as any ship is)
+    const follow = tail(w, w.B, 290);
+    // (a road train: the stop must wait for its trailers too, #126)
+    w.B.setTrailers([46, 46]);
+    put(d, w.seg, w.B.s, 0, 200, 3);
+    w.net.run(1, 1 / 30, follow);
+    expect(send(w, w.ca, { k: 'support', do: 'immobilise', id })).toBe(true);
+    // the driver keeps their speed set, never brakes and never steers
+    expect(runUntil(w, 40, () => w.a.support.caught(id), follow)).toBe(true);
+    expect(w.B.lane).toBe(0);
+    w.cb.driver.events.length = 0;
+    // nothing is done for them before the 30 s are up
+    w.net.run(SUPPORT.immobForceS - 2, 1 / 30, follow);
+    expect(w.B.lane).toBe(0);
+    expect(w.B.v).toBeGreaterThan(SUPPORT.crawl - 10);
+    expect(P(w)).toMatchObject({ state: 'wanted' });
+    // then: across the lanes a lane at a time, still at the crawl, on to the shoulder, and at rest
+    let halted = 0, fastest = 0, cutAstride = 0;
+    expect(runUntil(w, 60, () => !P(w), () => { follow(); fastest = Math.max(fastest, w.B.v); if (w.B.lane < n && w.B.v < 1) halted++; if (d.capV === 0 && !w.a.sim.traffic.bodyOff(w.B)) cutAstride++; })).toBe(true);
+    // the hold never fell to nothing while a trailer was still in the lane, and the whole rig is off it now
+    expect(cutAstride).toBe(0);
+    expect(w.a.sim.traffic.bodyOff(w.B)).toBe(true);
+    expect(toasts(w.cb)).toContain('Engine immobiliser: your ship is being brought to rest');
+    expect(halted).toBe(0);
+    expect(fastest).toBeLessThan(SUPPORT.crawl + 6);
+    expect(w.B.lane).toBe(n);
+    expect(Math.abs(w.B.lat - w.seg.laneLat(n))).toBeLessThan(3);
+    // (at rest when the stop opened; a rig not yet quite straight rolls the last of it in on the brake, #126)
+    expect(w.B.v).toBeLessThan(10);
+    expect(last(w)).toMatchObject({ how: 'stopped' });
+    expect(rec(w)).toMatchObject({ state: 'stopped', officer: 'a1' });
+    // the engine is cut, on the driver's own screen too: the speed they had set does not carry them out of the stop
+    expect(d.st).toMatchObject({ braking: true, speedSet: 0 });
+    w.net.run(1, 1 / 30, follow);
+    expect(w.cb.driver.st).toMatchObject({ braking: true, speedSet: 0 });
+    w.net.run(7, 1 / 30, follow);
+    expect(P(w)).toBeUndefined();
+    expect(w.a.pursuits.ended()).toHaveLength(1);
+    expect(rec(w)).toMatchObject({ state: 'stopped' });
+    expect(w.B.v).toBeLessThan(1);
+  }, 240_000);
+
   it('going away waits nothing out: its clock stands still until the driver is back', () => {
     const w = world({ car: 'interceptor' });
     wanted(w, 3);

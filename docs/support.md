@@ -36,6 +36,7 @@ Support is the help a pursuit (`docs/pursuit.md`) gets once the driver is wanted
 - **What:** 3 s after the request the ship's top speed falls by 60 a second to a crawl of 40, and stays there until 20 s after it took hold. Off the running lanes it falls to nothing. It is never a dead halt in a lane: the driver can always reach the shoulder.
 - **How it ends a pursuit:** a human crawling with a patrol car within 300 for 12 s is caught. The hold then stays, past its 20 s, for as long as a patrol car is that near, and the driver is told to pull over. The stop opens only once the ship is at rest: out of the running lanes wherever there is a shoulder or lay-by to pull over to, in the lane where there is none. On the way across the ship still crawls, so it does not stop astride the lane. (A stop opened on a ship still crawling in a lane was over in a tick: the stop rules count that as driving off.)
 - A caught driver who stops in the lane beside a shoulder is not stopped by the immobiliser; the pursuit's own rule for a ship standing beside a patrol car ends that. With no patrol car within 300 for 5 s a caught ship is let go.
+- A caught driver who just drives on does not crawl in the lane for ever. After 30 s caught and still moving, the ship is brought in: it is moved a lane a second towards the nearside edge, still at the crawl, and on to the shoulder or lay-by where there is one. At rest there its engine is cut (brake on, no speed set) and the stop opens. Where there is no edge it keeps to the nearside lane until there is. The driver is told "Engine immobiliser: your ship is being brought to rest". The move across is an ordinary lane change: a ship alongside in the next lane, a patrol car included, holds it up until there is a gap.
 - One who pulls over before being caught is at rest off the lanes and has given up, by the ordinary rule. An AI suspect pulls over at once. Either way the driver goes back into the stop they refused, and fleeing is charged once as usual.
 - With no patrol car near it wears off and the driver is still wanted.
 - While the driver is away its clock stands still: going away waits nothing out.
@@ -97,6 +98,9 @@ SupportView { units, unitsWanted,
 | `immobLevel`, `immobR` | level and range | 3, 400 |
 | `immobInS`, `immobRate`, `crawl`, `immobS` | notice, fall, crawl, lasting | 3 s, 60 a second, 40, 20 s |
 | `immobStopS` | crawling beside a patrol car is caught | 12 s |
+| `immobForceS` | a caught ship still moving is brought in | 30 s |
+
+Pulled over means the whole ship, trailers included, is off the running lanes (the #126 test): the hold stays at the crawl until the tail has followed the nose on to the strip, and the stop opens only then.
 | `immobLoseS`, `restV` | a caught ship with no patrol car near is let go; at rest | 5 s, 3 |
 | `immobAgainS` | between two uses | 180 s |
 
