@@ -13,7 +13,8 @@ An identity is drawn once, when the ship is created:
 | Part | Meaning |
 | --- | --- |
 | `guilty` | carries something beyond its papers |
-| `manifest` | what the papers say |
+| `manifest` | what the papers say; honest ones run from nearly empty to full, so a small figure is no sign of a false one (#67) |
+| `short` | the hidden load is more of what the papers declare, not something else (#67) |
 | `hidden` | what is aboard beyond that: more of the same goods than declared, or contraband; null on an honest ship |
 | `value` | what the hidden load is worth to the driver |
 | `personality` | nervous, calculating, experienced or reckless |
