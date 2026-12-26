@@ -14,6 +14,8 @@ import { Sim, STEP, DEADLINE, CORRIDOR_DEADLINE, newDriverState, type Driver, ty
 import { CHECKPOINT_VERSION, type Checkpoint, type Outcome, type SeatState, type WorldState, type WorldSystem } from './lifecycle';
 import { ColonyEconomy, type Economy } from '../economy';
 import { Freight, FREIGHT } from '../freight';
+import { COLONIES } from '../colonies';
+import { marketWire, type Landed, type MarketWire } from '../market';
 import { HAUL, Hauliers } from '../hauliers';
 import { rankOf, type Job } from '../sim/rules';
 import { fleetFor, fleetVehicle, lockedReason, rankName, type OfficerStanding } from '../sim/fleet';
@@ -75,6 +77,8 @@ export class Seat {
   offered: Job[] | null = null;
   /** the delivery summary the open board came with, kept through its refreshes (#57) */
   boardResult: unknown = null;
+  /** the version of the public market this connection was last sent (#58) */
+  marketV = 0;
   /** the officer career's standing, as the server last told it (#60) */
   officer: OfficerStanding = { rank: 0, reputation: 0 };
   /** distance driven, and the count of times the authority moved the rig outright */
@@ -119,6 +123,8 @@ export class Authority {
   private quietCarryMs = 0;
   /** traffic stood still through quiet steps and is drawn afresh on waking */
   private trafficStale = false;
+  /** the public market (#58) as last built, with a version that goes up when it changes */
+  private market: { wire: MarketWire; sig: string; v: number } | null = null;
   private systems: WorldSystem[] = [];
   readonly graceTicks: number;
   /** colony stocks (#56): advanced every tick and in quiet steps, kept in checkpoints under the name `colonies` */
@@ -196,7 +202,7 @@ export class Authority {
     if (seat.driver.held) this.release(seat);
     if (profile.officer) seat.officer = { rank: Math.max(0, Math.floor(profile.officer.rank)), reputation: Math.floor(profile.officer.reputation) };
     seat.connected = true; seat.ready = false; seat.graceUntil = null; seat.rev++;
-    seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = '';
+    seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = ''; seat.marketV = 0;
     seat.tokens = LIMITS.inputBurst; seat.refusals = 0;
     // a board still open is shown again to the new connection; so is the HQ desk the rig is standing at
     if (seat.driver.st.mode === 'board' && seat.driver.station && !seat.ev.some((e) => e.kind === 'board')) {
@@ -435,7 +441,7 @@ export class Authority {
       if (!seat.connected) this.holdIfFree(seat);
       if (seat.graceUntil !== null && this.tick >= seat.graceUntil) { seat.graceUntil = null; seat.rev++; }
     }
-    if (this.tick % BOARD_REFRESH_TICKS === 0) this.refreshBoards();
+    if (this.tick % BOARD_REFRESH_TICKS === 0) { this.refreshMarket(); this.refreshBoards(); }
     // each outcome goes with its seat as it stands at the end of this tick
     for (let i = this.outcomes.length - 1; i >= 0 && !this.outcomes[i].seat; i--) this.outcomes[i].seat = this.seatState(this.outcomes[i].key)!;
   }
@@ -457,6 +463,17 @@ export class Authority {
     }
   }
 
+  /**
+   * The public market (#58), built from the books while anyone is connected. Every depot's offers are topped up and
+   * withdrawn by the board's own rule first, so the map lists what a board could show; no stock is held by it.
+   */
+  private refreshMarket() {
+    if (![...this.seats.values()].some((s) => s.connected)) return;
+    for (const c of COLONIES) this.freight.refresh(c.station, this.worldMs());
+    const wire = marketWire(this.economy, this.freight), sig = JSON.stringify(wire);
+    if (sig !== this.market?.sig) this.market = { wire, sig, v: (this.market?.v ?? 0) + 1 };
+  }
+
   /** money the driver's rules paid or charged this tick, as an outcome to commit once */
   private settle(seat: Seat, before: { deliveries: number; fines: number }) {
     const st = seat.driver.st;
@@ -466,12 +483,23 @@ export class Authority {
     seat.moneySeen += amount;
     const contractId = delivered ? seat.contractId : null;
     // the load lands at the destination dock as the pay is settled: stock, demand and wallet move in the same tick, once
-    if (contractId) this.freight.deliver(contractId, this.worldMs());
+    if (contractId) this.land(seat, contractId);
     if (delivered) seat.contractId = null;
     const reason = delivered ? 'delivery' : st.fines > before.fines ? 'fine' : amount > 0 ? 'fare' : 'services';
     const eventId = contractId ? `contract:${contractId}:delivered` : `drive:${seat.key}:${this.tick}`;
     this.outcomes.push({ t: 'money', key: seat.key, eventId, tick: this.tick, amount, reason, contractId });
     seat.rev++;
+  }
+
+  /** land a delivered load, and tell the board it opened what that did to the colony's stock (#58) */
+  private land(seat: Seat, id: string) {
+    const c = this.freight.contract(id);
+    const before = c && this.economy.stock(c.to, c.commodity).available;
+    const qty = this.freight.deliver(id, this.worldMs());
+    if (!c || before === null || !qty || !seat.boardResult) return;
+    const now = this.economy.stock(c.to, c.commodity);
+    const landed: Landed = { station: c.to, commodity: c.commodity, qty, before, after: now.available, target: now.target };
+    Object.assign(seat.boardResult, { landed });
   }
 
   /** a remote pickup's load goes aboard when the job turns to its delivery leg; a contract past twice its deadline fails */
@@ -883,6 +911,7 @@ export class Authority {
   }
 
   welcome(seat: Seat): Welcome {
+    this.refreshMarket();
     return {
       t: 'welcome', v: PROTOCOL, tick: this.tick, step: STEP, tickHz: Math.round(1 / STEP), snapshotHz: this.snapshotHz,
       you: { id: seat.vid, name: seat.name },
@@ -925,13 +954,15 @@ export class Authority {
     }
     // a ship not sent for a few snapshots is forgotten, so its details go again when it comes back into interest
     for (const [id, at] of seat.known) if (k - at > INTEREST.forgetAfter) seat.known.delete(id);
+    const market = this.market && seat.marketV !== this.market.v ? this.market.wire : undefined;
+    if (market) seat.marketV = this.market!.v;
     return {
       t: 'snap', tick: this.tick, ack: seat.acked,
       me: this.selfRec(seat),
       rigs, vehs, meta,
       incs: sim.inc.list.filter((i) => !i.done).map((i) => this.incRec(i)),
       pax: sim.net.laybys.map((lb) => lb.waiting),
-      ev: seat.ev.splice(0),
+      ev: seat.ev.splice(0), ...(market && { market }),
     };
   }
 

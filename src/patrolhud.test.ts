@@ -138,4 +138,18 @@ describe('the patrol controls in the world', () => {
     net.run(1);
     expect(toasts()).toContain('not driving');
   });
+
+  it.each([['answered at once', 1, 1 / 60], ['answered while the page stood still for 4 s', 4, 4]])('says why lights, siren and a manoeuvre were each refused: %s (#58, #61)', (_, seconds, frame) => {
+    const authority = new Authority({ seed: 11, roadworks: false });
+    authority.connect('a1', { name: 'ada', station: 'kestrel', duty: 'patrol' });
+    authority.disconnect('a1');
+    const net = new LocalNet(authority), ada = net.connect('a1', 'ada', { rttMs: 20, station: 'kestrel' });
+    net.run(1);
+    for (const [ask, why] of [[{ k: 'lights', on: false }, 'the lights are already off'], [{ k: 'siren', on: true }, 'turn the lights on first'], [{ k: 'move', m: 'uturn' }, 'not driving']] as const) {
+      ada.driver.events.length = 0;
+      ada.control(ask);
+      net.run(seconds, frame);
+      expect(ada.driver.events.filter((e) => e.kind === 'toast').map((e) => (e as { msg: string }).msg), ask.k).toEqual([why]);
+    }
+  });
 });

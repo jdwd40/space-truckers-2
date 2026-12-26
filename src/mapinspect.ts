@@ -218,7 +218,8 @@ export class MapInspector {
     const picked = this.picked;
     if (!info && !picked) return;
     const colony = picked?.colony, p = this.map.world.player;
-    const d = colony ? colonyDetail(m.world.net, colony, p?.seg ? { seg: p.seg, s: p.s } : null, this.colonyLines.flatMap((f) => f(colony)))
+    const market = colony ? this.colonyLines.flatMap((f) => f(colony)) : [];
+    const d = colony ? colonyDetail(m.world.net, colony, p?.seg ? { seg: p.seg, s: p.s } : null, market)
       : info ? describe(info) : { title: 'Map point', sub: '', lines: [] as string[] };
     const actions = picked ? this.actions.filter((a) => !a.when || a.when(picked.at, picked.info)) : [];
     // bottom right on a wide screen (the route comparison has the bottom left); on a narrow one at the top, under the
@@ -231,7 +232,10 @@ export class MapInspector {
     let y = pad;
     const title = txt(x0 + pad, y, d.title, 19, '#ffffff'); parts.push(title); y += title.height + 2 * u;
     if (d.sub) { const s = txt(x0 + pad, y, d.sub, 14, '#8fa6d8'); parts.push(s); y += s.height + 6 * u; }
-    for (const line of d.lines) { const l = txt(x0 + pad, y, line, 15, '#e6eeff', 0, false); parts.push(l); y += l.height + 3 * u; }
+    // the market is a small table under the colony's own lines: finer print where there is room for the map beside it
+    const fine = d.lines.length - market.length;
+    if (d.lines.length) wrap = cw - 2 * pad; // below the cross, the whole width
+    for (const [i, line] of d.lines.entries()) { const head = i >= fine && line.startsWith('Jobs '); const l = txt(x0 + pad, y, line, i >= fine && !narrow ? 13 : 15, head ? '#9fe9ff' : '#e6eeff', 0, head); parts.push(l); y += l.height + 3 * u; }
     // closures get a lane diagram: one box per lane, left to right, red with a cross where closed
     let lanesY = -1;
     if (info && (info.kind === 'roadworks' || info.kind === 'incident')) { lanesY = y + 4 * u; y = lanesY + 26 * u + 4 * u; }

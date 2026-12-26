@@ -88,6 +88,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const isInt = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= lo && v <= hi;
 const isNum = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
 import type { HQDesk } from '../sim/fleet';
+import type { MarketWire } from '../market';
 export type { HQDesk } from '../sim/fleet';
 
 /** a department vehicle's id (src/sim/fleet.ts) */
@@ -251,6 +252,8 @@ export interface Snap {
   /** passengers waiting at each lay-by, by index into `Network.laybys` */
   pax: number[];
   ev: EvWire[];
+  /** the public colony market (#58): on joining, then only in the snapshot after it changed */
+  market?: MarketWire;
 }
 
 export interface Welcome {

@@ -23,6 +23,8 @@ import type { Seg, Station } from '../network';
 import type { Veh, VType } from '../traffic';
 import type { Incident, Block } from '../incidents';
 import { lingerSeconds } from './interest';
+import type { BoardGate } from '../boardgate';
+import type { MarketWire } from '../market';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
   type Action, type ClientMsg, type EvWire, type IncRec, type MetaTuple, type SelfRec, type ServerMsg, type Snap, type Welcome,
@@ -104,6 +106,10 @@ export class NetClient {
   private snapMode: DriverState['mode'] = 'board';
   /** the player has taken a job or left for Police HQ and the authority has not answered yet */
   private choosing(): boolean { return this.pending.some((x) => x.a.k === 'accept' || x.a.k === 'toHQ'); }
+  /** the colony market as the authority last sent it (#58), or null before the first */
+  market: MarketWire | null = null;
+  /** what decides whether a job board that waited its turn still opens */
+  boardGate(): BoardGate { return { mode: this.driver.st.mode, authorityMode: this.authorityMode, choosing: this.choosing() }; }
   /** the latest job board the authority showed this driver */
   lastBoard: Extract<SimEvent, { kind: 'board' }> | null = null;
   /** the Police HQ desk last offered, to show again when the authority turns an answer down (#60) */
@@ -170,7 +176,9 @@ export class NetClient {
     // their events, so what waits is bounded
     if (this.inbox.length > 40) {
       const i = this.inbox.findIndex((m) => m.msg.t === 'snap');
-      if (i >= 0 && i < this.inbox.length - 1) { const [old] = this.inbox.splice(i, 1); this.absorb(old.msg as Snap, old.bytes, false, old.at); }
+      // in the order they came: a refusal ahead of the snapshot says what the snapshot's board is for, and read after
+      // it, the refused job was no longer waiting and the driver was left at the dock with no board (#58)
+      if (i >= 0 && i < this.inbox.length - 1) for (const m of this.inbox.splice(0, i + 1)) this.take(m.msg, m.bytes, false, m.at);
     }
   }
 
@@ -262,32 +270,35 @@ export class NetClient {
     // after a stall several snapshots arrive at once: every one's events count, but only the newest world does
     let lastSnap = -1;
     msgs.forEach((m, i) => { if (m.msg.t === 'snap') lastSnap = i; });
-    for (const [i, { msg, bytes, at }] of msgs.entries()) {
-      switch (msg.t) {
-        case 'snap': this.absorb(msg, bytes, i === lastSnap, at); break;
-        case 'pong': this.timePong(msg.c); break;
-        case 'refused':
-          this.stats.refused++; this.stats.refusedCodes[msg.code] = (this.stats.refusedCodes[msg.code] ?? 0) + 1;
-          if (msg.seq !== null) {
-            const was = this.pending.find((x) => x.seq === msg.seq);
-            this.pending = this.pending.filter((x) => x.seq !== msg.seq);
-            // a job that was not to be had, or no leaving for HQ (#60): back to the board (the page closed it when the player chose)
-            if (was?.a.k === 'toHQ') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
-            // only while the authority still has the rig at a board: a choice refused because an earlier one went through
-            // (a late board clicked while already driving) must never bring the board back over the road (#57)
-            if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard && this.authorityMode === 'board' && !this.choosing()) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
-            // a patrol control the authority refused (#61): say why; the lights and siren keep showing its state
-            if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
-            // a shift the desk would not start or end: say why, and show the desk again (#60)
-            if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
-              this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
-              if (this.lastDesk && this.driver.pstate === 'hq') this.driver.events.push(this.lastDesk);
-            }
+    for (const [i, { msg, bytes, at }] of msgs.entries()) this.take(msg, bytes, i === lastSnap, at);
+  }
+
+  /** one message from the authority; `newest` is a snapshot no later one has overtaken */
+  private take(msg: ServerMsg, bytes: number, newest: boolean, at: number) {
+    switch (msg.t) {
+      case 'snap': this.absorb(msg, bytes, newest, at); break;
+      case 'pong': this.timePong(msg.c); break;
+      case 'refused':
+        this.stats.refused++; this.stats.refusedCodes[msg.code] = (this.stats.refusedCodes[msg.code] ?? 0) + 1;
+        if (msg.seq !== null) {
+          const was = this.pending.find((x) => x.seq === msg.seq);
+          this.pending = this.pending.filter((x) => x.seq !== msg.seq);
+          // a job that was not to be had, or no leaving for HQ (#60): back to the board (the page closed it when the player chose)
+          if (was?.a.k === 'toHQ') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
+          // only while the authority still has the rig at a board: a choice refused because an earlier one went through
+          // (a late board clicked while already driving) must never bring the board back over the road (#57)
+          if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard && this.authorityMode === 'board' && !this.choosing()) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
+          // a patrol control the authority refused (#61): say why; the lights and siren keep showing its state
+          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
+          // a shift the desk would not start or end: say why, and show the desk again (#60)
+          if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
+            this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
+            if (this.lastDesk && this.driver.pstate === 'hq') this.driver.events.push(this.lastDesk);
           }
-          break;
-        case 'bye': this.closed = msg.why; break;
-        case 'welcome': break;
-      }
+        }
+        break;
+      case 'bye': this.closed = msg.why; break;
+      case 'welcome': break;
     }
   }
 
@@ -307,6 +318,8 @@ export class NetClient {
   private absorb(snap: Snap, bytes: number, newest = true, at = this.now()) {
     this.stats.snaps++; this.stats.bytes += bytes; this.stats.maxSnapBytes = Math.max(this.stats.maxSnapBytes, bytes);
     this.snapMode = snap.me.st.mode;
+    // sent only when it changes, like the route: kept even from a snapshot skipped over
+    if (snap.market) this.market = snap.market;
     for (const e of snap.ev) { const s = this.event(e); if (s) this.driver.events.push(s); }
     // what a ship looks like is sent once, when it first comes into view: keep it even from a snapshot skipped over
     for (const m of snap.meta) this.meta.set(m[0], m);
