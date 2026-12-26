@@ -32,6 +32,8 @@ export interface SeatState {
   waypoint: [number, number] | null;
   odo: number;
   epoch: number;
+  /** underworld standing as last settled (#63); absent in a seat kept before it, which the career then supplies */
+  underworld?: number | null;
   /**
    * on a police shift (#60): the department vehicle issued, and the truck's tank as it was parked at HQ. Absent in a
    * seat kept before #60, which reads as off duty. Committed with the `role` outcome that changed it.
@@ -64,19 +66,25 @@ export type Outcome = (
   | {
       t: 'accept'; key: string; eventId: string; tick: number;
       /** a freight contract (#57) names its commodity and whole units; `cargo` is what the board called the load */
-      contract: { id: string; from: string; to: string; cargo: string; pay: number; targetSeconds: number; commodity?: string; quantity?: number };
+      contract: { id: string; from: string; to: string; cargo: string; pay: number; targetSeconds: number; commodity?: string; quantity?: number;
+        /** illegal work (#63): `cargo` is what is aboard */
+        illegal?: true };
     }
   | {
       t: 'money'; key: string; eventId: string; tick: number; amount: number;
       reason: 'delivery' | 'fine' | 'fare' | 'services';
       /** delivery: the contract it settles */
       contractId: string | null;
+      /** underworld standing gained with it (#63), settled in the same event */
+      standing?: number;
     }
   | {
       /** a contract ended without delivery (#57): its status moves on, nothing is paid or charged */
       t: 'contract'; key: string; eventId: string; tick: number; contractId: string;
       to: 'cancelled' | 'failed';
       reason: string;
+      /** underworld standing lost with it (#63), as a negative number, settled in the same event */
+      standing?: number;
     }
   | {
       /** a career change at the Police HQ desk (#60): a shift started in department vehicle `vehicle`, or ended */

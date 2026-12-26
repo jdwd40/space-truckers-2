@@ -41,7 +41,8 @@ export type Action =
   | { k: 'speed'; n: number }
   | { k: 'brake' }
   | { k: 'lane'; d: -1 | 1 }
-  | { k: 'accept'; job: string }
+  /** take a job on offer; `illegal` must be said for illegal work (#63), so that no client takes it unawares */
+  | { k: 'accept'; job: string; illegal?: true }
   /** give the current contract up (#57): before loading the goods are released, after it the load is written off */
   | { k: 'cancel' }
   | { k: 'quote'; ok: boolean }
@@ -120,7 +121,9 @@ function parseAction(a: unknown): Action | string {
     case 'speed': return extra(['n']) ?? (isInt(a.n, 1, 5) ? { k: 'speed', n: a.n } : 'speed n must be 1–5');
     case 'brake': return extra([]) ?? { k: 'brake' };
     case 'lane': return extra(['d']) ?? (a.d === -1 || a.d === 1 ? { k: 'lane', d: a.d } : 'lane d must be -1 or 1');
-    case 'accept': return extra(['job']) ?? (typeof a.job === 'string' && JOB_ID.test(a.job) ? { k: 'accept', job: a.job } : 'accept needs a job id');
+    case 'accept':
+      if (a.illegal !== undefined && a.illegal !== true) return 'accept illegal can only be true';
+      return extra(['job', 'illegal']) ?? (typeof a.job === 'string' && JOB_ID.test(a.job) ? { k: 'accept', job: a.job, ...(a.illegal && { illegal: true as const }) } : 'accept needs a job id');
     case 'cancel': return extra([]) ?? { k: 'cancel' };
     case 'quote': return extra(['ok']) ?? (typeof a.ok === 'boolean' ? { k: 'quote', ok: a.ok } : 'quote ok must be true or false');
     case 'waypoint': return extra(['x', 'y']) ?? (isNum(a.x, -1e6, 1e6) && isNum(a.y, -1e6, 1e6) ? { k: 'waypoint', x: a.x, y: a.y } : 'waypoint needs x and y');
@@ -221,9 +224,14 @@ export interface SelfRec {
   duty: string | null;
   /** the HQ desk has been seen on this visit and the rig is leaving it */
   hqDone: boolean;
+  /** the driver's own underworld standing (#63): on joining, then only in the snapshot after it changed */
+  underworld?: UnderworldRec;
   /** the backup this officer has asked for (#62): absent or null with no call open */
   backup?: BackupRec | null;
 }
+
+/** a driver's standing with the underworld, and the contacts who deal with them: told to nobody else */
+export interface UnderworldRec { standing: number; contacts: { id: string; name: string; station: string }[] }
 
 
 /** an incident on the road, as every driver sees it */
@@ -240,7 +248,8 @@ export type EvWire =
   | { kind: 'hintHide' }
   | { kind: 'sfx'; name: string }
   | { kind: 'shake'; dur: number; amount: number }
-  | { kind: 'board'; station: string; jobs: unknown[]; result: unknown }
+  /** `illegal`: the illegal work this driver may take here (#63), marked as such and apart from `jobs`; absent if none */
+  | { kind: 'board'; station: string; jobs: unknown[]; illegal?: unknown[]; result: unknown }
   | { kind: 'police'; reason: string; fine: number }
   | { kind: 'repairQuote'; quote: unknown }
   | { kind: 'hqDesk'; desk: HQDesk }
