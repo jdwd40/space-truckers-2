@@ -33,6 +33,8 @@ export interface PursuitView {
    * driver is away: nothing runs then but the search area, which goes on growing
    */
   wait: string | null;
+  /** the suspect is away (their connection is lost): `area` and `seen` stay as they were, and the area goes on growing */
+  away?: boolean;
   /** the search area: a circle round the last confirmed sighting, in world units, `r` to the nearest 50. Null during the warning */
   area: { x: number; y: number; r: number } | null;
   /** the last confirmed sighting: how many whole seconds ago, and by what. Null during the warning */

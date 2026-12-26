@@ -651,6 +651,16 @@ describe('no way round it', () => {
     expect(P(w)).toBeUndefined();
     expect(last(w)).toMatchObject({ how: 'stopped', charge: 100 * last(w).p.level });
     expect(rec(w)).toMatchObject({ id: 1, state: 'stopped', officer: 'a1' });
+    // held by a queue ahead with the patrol car beside: that is not standing still by choice
+    const q = world();
+    wanted(q);
+    put(q.bob.driver, q.seg, q.B.s, 1, 0, 0); q.bob.driver.st.braking = true;
+    put(q.ada.driver, q.seg, q.B.s - 150, 2, 0, 0); q.ada.driver.st.braking = true;
+    const hold = q.a.stops.holdUp.bind(q.a.stops);
+    q.a.stops.holdUp = () => 'held up in a queue';
+    q.net.run(PURSUIT.standS + 10);
+    expect(P(q)).toMatchObject({ state: 'wanted' });
+    q.a.stops.holdUp = hold;
     // with no patrol car beside they could stand there as long as they liked
     const x = world();
     wanted(x);
@@ -671,7 +681,7 @@ describe('no way round it', () => {
     w.net.run(10);
     // within the grace period: the officer is told, and the circle has grown where it was
     expect(P(w)).toMatchObject({ state: 'wanted', away: true, lost: false, seen });
-    expect(w.ca.pursuit[0]).toMatchObject({ state: 'wanted', wait: 'the driver is away', area: { x: seen.x, y: seen.y } });
+    expect(w.ca.pursuit[0]).toMatchObject({ state: 'wanted', away: true, wait: 'the driver is away', area: { x: seen.x, y: seen.y } });
     expect(w.ca.pursuit[0].area!.r).toBeGreaterThan(PURSUIT.areaR0 + 8 * SPEEDS[5] * PURSUIT.areaGrow);
     expect(pursuitLine(w.ca.pursuit[0])).toMatch(/the driver is away/);
     const under = () => (w.a as unknown as { underStop(key: string): boolean }).underStop('b1');
@@ -687,6 +697,7 @@ describe('no way round it', () => {
     w.net.run(1);
     expect(cb.pursuit).toMatchObject([{ role: 'suspect', state: 'wanted', wait: null, area: { x: seen.x, y: seen.y, r: PURSUIT.areaR0 }, seen: { ageS: 0, by: 'patrol' } }]);
     expect(w.ca.pursuit).toMatchObject([{ role: 'officer', state: 'wanted', wait: null, ship: w.B.id }]);
+    expect(w.ca.pursuit[0].away).toBeUndefined();
     // with the officer gone on meanwhile they come back into a circle at its widest, where they were last seen
     const x = world({ graceSeconds: 20 });
     wanted(x);

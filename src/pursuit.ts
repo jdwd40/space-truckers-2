@@ -314,7 +314,8 @@ export class Pursuits implements WorldSystem {
     }
     this.rate(p, null);
     // standing still with a patrol car beside, in a running lane too: stopped, so nobody sits there wanted for good
-    p.standMs = v.isPlayer && beside && v.v <= PURSUIT.rest ? (p.standMs ?? 0) + ms : 0;
+    // (not while a queue ahead holds them: that is no choice of theirs)
+    p.standMs = v.isPlayer && beside && v.v <= PURSUIT.rest && !this.world.stops.holdUp(v) ? (p.standMs ?? 0) + ms : 0;
     if (p.standMs >= PURSUIT.standS * 1000) return this.finish(p, 'stopped');
 
     // ----- the search area -----
@@ -426,6 +427,7 @@ export class Pursuits implements WorldSystem {
         id: p.id, role, state: e ? 'ended' : p.state, level: p.level, why: p.why, raised: p.raised,
         leftS: !e && p.state === 'warning' ? Math.max(0, Math.ceil(p.warnLeftMs / 1000)) : 0,
         wait: e ? null : p.away ? 'the driver is away' : p.state === 'warning' && p.waiting ? p.note : null,
+        ...(p.away && !e ? { away: true } : {}),
         area: p.seen && !e ? { x: p.seen.x, y: p.seen.y, r: Math.round(this.radius(p) / 50) * 50 } : null,
         seen: p.seen && !e ? { ageS: Math.floor(p.seen.ageMs / 1000), by: p.seen.by } : null,
         outS: e ? 0 : Math.floor(p.outMs / 1000), needS: PURSUIT.outS,
