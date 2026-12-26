@@ -13,7 +13,7 @@ Support is the help a pursuit (`docs/pursuit.md`) gets once the driver is wanted
 | 3 | 2 |
 | 4, 5 | 3 |
 
-- Each unit is taken once, from the roster's free units that can be there within 240 s. It is sent to the last sighting with its siren on and at the roster's haste, and sent on to each newer sighting, at most every 3 s. Where it was sent with nothing newer, it drives on along the road. A unit that leaves the road (its way led through a station, or it was caught in a crash) is off the pursuit and another is taken in its place, as for a backup call.
+- Each unit is taken once, from the roster's free units that can be there within 240 s. It is sent to the last sighting with its siren on and at the roster's haste, and sent on to each newer sighting, at most every 3 s. Where it was sent with nothing newer, it drives on along the road. A unit whose way leads through a station is out of sight there for a moment and still on the pursuit when it comes out. One caught in a crash is off it, and another is taken in its place.
 - A unit sees the suspect as any patrol car does (`PURSUIT.sightR`), which keeps the search circle on them. That is all it does to a human: units never order, stop or arrest one. An AI suspect gives up near a unit by its temper, as near any patrol car.
 - A unit with an incident, a backup call or a stop is never taken, and none is taken off a pursuit for anything else. An accident that happens meanwhile gets its police as before: a free unit in reach, or else a crew brought in.
 - When the pursuit ends, every unit goes back to its beat.

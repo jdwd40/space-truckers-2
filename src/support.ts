@@ -52,6 +52,8 @@ export interface Roadblock {
 interface Immob { by: string; holdMs: number; endMs: number; v0: number; nearMs: number }
 interface Help {
   units: string[]; tryMs: number; sentMs: number;
+  /** where the units were last sent: the latest sighting */
+  goal: { seg: Seg; s: number } | null;
   block: Roadblock | null;
   immob: Immob | null; immobUsed: boolean;
   was: { seg: Seg; s: number } | null;
@@ -85,7 +87,7 @@ export class Support implements WorldSystem {
 
   private of(id: number): Help {
     let h = this.help.get(id);
-    if (!h) this.help.set(id, (h = { units: [], tryMs: 0, sentMs: 0, block: null, immob: null, immobUsed: false, was: null }));
+    if (!h) this.help.set(id, (h = { units: [], tryMs: 0, sentMs: 0, goal: null, block: null, immob: null, immobUsed: false, was: null }));
     return h;
   }
 
@@ -116,19 +118,22 @@ export class Support implements WorldSystem {
     // (never fewer once sent: the level only rises)
     if (h.units.length < want && now >= h.tryMs) {
       h.tryMs = now + SUPPORT.tryS * 1000;
-      const id = patrols.take({ seg: v.seg, s: v.s }, h.units);
+      h.goal ??= { seg: v.seg, s: v.s };
+      const id = patrols.take(h.goal, h.units);
       if (id) { h.units.push(id); this.stats.unitsTaken++; }
     }
     // a newer sighting: every unit is sent on to it
     const fresh = !!p.seen && p.seen.ageMs < 1000;
     if (fresh && now - h.sentMs >= SUPPORT.retargetS * 1000) {
-      h.sentMs = now;
-      for (const id of h.units) patrols.retarget(id, { seg: v.seg, s: v.s });
+      h.sentMs = now; h.goal = { seg: v.seg, s: v.s };
+      for (const id of h.units) patrols.retarget(id, h.goal);
     }
-    // where it was sent and nothing newer: on along the road rather than standing in it
     for (const id of h.units) {
       const u = patrols.vehOf(id), t = u?.target;
+      // where it was sent and nothing newer: on along the road rather than standing in it
       if (u && t && u.seg === t.seg && Math.abs(u.s - t.s) < SUPPORT.reached) patrols.retarget(id, null);
+      // back on the road out of a station it had to pass through: after the suspect again, by the last sighting
+      else if (u && !u.siren && h.goal) patrols.retarget(id, h.goal);
     }
   }
 

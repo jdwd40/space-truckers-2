@@ -92,15 +92,17 @@ describe('AI units on a pursuit', () => {
     expect(seen[0].length).toBeGreaterThanOrEqual(1);
     expect(seen[2].length).toBeGreaterThan(seen[0].length);
     expect(new Set(seen[2]).size).toBe(seen[2].length);
-    // (a unit whose way led through a station is out of sight there and is replaced, as for a backup call)
-    expect(w.a.support.stats.unitsTaken).toBeGreaterThanOrEqual(seen[2].length);
+    for (const [i, s] of seen.entries()) if (i) expect(s.slice(0, seen[i - 1].length)).toEqual(seen[i - 1]);
+    // (one whose way leads through a station is out of sight there for a moment, and still on it)
+    expect(w.a.support.stats.unitsTaken).toBe(seen[2].length);
     if (busy) expect(seen[2]).not.toContain(busy.id);
     // each is a roster ship with its siren on, making for where the suspect was last seen: on their carriageway
     const road = new Set(w.a.sim.net.carriageway(w.B.seg));
     for (const u of seen[2]) {
-      const v = w.a.patrols.vehOf(u)!;
-      expect(v).toMatchObject({ siren: true, type: 'police' });
+      const v = w.a.patrols.vehOf(u);
       expect(units(w).find((x) => x.id === u)!.task).toBe('pursuit');
+      if (!v) continue;
+      expect(v).toMatchObject({ siren: true, type: 'police' });
       if (v.target) expect(road.has(v.target.seg)).toBe(true);
     }
     // a unit on the pursuit is not free for anything else: the roster counts it as busy

@@ -326,8 +326,9 @@ export class Patrols implements WorldSystem, Responders {
   step(ms: number): void {
     const now = this.nowMs();
     for (const u of this.units) {
-      // (a pursuit unit that has left the road, crashed or been stopped for good is no longer on it)
-      if (u.task === 'pursuit' && (!u.veh || u.veh.dead || u.veh.state !== 'drive')) u.task = 'patrol';
+      // (a pursuit unit caught in a crash or stopped for good is no longer on it; one whose way leads through a station
+      // is out of sight there for a moment and still on it when it comes out)
+      if (u.task === 'pursuit' && u.veh && !u.veh.dead && u.veh.state !== 'drive') u.task = 'patrol';
       if (u.phase !== 'road') continue;
       if (u.veh) {
         if (u.veh.dead) this.offRoad(u, now);
@@ -480,13 +481,16 @@ export class Patrols implements WorldSystem, Responders {
     this.world.traffic.reroute(v);
     return u.id;
   }
-  /** whether the unit `id` is still on the pursuit it was taken for */
-  holds(id: string): boolean { const u = this.units.find((x) => x.id === id); return !!u && u.task === 'pursuit' && !!u.veh && !u.veh.dead; }
-  /** send a pursuit unit somewhere else; `goal` null lets it drive on the way it is going. False when it is no longer on the pursuit */
+  /** whether the unit `id` is still on the pursuit it was taken for (it may be out of sight at a station for a moment) */
+  holds(id: string): boolean { const u = this.units.find((x) => x.id === id); return !!u && u.task === 'pursuit'; }
+  /**
+   * Send a pursuit unit somewhere else; `goal` null lets it drive on the way it is going. False when it is no longer on
+   * the pursuit, or has no ship on the road just now
+   */
   retarget(id: string, goal: Goal | null): boolean {
-    if (!this.holds(id)) return false;
-    const v = this.units.find((x) => x.id === id)!.veh!;
-    v.target = goal;
+    const v = this.holds(id) ? this.units.find((x) => x.id === id)!.veh : null;
+    if (!v || v.dead) return false;
+    v.target = goal; v.siren = true; v.haste = PATROL_AI.haste;
     this.world.traffic.reroute(v);
     return true;
   }
