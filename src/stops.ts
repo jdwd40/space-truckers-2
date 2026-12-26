@@ -65,6 +65,8 @@ export const STOP = {
   passV: 60,
   /** told to follow, a driver slower than this while the patrol car pulls away has dropped back */
   followMin: 100,
+  /** places offered for the officer to choose from start this many seconds of the ship's travel beyond its braking room */
+  offerS: 5,
   /** how long a stop that has ended is still shown to both parties */
   shownS: 6,
 } as const;
@@ -230,7 +232,8 @@ export class Stops implements WorldSystem {
     const o = this.world.officers().find((x) => x.key === officerKey), t = this.world.traffic.vs.find((v) => v.id === shipId && !v.dead);
     this.offered.delete(officerKey);
     if (!o || !o.road || !t || t === o.veh || this.unfit(o.veh, t)) return [];
-    const places = this.places(t);
+    // (with time for the officer to look and tap: a place that starts just beyond the braking room is gone a moment later)
+    const places = this.places(t, STOP.offerS * t.v);
     this.offered.set(officerKey, { ship: shipId, places });
     return places;
   }
@@ -274,8 +277,8 @@ export class Stops implements WorldSystem {
   }
 
   /** up to three safe places ahead of `v` on its carriageway: the next two shoulder stretches and the next lay-by */
-  places(v: Veh): StopPlace[] {
-    const out: StopPlace[] = [], first = this.brakeRoom(v);
+  places(v: Veh, beyond = 0): StopPlace[] {
+    const out: StopPlace[] = [], first = this.brakeRoom(v) + beyond;
     let layby: StopPlace | null = null, lastShoulder = -Infinity;
     // `off`: how far the start of `seg` is ahead of the ship
     for (let seg: Seg | null = v.seg, off = -v.s; seg && off < STOP.look; off += seg.len, seg = seg.next) {

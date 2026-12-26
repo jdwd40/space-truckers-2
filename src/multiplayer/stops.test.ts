@@ -642,7 +642,7 @@ describe('review corrections', () => {
     const shown = w.a.stops.options('a1', t.id);
     expect(shown.length).toBeGreaterThanOrEqual(2);
     // the ship drives on past the first place: the list an officer would be offered now begins further on
-    w.net.run(6, 1 / 30, tail(w, t));
+    w.net.run(12, 1 / 30, tail(w, t));
     const now = w.a.stops.places(t);
     expect(now[0].s0).toBeGreaterThan(shown[0].s0);
     // tapping the second place shown is an order for that place
@@ -663,6 +663,26 @@ describe('review corrections', () => {
     expect(w.a.stops.options('a1', t.id).length).toBeGreaterThan(0);
     expect(w.a.stops.order('a1', u.id, 'place', 0)).toMatch(/ask for the stopping places again/);
   }, 120_000);
+
+  it('the first place offered can still be ordered three seconds after the list was sent, at any speed', () => {
+    for (const speed of [120, 200, 300]) {
+      const w = world();
+      const t = target(w, { personality: 'experienced' });
+      t.v = speed; t.vDes = speed;
+      put(w.ada.driver, w.seg, t.s - 250, 1, speed, speed > 250 ? 5 : speed > 150 ? 3 : 2); w.ada.driver.veh.beacons = true;
+      w.net.run(1, 1 / 30, tail(w, t));
+      w.ca.driver.events.length = 0;
+      w.ca.control({ k: 'stopPlaces', ship: t.id });
+      w.net.run(0.4, 1 / 30, tail(w, t));
+      const ev = w.ca.driver.events.find((e) => (e as { kind: string }).kind === 'stopPlaces') as unknown as { places: { kind: string; dist: number }[] };
+      expect(ev.places.length, `speed ${speed}`).toBeGreaterThan(0);
+      w.net.run(3, 1 / 30, tail(w, t));
+      expect(send(w, w.ca, { k: 'stop', ship: t.id, dir: 'place', place: 0 }), `speed ${speed}: ${refusal(w.ca)}`).toBe(true);
+      expect(rec(w)).toMatchObject({ dir: 'place', state: 'ordered' });
+      // the nearest safe place may still be as close as the braking room allows
+      expect(w.a.stops.places(t)[0].s0).toBeLessThanOrEqual(rec(w).place!.s0);
+    }
+  }, 180_000);
 
   it('Follow Me: a driver who stops close behind the parked patrol car is stopped, at any gap', () => {
     for (const gap of [40, 120, 320]) {
@@ -695,7 +715,8 @@ describe('review corrections', () => {
         const shown = w.a.stops.options('a1', w.B.id);
         expect(send(w, w.ca, dir === 'place' ? { k: 'stop', ship: w.B.id, dir, place: 0 } : { k: 'stop', ship: w.B.id, dir })).toBe(true);
         const place = rec(w).place!;
-        expect(place).toMatchObject({ kind: 'shoulder', s0: shown[0].s0 });
+        expect(place.kind).toBe('shoulder');
+        if (dir === 'place') expect(place.s0).toBe(shown[0].s0);
         // the officer parks on the shoulder, in the stopping place or right by where the driver will stand
         const at = where.startsWith('short') ? place.s0 - 180 : place.s0 + 250;
         const officerS = where.endsWith('ahead') ? at + 90 : at - w.B.totLen - 60;
