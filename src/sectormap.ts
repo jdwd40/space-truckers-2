@@ -12,6 +12,7 @@ import { toast } from './state';
 import { sfx } from './audio';
 import { RoutePanel } from './routepanel';
 import { IntelMap } from './intelmap';
+import { CallMap } from './callmap';
 import { FONT, strokeRoute, markRouteEnd } from './render';
 
 const BG = 0x070c22;
@@ -107,7 +108,9 @@ export class SectorMapScene extends Phaser.Scene {
   inspector!: MapInspector;
   /** an on-duty officer's sightings (#65) */
   intel!: IntelMap;
-  private barSightings = -1;
+  /** and the dispatch calls they are shown (#71) */
+  calls!: CallMap;
+  private barSightings = -1; private barCalls = -1;
   /** the route card (#55) */
   routePanel!: RoutePanel;
   /** called after the map is laid out for the screen (on open and resize), to rebuild chrome panels */
@@ -215,6 +218,7 @@ export class SectorMapScene extends Phaser.Scene {
       return true;
     });
     this.intel = new IntelMap(this);
+    this.calls = new CallMap(this);
     this.routePanel = new RoutePanel(this);
     this.input.addPointer(1);
     this.input.mouse?.disableContextMenu();
@@ -265,7 +269,7 @@ export class SectorMapScene extends Phaser.Scene {
     const px = 1 / v.zoom;
     const close = v.zoom >= LANES_ZOOM;
     if (close || !this.baseZoom || Math.abs(v.zoom / this.baseZoom - 1) > 0.04) { this.drawBase(px, close); this.baseZoom = v.zoom; }
-    if (this.barWaypoint !== !!this.world.waypoint || this.barSightings !== this.sightings) this.buildChrome();
+    if (this.barWaypoint !== !!this.world.waypoint || this.barSightings !== this.sightings || this.barCalls !== (this.calls?.rec?.calls.length ?? -1)) this.buildChrome();
     this.over.clear();
     for (const o of this.overlays) o(this.over, v, px);
     const p = this.world.player;
@@ -390,19 +394,26 @@ export class SectorMapScene extends Phaser.Scene {
     c.add(g);
     const txt = (x: number, y: number, s: string, size: number, color: string, ox = 0) =>
       this.add.text(x, y, s, { fontFamily: FONT, fontSize: `${Math.round(size * u)}px`, fontStyle: 'bold', color }).setOrigin(ox, 0.5).setResolution(Math.min(2, window.devicePixelRatio || 1));
-    // an officer's title is the button that goes through the sightings, one card after another
-    const seen = this.barSightings = this.sightings;
-    const title = txt((seen > 0 ? 24 : 18) * u, h / 2, seen < 0 ? 'SECTOR MAP' : seen ? `Sightings: ${seen}  ›` : 'No sightings', seen < 0 ? 22 : 17, '#ffffff'); c.add(title);
-    if (seen > 0) {
-      const tw = title.width + 24 * u, sg = this.add.graphics();
-      sg.fillStyle(0x4a3a10, 0.95); sg.fillRoundedRect(12 * u, (h - 40 * u) / 2, tw, 40 * u, 9 * u);
-      sg.lineStyle(2 * u, 0xffc23c, 1); sg.strokeRoundedRect(12 * u, (h - 40 * u) / 2, tw, 40 * u, 9 * u);
-      c.addAt(sg, 1);
-      const sz = this.add.zone(12 * u + tw / 2, 0, tw, Math.max(44, h)).setOrigin(0.5, 0).setInteractive();
-      sz.on('pointerdown', (_p: unknown, _x: unknown, _y: unknown, ev: Phaser.Types.Input.EventData) => { ev?.stopPropagation?.(); this.intel.next(); });
-      c.add(sz);
+    // an officer has two buttons in the title's place: the dispatch calls (#71), and the sightings, one card after another
+    const seen = this.barSightings = this.sightings, calls = this.barCalls = this.calls?.rec?.calls.length ?? -1, narrow = W < 640;
+    let left = 12 * u;
+    const chip = (label: string, live: boolean, fill: number, edge: number, press: () => void) => {
+      const t = txt(left + (live ? 12 * u : 6 * u), h / 2, label, 17, live ? '#ffffff' : '#a9b4d0'), tw = Math.max(44, t.width + 24 * u);
+      if (live) {
+        const sg = this.add.graphics();
+        sg.fillStyle(fill, 0.95); sg.fillRoundedRect(left, (h - 40 * u) / 2, tw, 40 * u, 9 * u);
+        sg.lineStyle(2 * u, edge, 1); sg.strokeRoundedRect(left, (h - 40 * u) / 2, tw, 40 * u, 9 * u);
+        const sz = this.add.zone(left + tw / 2, 0, tw, Math.max(44, h)).setOrigin(0.5, 0).setInteractive();
+        sz.on('pointerdown', (_p: unknown, _x: unknown, _y: unknown, ev: Phaser.Types.Input.EventData) => { ev?.stopPropagation?.(); press(); });
+        c.add([sg, sz]);
+      }
+      c.add(t); left += (live ? tw : t.width + 6 * u) + 6 * u;
+    };
+    if (seen < 0) { const t = txt(18 * u, h / 2, 'SECTOR MAP', 22, '#ffffff'); c.add(t); left = t.x + t.width; }
+    else {
+      if (calls >= 0) chip(narrow ? `Calls ${calls}` : calls ? `Calls: ${calls}  (J)` : 'No calls', calls > 0, 0x12405a, 0x5ad8ff, () => this.calls.list());
+      chip(narrow ? `Seen ${seen}` : seen ? `Sightings: ${seen}  ›` : 'No sightings', seen > 0, 0x4a3a10, 0xffc23c, () => this.intel.next());
     }
-    const narrow = W < 640;
     const bw = 104 * u, bh = 40 * u, bx = W - bw / 2 - 12 * u, by = h / 2;
     const bg = this.add.graphics();
     bg.fillStyle(0x5a1f28, 0.95); bg.fillRoundedRect(bx - bw / 2, by - bh / 2, bw, bh, 9 * u);
@@ -415,18 +426,19 @@ export class SectorMapScene extends Phaser.Scene {
     // while a waypoint is set, a button beside Close removes it
     this.barWaypoint = !!this.world.waypoint;
     if (this.barWaypoint) {
-      const ww = 132 * u, wx = bx - bw / 2 - 10 * u - ww / 2;
+      // (beside an officer's two buttons on a phone it is narrower)
+      const tight = narrow && seen >= 0, ww = tight ? 80 : 132 * u, wx = bx - bw / 2 - 10 * u - ww / 2;
       const wg = this.add.graphics();
       wg.fillStyle(0x4a1f4a, 0.95); wg.fillRoundedRect(wx - ww / 2, by - bh / 2, ww, bh, 9 * u);
       wg.lineStyle(2 * u, 0xff4fd8, 1); wg.strokeRoundedRect(wx - ww / 2, by - bh / 2, ww, bh, 9 * u);
-      c.add(wg); c.add(txt(wx, by, '✕ Waypoint', 17, '#ffffff', 0.5));
+      c.add(wg); const wt = txt(wx, by, '✕ Waypoint', 17, '#ffffff', 0.5); if (tight) wt.setFontSize(11); c.add(wt);
       const wz = this.add.zone(wx, by, ww, bh).setInteractive();
       wz.on('pointerdown', (_p: unknown, _x: unknown, _y: unknown, ev: Phaser.Types.Input.EventData) => { ev?.stopPropagation?.(); this.removeWaypoint(); });
       c.add(wz);
     }
     // the controls hint goes between the title and the buttons, shortened (or left out) to fit
     if (narrow) return;
-    const x0 = title.x + title.width + 20 * u, x1 = bx - bw / 2 - (this.barWaypoint ? 152 * u : 0) - 20 * u;
+    const x0 = left + 20 * u, x1 = bx - bw / 2 - (this.barWaypoint ? 152 * u : 0) - 20 * u;
     for (const hint of ['Drag to pan · wheel to zoom · C next colony · hold a road for a waypoint · M to close', 'Drag to pan · wheel to zoom · hold or right-click a road for a waypoint · M to close', 'C next colony · hold a road for a waypoint', 'Hold or right-click a road for a waypoint']) {
       const t = txt((x0 + x1) / 2, h / 2, hint, 14, '#8fa6d8', 0.5);
       if (t.width <= x1 - x0) { c.add(t); break; }

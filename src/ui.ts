@@ -7,6 +7,7 @@ import { ANSWER_MS, CHECK_KEY, INTEL_KEY, NEWS_MS, answerLines, descText } from 
 import { END_GUARD_MS, FOLLOW_KEY, NEXT_SHIP_KEY, PLACE_KEYS, SHIP_CHOICES, STOP_KEY, choiceGrid, openStop, placeFace, shipChoiceLayout, shipName, stopCard, stopCardLayout, type ShipChoice } from './stopview';
 import { INSPECT_CHOICES, INSPECT_KEY, arrestAsk, arrestCost, choiceFace, choiceLive, driverCard, pagesOf, recordCard, recordLayout, takeOverCard, type InspectChoice } from './inspectview';
 import type { OfficerInspection } from './sim/inspection';
+import { ASSIST_KEY, CALL_KEY, CALL_NEWS_MS, HANDBACK_KEY, canAssist, mineStrip, newsStrip, sceneCard, waitingStrip, type SceneButton } from './callview';
 import { LOOKUP, type Registration } from './sim/sightings';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
 import Phaser from 'phaser';
@@ -181,9 +182,9 @@ export class UIScene extends Phaser.Scene {
       const a = patrolKey(k, this.world, this.patrolWait, this.time.now);
       if (a) { this.patrol(a); return; }
       if (k === LIGHTS_KEY || k === SIREN_KEY) return;
-      if (this.inspectKey(k, e.repeat) || this.shipKey(k, e.repeat)) return;
+      if (this.inspectKey(k, e.repeat) || this.shipKey(k, e.repeat) || this.callKey(k, e.repeat)) return;
       if (k === CHECK_KEY) { if (!e.repeat) this.checkShip(); return; }
-      if (k === INTEL_KEY) { this.openIntel(); return; }
+      if (k === INTEL_KEY) { this.openIntel(true); return; }
     }
     if (k >= '1' && k <= '5') bus.emit('speed', Number(k));
     else if (k === 'b' || k === ' ') bus.emit('brake');
@@ -658,7 +659,10 @@ export class UIScene extends Phaser.Scene {
     const take = !openStop(s) && !this.shipOpen && G.mode === 'drive' ? w.takeOver : null;
     // what the driver had before an arrest, to say on the depot's board what it cost
     if (s?.role === 'driver' && s.state === 'stopped') this.beforeArrest = { stop: s.id, money: G.money };
-    const card = take ? takeOverCard(take) : mine ? recordCard(mine, w.mp!.you.name, (id) => w.net.byId[id]?.name ?? id) : theirs ? driverCard(theirs) : v && stopCard(v);
+    const stop = take ? takeOverCard(take) : mine ? recordCard(mine, w.mp!.you.name, (id) => w.net.byId[id]?.name ?? id) : theirs ? driverCard(theirs) : v && stopCard(v);
+    // with no stop to show, an officer at the scene of their call has its card there (#71)
+    const own = !take && !s && !this.shipOpen && G.mode === 'drive' ? this.ownCall : null, scene = own && sceneCard(own.c, own.m), card = stop ?? scene;
+    this.sceneShown = !!scene;
     const key = card ? `${JSON.stringify(card)}:${this.page}:${this.checksOpen}` : '';
     if (this.last.stop === key && (!key || this.stopC?.active)) return;
     const was = this.stopState, now = s ? `${s.id}:${s.state}` : '';
@@ -670,7 +674,13 @@ export class UIScene extends Phaser.Scene {
     c.add(g);
     const words = [card.title, ...card.lines, card.clock].map((x, i, all) => this.txt(0, 0, x, 13, i === 0 ? '#ffffff' : i === all.length - 1 && card.clock ? '#ffe27a' : x.startsWith('EVIDENCE') ? '#ffd27a' : '#cfe6ff', i === 0 || (i === all.length - 1 && !!card.clock) || x.startsWith('EVIDENCE')).setFontSize(i === 0 ? size + 3 : size).setLineSpacing(1)).filter((x) => x.text || (x.destroy(), false));
     let shown = words, box: Rect, at: { x: number; y: number }, buttons: { q: Rect; label: string; run: () => void; end: boolean }[] = [];
-    if (mine) {
+    if (scene) {
+      const l = recordLayout(W, H, this.u, b, scene.buttons.length), high = () => words.reduce((h, x) => h + x.setWordWrapWidth(l.width).height + 3, scene.bar === null ? -3 : 6);
+      for (let px = size; high() > l.room && px > 10;) { px--; for (const x of words) x.setFontSize(px); }
+      box = l.box(high()); at = { x: box.x + 8, y: box.y + 8 };
+      const face: Record<SceneButton, string> = { assist: `Arrange recovery${keys ? `  ${ASSIST_KEY.toUpperCase()}` : ''}`, handback: `Hand back${keys ? `  ${HANDBACK_KEY.toUpperCase()}` : ''}` };
+      buttons = l.buttons(box).map((q, i) => ({ q, label: face[scene.buttons[i]], run: () => this.scenePress(scene.buttons[i]), end: false }));
+    } else if (mine) {
       // the record can be longer than its place: it turns a page at a time
       const measure = (n: number) => { const l = recordLayout(W, H, this.u, b, n), hs = words.map((x) => x.setWordWrapWidth(l.width).height); return { l, hs, pages: pagesOf(hs.slice(1), l.room - hs[0] - 3) }; };
       let m = measure(1); if (m.pages.length > 1) m = measure(2);
@@ -681,17 +691,59 @@ export class UIScene extends Phaser.Scene {
       const face = [{ label: `${this.checksOpen ? 'Close' : 'Checks'}${keys ? `  ${INSPECT_KEY.back.toUpperCase()}` : ''}`, run: () => this.inspectChoice('back') }, { label: `More ${page + 1}/${n}`, run: () => { sfx.click(); this.page = (page + 1) % n; } }];
       buttons = m.l.buttons(box).map((q, i) => ({ q, ...face[i], end: false }));
     } else {
-      const l = stopCardLayout(W, H, b, (width) => words.reduce((h, x) => h + x.setWordWrapWidth(width).height + 3, -3), !!card.button);
+      const l = stopCardLayout(W, H, b, (width) => words.reduce((h, x) => h + x.setWordWrapWidth(width).height + 3, -3), !!stop!.button);
       box = l.box; at = l.text;
-      if (l.button) buttons = [{ q: l.button, label: take && keys ? `${card.button}  ${INSPECT_KEY.handOver.toUpperCase()}` : card.button!, run: () => (take ? this.takeStop() : this.stopPress()), end: !take }];
+      if (l.button) buttons = [{ q: l.button, label: take && keys ? `${stop!.button}  ${INSPECT_KEY.handOver.toUpperCase()}` : stop!.button!, run: () => (take ? this.takeStop() : this.stopPress()), end: !take }];
     }
     g.fillStyle(PANEL, 1); g.fillRoundedRect(box.x, box.y, box.w, box.h, 12);
     g.lineStyle(3, card.tone, 1); g.strokeRoundedRect(box.x, box.y, box.w, box.h, 12);
     let y = at.y;
     for (const x of shown) { x.setPosition(at.x, y); y += x.height + 3; c.add(x); }
+    if (scene && scene.bar !== null) {
+      const bw = words[0].style.wordWrapWidth!; // (the number is in the words too)
+      g.fillStyle(0x2a3456, 1); g.fillRect(at.x, y + 1, bw, 5); g.fillStyle(0xffffff, 1); g.fillRect(at.x, y + 1, bw * scene.bar, 5);
+    }
     for (const o of buttons) { const q = o.q, e = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, o.label, 12, o.run, ...(o.end ? [0x5a1f28, 0xff6b6b] : [])); e.t.setFontSize(12).setAlign('center').setWordWrapWidth(q.w - 6); c.add(e.c); }
     this.root.add(c);
     if (this.arrestQ) this.root.bringToTop(this.arrestQ.box);
+  }
+
+  // ------------------------------------------------------------------ dispatch calls (#71)
+  /** this officer's own call, with what the list says of it */
+  private get ownCall() { const r = this.world.dispatch, m = r?.mine, c = m && r!.calls.find((x) => x.id === m.id); return c ? { c, m: m! } : null; }
+  /** the card of the officer's call has the sat-nav banner's place now */
+  private sceneShown = false;
+  private sceneAt = -Infinity;
+  private scenePress(b: SceneButton) {
+    const own = this.ownCall;
+    // (a second press must not reach the button that has taken this one's place)
+    if (!own || performance.now() - this.sceneAt < 700) return;
+    if (b === 'assist' && !canAssist(own.c, own.m)) { this.showToast(own.m.step, '#ffd27a', 3000); return; }
+    sfx.click(); this.sceneAt = performance.now();
+    this.world.callControl({ k: 'call', do: b });
+  }
+  /** the keys of a call; true when the key was one of them */
+  private callKey(k: string, repeat: boolean): boolean {
+    if (k === CALL_KEY) { if (!repeat) this.openCalls(); return true; }
+    if (!this.sceneShown || (k !== HANDBACK_KEY && !(k === ASSIST_KEY && this.ownCall?.c.type === 'stranded' && this.ownCall.m.stage === 'act'))) return false;
+    if (!repeat) this.scenePress(k === HANDBACK_KEY ? 'handback' : 'assist');
+    return true;
+  }
+  /** the map, on the officer's own call, or the one just told, or the list */
+  private openCalls(id = this.ownCall?.c.id ?? null) {
+    const w = this.world;
+    if (this.modal || !w.openSectorMap()) return;
+    if (id === null) w.sectorMap?.calls.list(); else w.sectorMap?.calls.show(id);
+  }
+  private callsSeen: Set<number> | null = null; private callNews: { id: number; at: number } | null = null;
+  /** the most urgent call that has come in since the last look, for a moment; not the ones there were when the shift began */
+  private newCall(now: number) {
+    const rec = this.world.dispatch;
+    if (!rec) { this.callsSeen = null; this.callNews = null; return null; }
+    const fresh = this.callsSeen ? rec.calls.filter((c) => !this.callsSeen!.has(c.id)) : [];
+    this.callsSeen = new Set(rec.calls.map((c) => c.id));
+    if (fresh.length) this.callNews = { id: fresh[0].id, at: now };
+    return this.callNews && !rec.mine && now - this.callNews.at < CALL_NEWS_MS ? rec.calls.find((c) => c.id === this.callNews!.id) ?? null : null;
   }
 
   // ------------------------------------------------------------------ registration checks and sightings (#65)
@@ -709,25 +761,32 @@ export class UIScene extends Phaser.Scene {
     w.intelControl({ k: 'lookup', ship: v.id });
   }
   /** the map, on the last answer while it shows, or else on the sightings */
-  private openIntel() {
-    const w = this.world, strip = this.strip();
+  private openIntel(key = false) {
+    const w = this.world, now = this.strip(), strip = key && typeof now?.open === 'object' ? null : now;
     if (strip?.open === 'ship') { this.openShip(); return; }
+    if (typeof strip?.open === 'object') { this.openCalls(strip.open.call); return; }
     if (this.modal || !w.openSectorMap()) return;
     if (strip?.open === 'answer') w.sectorMap?.intel.compare(); else if (strip) w.sectorMap?.intel.show(strip.open as number); else w.sectorMap?.intel.next();
   }
   private sightingsSeen = new Set<number>(); private news: { id: number; at: number } | null = null;
   /** what stands in the status line's place for a moment: the answer to a check, or a new sighting; tapped, it opens on the map */
-  private strip(): { ways: string[]; open: 'answer' | 'ship' | number; tone: number } | null {
+  private strip(): { ways: string[]; open: 'answer' | 'ship' | number | { call: number | null }; tone: number } | null {
     const w = this.world, now = performance.now(), list = (w.onPatrol && w.mp?.intel?.sightings) || [];
+    const call = this.newCall(now), own = this.ownCall;
     if (!w.onPatrol) { this.sightingsSeen.clear(); this.news = null; return null; }
     for (const s of list) if (!this.sightingsSeen.has(s.id)) { this.sightingsSeen.add(s.id); if (!this.news || s.id > this.news.id) this.news = { id: s.id, at: now }; }
     const more = this.patrolBtns.more ? ' ▸' : `  (${INTEL_KEY.toUpperCase()})`;
     if (w.checked && now - w.checked.at < ANSWER_MS) { const a = answerLines(w.checked.reg, list); return { ways: a.ship.map((x) => `${x}\n${a.fit}${more}`), open: 'answer', tone: 0xffffff }; }
+    const jump = this.patrolBtns.more ? ' ▸' : `  (${CALL_KEY.toUpperCase()})`, told = (text: string, id: number | null) => ({ ways: [text.replace('\n', `${jump}\n`)], open: { call: id }, tone: CYAN });
+    if (call) return told(newsStrip(call, w.callDistance(call)), call.id);
     const s = this.news && now - this.news.at < NEWS_MS ? list.find((x) => x.id === this.news!.id) : null;
+    if (!s && own && !this.sceneShown) return told(mineStrip(own.c, own.m, w.callDistance(own.c)), own.c.id);
     if (!s) {
       // on a phone, with nothing else to say there: the ship ahead, a tap away from its choices
       const v = this.patrolBtns.more && !w.backup && !openStop(w.stop) && !this.shipOpen ? w.checkTarget : null;
-      return v ? { ways: [`Ship ahead: ${shipName(v)} ▸\nCheck it or order a stop`], open: 'ship', tone: EDGE } : null;
+      if (v) return { ways: [`Ship ahead: ${shipName(v)} ▸\nCheck it or order a stop`], open: 'ship', tone: EDGE };
+      const n = own || w.backup ? 0 : w.dispatch?.calls.length ?? 0;
+      return n ? told(waitingStrip(n), null) : null;
     }
     const d = { ...s.desc, trailers: null };
     return { ways: [`New sighting ${s.id}${more}\n${descText(d)}`, `New sighting ${s.id}${more}\n${descText({ ...d, colour: null })}`], open: s.id, tone: 0xffc23c };
