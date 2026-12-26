@@ -99,7 +99,11 @@ const REFUSED: Partial<Record<Action['k'], 'plain' | 'rule'>> = {
   call: 'plain',
   // giving oneself up (#69)
   surrender: 'plain',
+  // pursuit support (#70)
+  support: 'plain',
 };
+
+const MERGE_WARN = 2200;
 
 export class NetClient {
   readonly sim: MirrorSim;
@@ -161,6 +165,8 @@ export class NetClient {
   dispatch: DispatchRec | null = null;
   /** this officer's duty statement (#72): of the shift under way or, with `endedMs`, the one just finished; null before any */
   statement: DutyRec | null = null;
+  /** police roadblocks standing now (#70): lane closures on this client's road, as the authority last reported them */
+  roadblocks: { kind: 'roadblock'; seg: Seg; s0: number; s1: number; lanes: number[]; open: number[]; dir: -1 | 1; sign: string }[] = [];
   /** pursuits (#69) as the authority last reported them: the driver's own as its suspect, an officer's every one that is on */
   pursuit: PursuitView[] = [];
   private stopShoulder = false;
@@ -381,6 +387,7 @@ export class NetClient {
     this.snapMode = snap.me.st.mode;
     // sent only when it changes, like the route: kept even from a snapshot skipped over
     if (snap.market) this.market = snap.market;
+    if (snap.blocks) this.setRoadblocks(snap.blocks);
     if (snap.me.underworld) this.underworld = snap.me.underworld;
     if (snap.me.intel) this.intel = snap.me.intel;
     if (!snap.me.duty) this.intel = null;
@@ -445,6 +452,20 @@ export class NetClient {
 
   // ------------------------------------------------------------------ the own rig
 
+  /** put the roadblocks on this client's road as lane closures, in place of the ones it had */
+  private setRoadblocks(list: [number, number, number, number[]][]): void {
+    for (const b of this.roadblocks) b.seg.blocks = b.seg.blocks.filter((k) => k.inc !== b);
+    this.roadblocks = [];
+    for (const [si, s0, s1, lanes] of list) {
+      const seg = this.sim.net.segs[si];
+      if (!seg) continue;
+      const open = Array.from({ length: seg.lanes }, (_, i) => i).filter((l) => !lanes.includes(l)), dir = (open[0] ?? 0) < (lanes[0] ?? 0) ? -1 : 1;
+      const b = { kind: 'roadblock' as const, seg, s0, s1, lanes: [...lanes], open, dir: dir as -1 | 1, sign: `Police roadblock · keep ${dir < 0 ? 'left' : 'right'}` };
+      for (const lane of lanes) seg.blocks.push({ lane, s0, s1, inc: b, warn: MERGE_WARN });
+      this.roadblocks.push(b);
+    }
+  }
+
   private applySelf(me: SelfRec, ta: number, dT: number) {
     const d = this.driver, st = d.st, p = d.veh, net = this.sim.net;
     // the controls are the client's until the authority has seen every one it was sent
@@ -469,6 +490,8 @@ export class NetClient {
     const ordered = (!!stop && stop.role === 'driver' && (stop.state === 'ordered' || stop.state === 'complying' || stop.state === 'stopped'))
       || this.pursuit.some((p) => p.role === 'suspect' && p.state !== 'ended');
     if (ordered || this.stopShoulder) d.veh.goShoulder = ordered;
+    // the immobiliser's hold on this driver's own ship (#70)
+    d.capV = this.pursuit.find((p) => p.role === 'suspect' && p.state === 'wanted')?.support?.cap ?? null;
     this.stopShoulder = ordered;
     this.stop = stop;
     this.takeOver = me.takeOver ?? null;

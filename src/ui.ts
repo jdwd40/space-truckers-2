@@ -1,13 +1,15 @@
 import { boardLayout } from './boardlayout';
 import { CARD_EXTRA, MARK, REVIEW, TAKE_DELAY, cardLine, listLayout, mayTake, reviewLayout, reviewLines, riskText, sourceText, standingLine, standingNews, stripText } from './shadyview';
-import { GIVE_UP_KEY, GIVE_YES_KEY, giveRow, giveTextWidth, giveUpBox, giveUpLines } from './giveup';
+import { giveBarred, GIVE_UP_KEY, GIVE_YES_KEY, giveRow, giveTextWidth, giveUpBox, giveUpLines } from './giveup';
 import type { UnderworldRec } from './multiplayer/protocol';
 import { backupButton, backupLine } from './sim/backup';
 import { ANSWER_MS, CHECK_KEY, INTEL_KEY, NEWS_MS, answerLines, descText } from './intelview';
 import { END_GUARD_MS, FOLLOW_KEY, NEXT_SHIP_KEY, PLACE_KEYS, SHIP_CHOICES, STOP_KEY, choiceGrid, openStop, placeFace, shipChoiceLayout, shipName, stopCard, stopCardLayout, type ShipChoice, cardWords } from './stopview';
 import { INSPECT_CHOICES, INSPECT_KEY, arrestAsk, arrestCost, choiceFace, choiceLive, driverCard, pagesOf, recordCard, recordLayout, takeOverCard, type InspectChoice } from './inspectview';
 import type { OfficerInspection } from './sim/inspection';
-import { SURRENDER_KEY, endedStrip, ownPursuit, ownWarning, pursuitStrip, suspectCard, wantedList, warningCard } from './pursuitview';
+import { SURRENDER_KEY, endedFor, endedStrip, ownPursuit, ownWarning, pursuitStrip, suspectCard, wantedList, warningCard, chaseCard, pursuitNear, type PursuitCard } from './pursuitview';
+import { SUPPORT_KEY, SUPPORT_W, blockPassed, supportFace } from './supportview';
+import { SUPPORT_DOS, type PursuitView, type SupportDo } from './sim/pursuit';
 import { ASSIST_KEY, CALL_KEY, CALL_NEWS_MS, HANDBACK_KEY, canAssist, mineStrip, newsStrip, sceneCard, waitingStrip, type SceneButton } from './callview';
 import { LOOKUP, type Registration } from './sim/sightings';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
@@ -41,6 +43,9 @@ const TONE_EDGE: Record<GuidanceTone, number> = { calm: CYAN, prepare: CYAN, urg
 const BOARD_KEY_DELAY = 600;
 
 type Btn = { c: Phaser.GameObjects.Container; g: Phaser.GameObjects.Graphics; t: Phaser.GameObjects.Text; w: number; h: number; draw: (fill: number, stroke: number, alpha?: number) => void };
+
+/** a button on the card in the sat-nav banner's place */
+interface CardAct { label: string; live: boolean; run: () => void }
 
 export class UIScene extends Phaser.Scene {
   world!: WorldScene;
@@ -203,7 +208,7 @@ export class UIScene extends Phaser.Scene {
       const a = patrolKey(k, this.world, this.patrolWait, this.time.now);
       if (a) { this.patrol(a); return; }
       if (k === LIGHTS_KEY || k === SIREN_KEY) return;
-      if (this.inspectKey(k, e.repeat) || this.shipKey(k, e.repeat) || this.callKey(k, e.repeat)) return;
+      if (this.inspectKey(k, e.repeat) || this.shipKey(k, e.repeat) || this.callKey(k, e.repeat) || this.supportKey(k, e.repeat)) return;
       if (k === CHECK_KEY) { if (!e.repeat) this.checkShip(); return; }
       if (k === INTEL_KEY) { this.openIntel(true); return; }
       if (k === DUTY_KEY) { if (!e.repeat) this.openSheet(); return; }
@@ -229,7 +234,9 @@ export class UIScene extends Phaser.Scene {
   private openSectorMap() { if (!this.modal && this.world.openSectorMap()) sfx.click(); }
   private toggleMute() { G.muted = !G.muted; sfx.setMuted(G.muted); this.last.mute = ''; if (G.muted) radio.cancelSpeech(); }
   // ------------------------------------------------------------------ giving up a job (#104)
-  private mayGiveUp(): boolean { return !!this.world.mp && !!G.job && G.mode === 'drive' && !this.modal && !this.quoteOpen && !this.world.sectorOpen; }
+  /** why the job cannot be given up now, in the job card's words; null when it can */
+  private get giveBar() { return giveBarred(!!this.suspect, openStop(this.world.stop)); }
+  private mayGiveUp(): boolean { return !!this.world.mp && !!G.job && !this.giveBar && G.mode === 'drive' && !this.modal && !this.quoteOpen && !this.world.sectorOpen; }
   private askGiveUp() {
     const job = G.job;
     if (this.giveAsk || !job || !this.mayGiveUp()) return;
@@ -792,7 +799,7 @@ export class UIScene extends Phaser.Scene {
   }
   private stopC: Phaser.GameObjects.Container | null = null; private stopState = '';
   /** what the card on screen looks like but for its numbers, and what shows those */
-  private stopFace: { shape: string; words: Phaser.GameObjects.Text[]; bar: (part: number | null) => void } | null = null;
+  private stopFace: { shape: string; words: Phaser.GameObjects.Text[]; labels: Phaser.GameObjects.Text[]; bar: (part: number | null) => void } | null = null;
   /** the guidance card, over the sat-nav banner while there is a stop to show, for the officer and the driver alike */
   private drawStop() {
     const w = this.world, W = this.scale.width, H = this.scale.height, over = W < H && !!this.patrolBtns.more;
@@ -805,34 +812,37 @@ export class UIScene extends Phaser.Scene {
     const stop = take ? takeOverCard(take) : mine ? recordCard(mine, w.mp!.you.name, (id) => w.net.byId[id]?.name ?? id) : theirs ? driverCard(theirs) : v && stopCard(v);
     // with no stop to show, an officer at the scene of their call has its card there (#71)
     const own = !take && !s && !this.shipOpen && G.mode === 'drive' ? this.ownCall : null, scene = own && sceneCard(own.c, own.m), chase = this.pursuitCard(), card = chase && !(openStop(s) && ownPursuit(w.pursuits)?.state !== 'ended') ? chase : stop ?? scene;
+    const wasScene = this.sceneShown, wasChase = this.chaseShown;
     this.sceneShown = !!scene && card === scene;
+    this.chaseShown = !!chase?.asks && card === chase;
+    // where one of these cards takes the other's place, a press meant for the old one's button does nothing
+    if ((wasScene && this.chaseShown) || (wasChase && this.sceneShown)) this.askAt = this.sceneAt = performance.now();
     this.hearPursuit();
-    const key = card ? `${JSON.stringify(card)}:${this.page}:${this.checksOpen}` : '';
+    // a pursuit's card and the one at the scene of a call are laid out alike: what to do, a measure, and up to two buttons
+    const letters = !this.patrolBtns.more, plain = chase && card === chase ? { bar: chase.bar, acts: this.chaseActs(chase, letters) } : scene && card === scene ? { bar: scene.bar, acts: this.sceneActs(scene.buttons, letters) } : null;
+    const faces = plain?.acts.map((a) => [a.label, a.live]), said = card && { ...card, asks: undefined, faces };
+    const key = card ? `${JSON.stringify(said)}:${this.page}:${this.checksOpen}` : '';
     if (this.last.stop === key && (!key || this.stopC?.active)) return;
     const was = this.stopState, now = s ? `${s.id}:${s.state}` : '';
     if (now && now !== was) { if (s!.role === 'driver' && s!.state === 'ordered') sfx.warn(); else sfx.click(); }
     this.last.stop = key; this.stopState = now;
     // while only its numbers count, a card keeps its buttons: one made afresh cannot be pressed until the next frame
-    const gauge = chase && card === chase ? chase.bar : scene && card === scene ? scene.bar : null;
-    const shape = card && !mine ? JSON.stringify({ ...card, bar: gauge !== null }).replace(/\d/g, '0') : '';
-    if (shape && shape === this.stopFace?.shape && this.stopC?.active) { this.stopFace.words.forEach((x, i) => x.setText(cardWords(card!)[i])); this.stopFace.bar(gauge); return; }
+    const gauge = plain?.bar ?? null;
+    const shape = card && !mine ? JSON.stringify({ ...said, bar: gauge !== null }).replace(/\d/g, '0') : '';
+    if (shape && shape === this.stopFace?.shape && this.stopC?.active) { this.stopFace.words.forEach((x, i) => x.setText(cardWords(card!)[i])); plain?.acts.forEach((a, i) => this.stopFace!.labels[i]?.setText(a.label)); this.stopFace.bar(gauge); return; }
     this.stopC?.destroy(true); this.stopC = null; this.stopFace = null;
     if (!card) return;
     const b = this.banner, c = this.stopC = this.add.container(0, 0), size = Math.max(11, Math.round(13 * this.bu)), g = this.add.graphics(), keys = !this.patrolBtns.more;
     c.add(g);
     const words = cardWords(card).map((x, i, all) => this.txt(0, 0, x, 13, i === 0 ? '#ffffff' : i === all.length - 1 && card.clock ? '#ffe27a' : x.startsWith('EVIDENCE') ? '#ffd27a' : '#cfe6ff', i === 0 || (i === all.length - 1 && !!card.clock) || x.startsWith('EVIDENCE')).setFontSize(i === 0 ? size + 3 : size).setLineSpacing(1));
     let shown = words, box: Rect, at: { x: number; y: number }, buttons: { q: Rect; label: string; run: () => void; end: boolean; dim?: boolean }[] = [];
-    // a pursuit's card and the one at the scene of a call are laid out alike: what to do, a measure, and up to two buttons
-    const face: Record<SceneButton | 'surrender' | 'callOff', string> = { assist: 'Arrange recovery', handback: 'Hand back', surrender: 'Give yourself up', callOff: 'Call off' };
-    const letter = { assist: ASSIST_KEY, handback: HANDBACK_KEY, surrender: SURRENDER_KEY, callOff: STOP_KEY };
-    const plain = card && card === chase ? { bar: chase.bar, acts: chase.button ? [chase.button] : [], live: chase.live } : card && card === scene ? { bar: scene.bar, acts: scene.buttons, live: true } : null;
     if (plain) {
-      const l = recordLayout(W, H, this.u, b, plain.acts.length), high = () => words.reduce((h, x) => h + x.setWordWrapWidth(l.width).height + 3, plain.bar === null ? -3 : 6);
+      const l = recordLayout(W, H, this.u, b, plain.acts.length, card === chase && chase?.asks ? SUPPORT_W : undefined), high = () => words.reduce((h, x) => h + x.setWordWrapWidth(l.width).height + 3, plain.bar === null ? -3 : 6);
       for (let px = size; high() > l.room && px > 10;) { px--; for (const x of words) x.setFontSize(px); }
       box = l.box(high()); at = { x: box.x + 8, y: box.y + 8 };
       buttons = l.buttons(box).map((q, i) => {
-        const k = plain.acts[i];
-        return { q, label: `${face[k]}${keys ? `  ${letter[k].toUpperCase()}` : ''}`, run: () => (k === 'surrender' ? this.surrender() : k === 'callOff' ? this.callOff() : this.scenePress(k)), end: false, dim: !plain.live };
+        const { label, run, live } = plain.acts[i];
+        return { q, label, run, end: false, dim: !live };
       });
     } else if (mine) {
       // the record can be longer than its place: it turns a page at a time
@@ -859,8 +869,9 @@ export class UIScene extends Phaser.Scene {
       barG.fillStyle(0x2a3456, 1); barG.fillRect(at.x, barY, bw, 5); barG.fillStyle(0xffffff, 1); barG.fillRect(at.x, barY, bw * part, 5);
     };
     bar(gauge);
-    this.stopFace = shape ? { shape, words, bar } : null;
-    for (const o of buttons) { const q = o.q, e = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, o.label, 12, o.run, ...(o.end ? [0x5a1f28, 0xff6b6b] : o.dim ? [0x161c30, 0x2a3456] : [])); if (o.dim) e.t.setColor('#8fa6d8'); e.t.setFontSize(12).setAlign('center').setWordWrapWidth(q.w - 6); c.add(e.c); }
+    const labels: Phaser.GameObjects.Text[] = [];
+    this.stopFace = shape ? { shape, words, labels, bar } : null;
+    for (const o of buttons) { const q = o.q, e = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, o.label, 12, o.run, ...(o.end ? [0x5a1f28, 0xff6b6b] : o.dim ? [0x161c30, 0x2a3456] : [])); if (o.dim) e.t.setColor('#8fa6d8'); e.t.setFontSize(12).setAlign('center').setWordWrapWidth(q.w - 6); labels.push(e.t); c.add(e.c); }
     this.root.add(c);
     if (this.arrestQ) this.root.bringToTop(this.arrestQ.box);
   }
@@ -884,7 +895,39 @@ export class UIScene extends Phaser.Scene {
   private pursuitCard() {
     const w = this.world, own = ownPursuit(w.pursuits), warned = w.onPatrol && !openStop(w.stop) ? ownWarning(w.pursuits) : null;
     if (G.mode !== 'drive') return null;
-    return own ? suspectCard(own, w.player, this.resting) : warned && !this.shipOpen ? warningCard(warned) : null;
+    if (own) return suspectCard(own, w.player, this.resting, this.wentBy(own));
+    if (!w.onPatrol || openStop(w.stop) || this.shipOpen) return null;
+    const near = this.pursued;
+    return warned ? warningCard(warned) : near ? chaseCard(near) : null;
+  }
+  /** the pursuit this officer is on, whose support they can ask for (#70) */
+  private get pursued() { return this.world.onPatrol ? pursuitNear(this.world.pursuits, this.world.player, !!this.ownCall) : null; }
+  private by = { key: '', passed: false };
+  /** the suspect has passed the roadblock set for them, so it is no longer on their way */
+  private wentBy(v: PursuitView): boolean {
+    const b = v.support?.roadblock, p = this.world.player, key = b ? `${v.id}:${b.x}:${b.y}` : '';
+    if (key !== this.by.key) this.by = { key, passed: false };
+    if (!b) return false;
+    const q = p.seg.path.at(p.s), r = p.seg.path.at(p.s + 10);
+    return (this.by.passed = blockPassed(this.by.passed, b, p, { x: r.x - q.x, y: r.y - q.y }));
+  }
+  private askAt = -Infinity; private chaseShown = false;
+  private askSupport(what: SupportDo) {
+    const v = this.pursued;
+    if (!v || performance.now() - this.askAt < 700) return;
+    sfx.click(); this.askAt = performance.now(); this.world.askSupport(what, v);
+  }
+  /** the keys for support, while its card is up; true when the key was one of them */
+  private supportKey(k: string, repeat: boolean): boolean {
+    const what = SUPPORT_DOS.find((x) => SUPPORT_KEY[x] === k);
+    if (!what || !this.chaseShown) return false;
+    if (!repeat) this.askSupport(what);
+    return true;
+  }
+  private chaseActs(c: PursuitCard, letters: boolean): CardAct[] {
+    const on = (label: string, k: string) => (letters ? `${label}  ${k.toUpperCase()}` : label);
+    if (c.asks) return c.asks.away ? [] : SUPPORT_DOS.map((x) => { const f = supportFace(x, c.asks!.support), [name, how] = f.label.split('\n'); return { label: `${on(name, SUPPORT_KEY[x])}\n${how}`, live: f.live, run: () => this.askSupport(x) }; });
+    return c.button === 'surrender' ? [{ label: on('Give yourself up', SURRENDER_KEY), live: c.live, run: () => this.surrender() }] : c.button === 'callOff' ? [{ label: on('Call off', STOP_KEY), live: c.live, run: () => this.callOff() }] : [];
   }
   private pursuitSeen = '';
   /** a sound when a warning is given to this driver, and each time their wanted level rises */
@@ -900,6 +943,9 @@ export class UIScene extends Phaser.Scene {
   /** the card of the officer's call has the sat-nav banner's place now */
   private sceneShown = false;
   private sceneAt = -Infinity;
+  private sceneActs(buttons: SceneButton[], letters: boolean): CardAct[] {
+    return buttons.map((b) => ({ label: `${b === 'assist' ? 'Arrange recovery' : 'Hand back'}${letters ? `  ${(b === 'assist' ? ASSIST_KEY : HANDBACK_KEY).toUpperCase()}` : ''}`, live: true, run: () => this.scenePress(b) }));
+  }
   private scenePress(b: SceneButton) {
     const own = this.ownCall;
     // (a second press must not reach the button that has taken this one's place)
@@ -964,7 +1010,7 @@ export class UIScene extends Phaser.Scene {
     const more = this.patrolBtns.more ? ' ▸' : `  (${INTEL_KEY.toUpperCase()})`;
     if (w.checked && now - w.checked.at < ANSWER_MS) { const a = answerLines(w.checked.reg, list); return { ways: a.ship.map((x) => `${x}\n${a.fit}${more}`), open: 'answer', tone: 0xffffff }; }
     const jump = this.patrolBtns.more ? ' ▸' : `  (${CALL_KEY.toUpperCase()})`, told = (text: string, id: number | null) => ({ ways: [text.replace('\n', `${jump}\n`)], open: { call: id }, tone: CYAN });
-    const wanted = wantedList(w.pursuits)[0], over = w.pursuits.find((v) => v.role === 'officer' && v.state === 'ended');
+    const wanted = wantedList(w.pursuits)[0], over = endedFor(w.pursuits);
     if (over) return { ways: [endedStrip(over)], open: { call: null }, tone: over.end === 'escaped' || over.end === 'gone' ? 0xffb04a : 0x4fd68a };
     if (call) return told(newsStrip(call, w.callDistance(call)), call.id);
     const s = this.news && now - this.news.at < NEWS_MS ? list.find((x) => x.id === this.news!.id) : null;
@@ -1263,7 +1309,7 @@ export class UIScene extends Phaser.Scene {
     // job card
     const job = G.job;
     const fav = w.favours ? w.favours.hud() : '';
-    const jkey = (job ? `${job.id}:${job.stage}:${Math.floor(job.elapsed)}:${Math.round(w.remain / 100)}` : 'none') + '|' + fav;
+    const jkey = (job ? `${job.id}:${job.stage}:${Math.floor(job.elapsed)}:${Math.round(w.remain / 100)}` : 'none') + '|' + fav + '|' + (this.giveBar ?? '');
     this.watchShift();
     if ((duty || this.over) && w.mp) this.drawDutyCard();
     else if (this.last.job !== jkey) {
@@ -1272,9 +1318,10 @@ export class UIScene extends Phaser.Scene {
       // an illegal load says so, and what its papers say (#63); a favour then takes the bonus line's place
       const shady = job?.illegal, give = job && w.mp ? giveRow(u) : 0, h = (job ? 104 : 54) * u + (shady ? CARD_EXTRA * u : fav ? 22 * u : 0) + give;
       this.giveT.setVisible(!!give);
-      this.giveZ.input!.enabled = !!give;
+      const bar = this.giveBar;
+      this.giveZ.input!.enabled = !!give && !bar;
       if (give) {
-        this.giveT.setText(patrolCompact(this.scale.width, this.scale.height) ? '✕ Tap to give up' : `✕ Give up job  (${GIVE_UP_KEY.toUpperCase()})`);
+        this.giveT.setColor(bar ? '#a9bbe6' : '#ffb4a0').setText(bar ?? (patrolCompact(this.scale.width, this.scale.height) ? '✕ Tap to give up' : `✕ Give up job  (${GIVE_UP_KEY.toUpperCase()})`));
         this.giveT.setY(94 * u + h - give);
         this.giveZ.setSize(300 * u, h); this.giveZ.input!.hitArea.setSize(300 * u, h);
       }

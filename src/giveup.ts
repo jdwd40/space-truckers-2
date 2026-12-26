@@ -9,6 +9,9 @@ export const GIVE_UP_KEY = 'g', GIVE_YES_KEY = 'y';
 /** the job card's extra row, in pixels at HUD scale `u` */
 export const giveRow = (u: number): number => Math.max(17, 24 * u);
 
+/** why a job cannot be given up now, for the row that otherwise offers it; null when it can. The authority has the same rule */
+export const giveBarred = (pursued: boolean, stopped: boolean): string | null => (pursued || stopped ? 'Police stop: job kept' : null);
+
 /** what giving `job` up costs now, for a driver whose underworld standing is `standing` */
 export function giveUpLines(job: Job, standing: number): string[] {
   const loaded = job.stage !== 'pickup', x = job.illegal;
