@@ -54,3 +54,8 @@ A promotion is the outcome `rank`, event id `rank:<account>:<rank>`, committed w
 
 - `HQDesk.career`: `{ rank, next, goals: [{ id, have, need }], promoted? }`. `next` is null at the top rank. A goal is met when `have` is at least `need`. `promoted` lists the ranks gained on this visit, and is sent again to a driver who reconnects at the desk. A toast says the same, with the vehicles it opens.
 - `HQDesk.fleet[]` has `ability`, in words, and `locked`, why it cannot be taken.
+
+## The screens
+
+`src/careerview.ts`. The HQ desk has a **Career** button (or C) under it, beside **Past shifts**. The page lists the rank, the next one, each goal as "7 of 10" marked met or "3 to go", and each vehicle with what it does and why it is locked. It is paged on small screens, never shrunk. A promotion opens the page by itself, with the new rank at the top; **Desk** goes back.
+
