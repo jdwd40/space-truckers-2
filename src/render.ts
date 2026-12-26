@@ -887,6 +887,15 @@ export function drawWorld(scene: Phaser.Scene, net: Network, layer: Phaser.GameO
 /** the typeface of every sign, HUD and map label */
 export const FONT = '"Trebuchet MS", "Segoe UI", Arial, sans-serif';
 /** a route line as on the sat-nav and sector map: a dark casing `casing` wide under a `width`-wide line of `color` */
+/** the edge of a pursuit's search area (#69): broken, so it reads as no road and no station's ring; and a cross where the suspect was last seen. Widths in world units */
+export function drawSearchArea(g: G, a: { x: number; y: number; r: number }, width: number, cross: number) {
+  const n = Math.max(24, Math.round((a.r * Math.PI * 2) / (width * 9)));
+  for (const [w, col] of [[width * 1.9, 0x0a1128], [width, 0xffb04a]]) {
+    g.lineStyle(w, col, 1);
+    for (let i = 0; i < n; i++) { const t = (i / n) * Math.PI * 2; g.beginPath(); g.arc(a.x, a.y, a.r, t, t + (Math.PI * 1.3) / n); g.strokePath(); }
+    g.lineBetween(a.x - cross, a.y - cross, a.x + cross, a.y + cross); g.lineBetween(a.x - cross, a.y + cross, a.x + cross, a.y - cross);
+  }
+}
 export function strokeRoute(g: G, pts: Pt[], casing: number, width: number, color: number, alpha = 1) {
   g.lineStyle(casing, 0x0c1534, alpha); g.strokePoints(pts as Phaser.Types.Math.Vector2Like[]);
   g.lineStyle(width, color, alpha); g.strokePoints(pts as Phaser.Types.Math.Vector2Like[]);

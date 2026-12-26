@@ -13,6 +13,7 @@ import { CALL_DOS, type CallDo, type CallType, type DispatchRec } from '../sim/d
 import type { DutyRec } from '../sim/duty';
 import { STOP_DIRS, type StopDir, type StopPlaceView, type StopView } from '../sim/stop';
 import { CHECKS, type CheckKind, type InspectView, type TakeOver } from '../sim/inspection';
+import type { PursuitView } from '../sim/pursuit';
 import { ROUTE_POLICIES, type RoutePolicy } from '../network';
 import { PATROL_MOVES, type PatrolMove } from '../sim/patrol';
 
@@ -111,6 +112,8 @@ export type Action =
   | { k: 'takeOver'; ship: number }
   /** officer-only (#68): arrest the driver of the officer's own stopped vehicle, on what the inspection has found. Without that it is a wrongful arrest */
   | { k: 'arrest' }
+  /** a wanted driver gives themselves up where they stand (#69, src/sim/pursuit.ts): only at rest */
+  | { k: 'surrender' }
   /**
    * officer-only (#71, src/sim/dispatch.ts): `accept` dispatch call `id`, `handback` the officer's own call, or `assist`
    * the stranded ship of their call (arrange its recovery). `id` is the call for `accept`; the others act on the
@@ -209,6 +212,7 @@ function parseAction(a: unknown): Action | string {
       if (a.do === 'accept') return isInt(a.id, 1, LIMITS.maxSeq) ? { k: 'call', do: 'accept', id: a.id } : 'accepting a call needs its id';
       return a.id === undefined ? { k: 'call', do: a.do as CallDo } : 'only accepting a call names one';
     }
+    case 'surrender': return extra([]) ?? { k: 'surrender' };
     default: return `unknown control ${String(a.k).slice(0, 20)}`;
   }
 }
@@ -315,6 +319,11 @@ export interface SelfRec {
    * shift has `endedMs`; it is sent again if a bonus comes in late
    */
   statement?: DutyRec;
+  /**
+   * pursuits (#69): the driver's own as its suspect, and for an on-duty officer every one that is on. On joining, then
+   * only in a snapshot after it changed; an empty list when there is none any more
+   */
+  pursuit?: PursuitView[];
 }
 
 /** a driver's standing with the underworld, and the contacts who deal with them: told to nobody else */

@@ -24,6 +24,7 @@ const PARTS: Record<Exclude<MayBeAbsent, 'goal'>, 'every' | Once> = {
   inspect: { sent: { stop: 3, role: 'driver', running: null, done: [] }, kept: (c) => c.inspect },
   dispatch: { sent: { calls: [{ id: 99 }], mine: null }, kept: (c) => c.dispatch },
   statement: { sent: { startedMs: 5, endedMs: null }, kept: (c) => c.statement },
+  pursuit: { sent: [{ id: 99 }], kept: (c) => c.pursuit },
   route: { sent: [], kept: (c) => c.driver.veh.route },
 };
 

@@ -13,6 +13,7 @@ import { sfx } from './audio';
 import { RoutePanel } from './routepanel';
 import { IntelMap } from './intelmap';
 import { CallMap } from './callmap';
+import { drawSearchArea } from './render';
 import { FONT, strokeRoute, markRouteEnd } from './render';
 
 const BG = 0x070c22;
@@ -185,6 +186,10 @@ export class SectorMapScene extends Phaser.Scene {
         g.fillStyle(0xffffff, 1); g.fillCircle(cam.x, cam.y, r * 0.42);
       }
     });
+    // the search area of a pursuit (#69), for the suspect and for officers
+    this.overlays.push((g, _v, px) => {
+      for (const v of this.world.pursuits) if (v.area && v.state === 'wanted') drawSearchArea(g, v.area, Math.max(60, px * 3), px * 7);
+    });
     // the waypoint: a pin on the road, drawn over the route
     this.overlays.push((g, _v, px) => {
       const wp = this.world.waypoint;
@@ -269,7 +274,7 @@ export class SectorMapScene extends Phaser.Scene {
     const px = 1 / v.zoom;
     const close = v.zoom >= LANES_ZOOM;
     if (close || !this.baseZoom || Math.abs(v.zoom / this.baseZoom - 1) > 0.04) { this.drawBase(px, close); this.baseZoom = v.zoom; }
-    if (this.barWaypoint !== !!this.world.waypoint || this.barSightings !== this.sightings || this.barCalls !== (this.calls?.rec?.calls.length ?? -1)) this.buildChrome();
+    if (this.barWaypoint !== !!this.world.waypoint || this.barSightings !== this.sightings || this.barCalls !== this.callCount) this.buildChrome();
     this.over.clear();
     for (const o of this.overlays) o(this.over, v, px);
     const p = this.world.player;
@@ -382,6 +387,7 @@ export class SectorMapScene extends Phaser.Scene {
   get insetTop() { return Math.round(56 * this.u); }
 
   /** how many sightings the bar offers to go through, or -1 for someone not on patrol */
+  private get callCount() { const r = this.calls?.rec; return r ? r.calls.length + this.calls.wanted.length : -1; }
   private get sightings() { return this.world?.onPatrol && this.intel ? this.intel.list.length : -1; }
   private buildChrome() {
     this.bar?.destroy(true);
@@ -395,7 +401,7 @@ export class SectorMapScene extends Phaser.Scene {
     const txt = (x: number, y: number, s: string, size: number, color: string, ox = 0) =>
       this.add.text(x, y, s, { fontFamily: FONT, fontSize: `${Math.round(size * u)}px`, fontStyle: 'bold', color }).setOrigin(ox, 0.5).setResolution(Math.min(2, window.devicePixelRatio || 1));
     // an officer has two buttons in the title's place: the dispatch calls (#71), and the sightings, one card after another
-    const seen = this.barSightings = this.sightings, calls = this.barCalls = this.calls?.rec?.calls.length ?? -1, narrow = W < 640;
+    const seen = this.barSightings = this.sightings, calls = this.barCalls = this.callCount, narrow = W < 640;
     let left = 12 * u;
     const chip = (label: string, live: boolean, fill: number, edge: number, press: () => void) => {
       const t = txt(left + (live ? 12 * u : 6 * u), h / 2, label, 17, live ? '#ffffff' : '#a9b4d0'), tw = Math.max(44, t.width + 24 * u);
