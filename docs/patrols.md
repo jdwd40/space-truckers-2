@@ -59,13 +59,13 @@ An officer on duty, driving, sends `{ k: 'backup', on: true }`. The authority an
 | `arrived` | the unit is behind the officer, in their lane or on their strip, and stays |
 | `unavailable` | no unit can come, with the reason; tried again every beat until cancelled |
 
-`{ k: 'backup', on: false }` cancels the call or releases the unit. Both are refused, with a reason, to anyone not on duty in a department vehicle and when they would change nothing.
+`{ k: 'backup', on: false }` cancels the call or releases the unit. Both are refused, with a reason, to anyone not on duty in a department vehicle and when they would change nothing. A request within 3 s of the officer's last one is refused (`wait a moment before asking for backup again`); cancelling is always allowed.
 
 **On the screen.** One Backup button, on the desktop patrol panel (key **K**) and in the phone patrol controls, says what it does now: request, cancel, or release the unit. The status line is under the button on desktop, under the job card on an upright phone and at the top between the cards on a phone on its side. It states the case in words and by the colour of its edge.
 
 Rules:
 
-- **One call per scene.** An officer within 600 units of an incident joins that incident's call and sees its unit or crew; nobody else is sent. An officer within 600 units of another officer's open call joins it. Otherwise the call is their own. An officer has one call at a time. This holds whenever the scene comes about: if an incident happens beside an officer who is already waiting for backup, or they drive up to one, their call becomes part of the incident's call within a beat. The unit that was coming becomes the scene's police if it has none, and is freed otherwise.
+- **One call per scene.** An officer within 600 units of an incident joins that incident's call and sees its unit or crew; nobody else is sent. An officer within 600 units of another officer's open call joins it. Otherwise the call is their own. An officer has one call at a time. This holds whenever the scene comes about: if an incident happens beside an officer who is already waiting for backup, or they drive up to one, their call becomes part of the incident's call within a beat. The unit that was coming becomes the scene's police if the scene has none and the unit can be there within the same limit as any unit sent to an incident; otherwise it is freed and the crew is brought in.
 - **Routing.** The unit drives from its own place by the ordinary router at 1.3 times the posted limit, siren on. It never turns across the road or drives against the traffic. Close behind the officer (450 units) it takes their lane, the shoulder and the emergency lane included, and stops 24 units behind them. If the officer drives on, it follows.
 - **Unreachable.** No free unit: `every unit is busy`. No route: `no unit can reach you`. More than 240 s away: `no unit can reach you in time`.
 - **Blocked.** A unit standing still for 30 s on the way is taken off and the next nearest is tried. When none is left: `the way to you is blocked`, and from the next beat every unit is tried again.
@@ -82,7 +82,7 @@ The checkpoint holds each unit's station, destination and kept place, the beat c
 
 ## Tuning values
 
-`PATROL_AI` in `src/patrols.ts`: 16 units, 6 s beats, 8 s at a station, kept pace 0.7, 3 neighbour beats per station, 6 units wanted per driver, haste 1.3, reach 240 s, blocked after 30 s, crew travel 10 s with 5 s slack, scene radius 600, follow from 450, arrived within 200, stop 24 behind.
+`PATROL_AI` in `src/patrols.ts`: 16 units, 6 s beats, 8 s at a station, kept pace 0.7, 3 neighbour beats per station, 6 units wanted per driver, haste 1.3, reach 240 s, blocked after 30 s, crew travel 10 s with 5 s slack, scene radius 600, 3 s between an officer's requests, follow from 450, arrived within 200, stop 24 behind.
 
 ## Evidence
 

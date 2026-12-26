@@ -40,6 +40,7 @@ export const PATROLS_VERSION = 1;
  * - `blockedS`: a unit standing this long on its way to a call is blocked, and another is tried;
  * - `crewTravelS`, `slackS`: a crew brought in for an incident arrives about `crewTravelS` after it is due; a roster
  *   unit is sent instead only if it can be there within `slackS` of that;
+ * - `askAgainS`: an officer's next request for backup is refused until this long after their last; cancelling is always allowed;
  * - `scene`: officers within this distance of an incident, or of an officer already waiting for backup, share its call;
  * - `near`, `arrive`, `behind`: a unit this close behind the officer follows their lane and stops behind them; it has
  *   arrived within `arrive`; it stops `behind` their tail.
@@ -57,6 +58,7 @@ export const PATROL_AI = {
   crewTravelS: 10,
   slackS: 5,
   scene: 600,
+  askAgainS: 3,
   near: 450, arrive: 200, behind: 24,
 } as const;
 
@@ -146,6 +148,8 @@ export class Patrols implements WorldSystem, Responders {
   /** the next station on the way from one to another along beats */
   private readonly hop = new Map<string, string>();
   private readonly far = new Map<string, number>();
+  /** world milliseconds each officer last asked for backup */
+  private readonly asked = new Map<string, number>();
   /** what has happened, for evidence: incidents attended by a unit and by a crew brought in, and backup calls by outcome */
   readonly stats = { incidentUnit: 0, incidentCrew: 0, requested: 0, joined: 0, assigned: 0, arrived: 0, cancelled: 0, released: 0, unavailable: 0, reassigned: 0, dropped: 0 };
 
@@ -429,6 +433,9 @@ export class Patrols implements WorldSystem, Responders {
     this.calls = this.calls.filter((c) => c !== call);
   }
 
+  /** the seconds from now within which a unit must reach `inc` to be sent instead of a crew */
+  private inTime(inc: Incident): number { return Math.max(0, inc.policeAt - inc.t) + PATROL_AI.crewTravelS + PATROL_AI.slackS; }
+
   alert(inc: Incident): Veh | null {
     this.absorb(inc);
     const call = this.callFor(inc), net = this.world.net;
@@ -436,7 +443,7 @@ export class Patrols implements WorldSystem, Responders {
     const goal = net.place(inc.seg, inc.rear - 120);
     const best = this.nearest(goal);
     // a crew brought in is due at `policeAt` and arrives about `crewTravelS` later: a unit must be about as quick
-    if (!best || best.eta > inc.policeAt + PATROL_AI.crewTravelS + PATROL_AI.slackS) return null;
+    if (!best || best.eta > this.inTime(inc)) return null;
     this.stats.incidentUnit++;
     return this.assign(call, best.u, goal, best.eta);
   }
@@ -507,7 +514,8 @@ export class Patrols implements WorldSystem, Responders {
       // the unit that was coming to the officer is the scene's police: it is already on its way here
       const goal = this.world.net.place(inc.seg, inc.rear - 120);
       const r = this.world.net.route(v.seg, v.s, [goal], v.lane >= v.seg.lanes ? 1 : v.lane < 0 ? -1 : 0);
-      if (!r) continue;
+      // only if it can be there about as soon as a crew brought in would be, as for any unit (`alert`)
+      if (!r || r.cost / PATROL_AI.haste > this.inTime(inc)) continue;
       inc.police = this.assign(into, u, goal, r.cost / PATROL_AI.haste);
       this.stats.incidentUnit++;
     }
@@ -527,6 +535,10 @@ export class Patrols implements WorldSystem, Responders {
     const o = this.officer(key);
     if (!o || !o.road) return 'the patrol car is not on the road';
     if (this.callOfOfficer(key)) return 'you have already asked for backup';
+    // asking opens a call and has every free unit's way searched: not more often than this, whatever is sent
+    const now = this.nowMs(), last = this.asked.get(key);
+    if (last !== undefined && now - last < PATROL_AI.askAgainS * 1000) return 'wait a moment before asking for backup again';
+    this.asked.set(key, now);
     this.stats.requested++;
     const shared = this.sceneAt(o.veh);
     if (shared) { shared.officers.push(key); this.stats.joined++; return null; }

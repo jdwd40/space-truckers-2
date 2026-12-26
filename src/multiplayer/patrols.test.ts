@@ -204,12 +204,22 @@ describe('backup', () => {
     // released: the unit is free and drives on
     expect(control(w, w.ca, false)).toBe(true);
     expect(w.ca.backup).toBeNull();
+    const calls = w.a.patrols.stats.requested;
+    // asking again at once is refused; cancelling never is
+    w.net.run(PATROL_AI.askAgainS + 0.1);
+    expect(w.a.patrols.request('a1')).toBeNull();
+    expect(w.a.patrols.cancel('a1')).toBeNull();
+    expect(w.a.patrols.request('a1')).toMatch(/wait a moment/);
+    expect(w.a.patrols.stats.requested).toBe(calls + 1);
+    w.net.run(PATROL_AI.askAgainS + 0.1);
+    expect(w.a.patrols.request('a1')).toBeNull();
+    expect(w.a.patrols.cancel('a1')).toBeNull();
     expect(w.a.patrols.openCalls()).toEqual([]);
     expect(unit(w, 'u1')).toMatchObject({ task: 'patrol', call: null });
     expect(u1).toMatchObject({ siren: false, emergency: false, stopAt: null, target: null });
     w.net.run(10);
     expect(u1.v).toBeGreaterThan(60);
-    expect(w.a.patrols.stats).toMatchObject({ requested: 1, assigned: 1, arrived: 1, released: 1, cancelled: 0 });
+    expect(w.a.patrols.stats).toMatchObject({ requested: 3, arrived: 1, released: 1, cancelled: 2 });
   }, 60_000);
 
   it('follows the officer onto the shoulder', () => {
@@ -412,6 +422,28 @@ describe('one scene, one call, one unit', () => {
     expect(w.net.t - t0).toBeLessThan(60);
     expect(w.a.patrols.openCalls()).toEqual([]);
     expect(w.a.patrols.states().every((u) => u.task === 'patrol' && u.call === null)).toBe(true);
+  }, 120_000);
+
+  it('a backup unit too far away is not given to the scene: it is freed and the crew comes on time', () => {
+    const cleared = (ask: boolean) => {
+      const w = world();
+      stand(w.ada.driver, w.seg, 31700, 2);
+      const u1 = place(w, 'u1', w.seg, 12000); // 20 km behind
+      away(w, 'u2', 'u3');
+      if (ask) { expect(control(w, w.ca, true)).toBe(true); expect(unit(w, 'u1').task).toBe('assigned'); }
+      else w.net.run(0.6);
+      const inc = breakdown(w, 32000), t0 = w.net.t;
+      let here = 0;
+      expect(runUntil(w, 120, () => { if (inc.policeHere && !here) here = w.net.t - t0; return inc.done; }, [u1])).toBe(true);
+      return { here, due: inc.policeAt, done: w.net.t - t0, crew: w.a.patrols.stats.incidentCrew, unit: w.a.patrols.stats.incidentUnit, u1: unit(w, 'u1').task, calls: w.a.patrols.openCalls().length };
+    };
+    const without = cleared(false), asked = cleared(true);
+    console.log('[#62] scene 20 km ahead of the nearest unit', JSON.stringify(without), 'with backup asked first', JSON.stringify(asked));
+    expect(asked).toMatchObject({ crew: 1, unit: 0, u1: 'patrol', calls: 0 });
+    expect(asked.here).toBeGreaterThan(0);
+    // the crew comes when the scene's own (random) police delay says, as it does with no call open
+    expect(asked.here - asked.due).toBeLessThanOrEqual(without.here - without.due + 1);
+    expect(asked.done).toBeLessThanOrEqual(without.done + 1);
   }, 120_000);
 
   it('a scene clears no later when backup was asked for first', () => {
