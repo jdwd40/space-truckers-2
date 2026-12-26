@@ -709,13 +709,14 @@ export class UIScene extends Phaser.Scene {
   private showToast(msg: string, color = '#ffffff', dur = 3200) {
     if (!this.toastT) return;
     const u = this.u;
-    this.toastT.setText(msg).setColor(color);
-    const w = this.toastT.width + 40 * u, h = 40 * u;
+    // a message wider than the screen goes on to a second line
+    this.toastT.setWordWrapWidth(this.scale.width - 40 * u - 16).setAlign('center').setText(msg).setColor(color);
+    const w = this.toastT.width + 40 * u, h = Math.max(40 * u, this.toastT.height + 16 * u);
     this.toastG.clear();
     this.toastG.fillStyle(0x0b1230, 0.92); this.toastG.fillRoundedRect(-w / 2, -h / 2, w, h, 20 * u);
     this.toastG.lineStyle(2 * u, CYAN, 0.8); this.toastG.strokeRoundedRect(-w / 2, -h / 2, w, h, 20 * u);
     this.toastBox.setVisible(true).setAlpha(1);
-    this.toastBox.y = (G.job ? 30 : 30) * u + 0 * h;
+    this.toastBox.y = 10 * u + h / 2;
     this.toastBox.x = this.scale.width / 2;
     this.toastTimer = dur / 1000; this.toastAt = this.time.now;
   }
