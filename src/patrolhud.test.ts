@@ -9,6 +9,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { WorldScene } from './world';
+import { driveBarLayout, uprightPhone } from './drivebar';
 import { G } from './state';
 import { PATROL_MOVES } from './sim/patrol';
 import { MOVE_KEY, MOVE_LABEL, PATROL_HELP, TOGGLE_WAIT_MS, TOUCH_MIN, moveDimmed, patrolCompact, patrolKey, patrolPhoneLayout, patrolStatus, rigArea, type Rect } from './patrolhud';
@@ -58,7 +59,9 @@ describe('the patrol controls on a phone', () => {
     const controls: Rect[] = [nav, { x: 0, y: H - 128 * u, w: W, h: 128 * u }];
     const cards: Rect[] = [banner, { x: 14 * u, y: 14 * u, w: 300 * u, h: 156 * u }, { x: W - 360 * u - 26 * u, y: 14 * u, w: 372 * u, h: 112 * u }];
     const bottom = H - 136 * u - (W < H ? 14 : 0);
-    return { controls, cards, L: patrolPhoneLayout(W, H, { bottom, navLeft: nav.x, top: W < H ? banner.y + banner.h : 170 * u, banner: banner.y }) };
+    const speedRow = uprightPhone(W, H) ? driveBarLayout(W, H, banner.y + banner.h).row : undefined;
+    if (speedRow) controls.push(speedRow);
+    return { controls, cards, L: patrolPhoneLayout(W, H, { bottom, navLeft: nav.x, top: W < H ? banner.y + banner.h : 170 * u, banner: banner.y, speedRow }) };
   };
   const sizes: [number, number][] = [[320, 568], [568, 320], [600, 400], [360, 640], [390, 844], [430, 932], [667, 375], [844, 390], [932, 430]];
 

@@ -1,4 +1,5 @@
 import { boardLayout } from './boardlayout';
+import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
 import Phaser from 'phaser';
 import { boardStillWanted } from './boardgate';
 import { dockStockLine, emptyBoardText, landedLine } from './marketview';
@@ -247,32 +248,6 @@ export class UIScene extends Phaser.Scene {
     const rz = this.add.zone(W - 264 * u, 80 * u, 250 * u, 46 * u).setOrigin(0).setInteractive();
     rz.on('pointerdown', (_p: unknown, _x: unknown, _y: unknown, ev: Phaser.Types.Input.EventData) => { ev?.stopPropagation?.(); sfx.init(); radio.start(); radio.next(); });
     R.add(rz);
-    // speed bar
-    const by = H - 52 * u;
-    const bw = 62 * u, bh = 58 * u, gap = 8 * u;
-    const totalW = 64 * u + 5 * (bw + gap) + 92 * u;
-    let x = W / 2 - totalW / 2 - 60 * u;
-    if (x < 290 * u) x = 290 * u;
-    this.limitG = this.add.graphics(); R.add(this.limitG);
-    const lx = x + 28 * u;
-    this.limitG.fillStyle(0x000000, 0.3); this.limitG.fillCircle(lx + 2 * u, by + 3 * u, 28 * u);
-    this.limitG.fillStyle(0xffffff, 1); this.limitG.fillCircle(lx, by, 28 * u);
-    this.limitG.lineStyle(6 * u, 0xd83a32, 1); this.limitG.strokeCircle(lx, by, 23 * u);
-    this.limitT = this.txt(lx, by + 1 * u, '5', 24, '#1a1d26', true, [0.5, 0.5]); R.add(this.limitT);
-    R.add(this.txt(lx, by + 31 * u, 'LIMIT', 10, '#bcd2ff', true, [0.5, 0]));
-    x += 64 * u;
-    this.speedBtns = [];
-    for (let k = 1; k <= 5; k++) {
-      const b = this.btn(x + bw / 2, by, bw, bh, String(k), 26, () => bus.emit('speed', k));
-      R.add(b.c); this.speedBtns.push(b);
-      x += bw + gap;
-    }
-    this.brakeBtn = this.btn(x + 44 * u, by, 88 * u, bh, 'BRAKE', 17, () => bus.emit('brake'), 0x5a1f28, 0xff6b6b);
-    R.add(this.brakeBtn.c);
-    R.add(this.txt(x + 44 * u, by + 31 * u, 'B', 10, '#ffb4b4', true, [0.5, 0]));
-    this.speedT = this.txt(W / 2 - 60 * u, by - 46 * u, '', 15, '#dfe9ff', true, [0.5, 0.5]);
-    this.speedT.setX(x - (5 * (bw + gap)) / 2);
-    R.add(this.speedT);
     // lane buttons
     this.laneBtns = [];
     const ly = H - 64 * u;
@@ -317,9 +292,11 @@ export class UIScene extends Phaser.Scene {
     this.navTitle = btxt(this.banner.x + 92 * bu, this.banner.y + 12 * bu, 18, '#ffffff'); R.add(this.navTitle);
     this.navSub = btxt(this.banner.x + 92 * bu, this.banner.y + 38 * bu, 13, '#9fe9ff', false); R.add(this.navSub);
     this.navDist = btxt(this.banner.x + 44 * bu, this.banner.y + 90 * bu, 15, '#ffe27a', true, [0.5, 0.5]); R.add(this.navDist);
-    this.buildPatrol(ly - 72 * u);
+    const bar = uprightPhone(W, H) ? driveBarLayout(W, H, this.banner.y + this.banner.h) : null;
+    this.buildDriveBar(bar);
+    this.buildPatrol(ly - 72 * u, bar?.row);
     // warning chip
-    this.warnBox = this.add.container(W / 2, by - 84 * u);
+    this.warnBox = this.add.container(W / 2, H - 136 * u);
     const wg = this.add.graphics();
     wg.fillStyle(0x6a1820, 0.95); wg.fillRoundedRect(-200 * u, -18 * u, 400 * u, 36 * u, 18 * u);
     wg.lineStyle(2 * u, 0xff6b6b, 1); wg.strokeRoundedRect(-200 * u, -18 * u, 400 * u, 36 * u, 18 * u);
@@ -351,11 +328,57 @@ export class UIScene extends Phaser.Scene {
     if (this.modal) this.children.bringToTop(this.modal);
   }
 
+  /** The speed buttons, Brake and the limit sign: along the bottom, or in their own row on an upright phone (#97). */
+  private buildDriveBar(bar: DriveBar | null) {
+    const W = this.scale.width, H = this.scale.height, u = this.u, R = this.root;
+    if (bar) {
+      const lx = bar.limit.x + bar.limit.w / 2, ly = bar.limit.y + bar.limit.h / 2, r = bar.limit.w / 2;
+      this.limitG = this.add.graphics(); R.add(this.limitG);
+      this.limitG.fillStyle(0xffffff, 1); this.limitG.fillCircle(lx, ly, r);
+      this.limitG.lineStyle(4, 0xd83a32, 1); this.limitG.strokeCircle(lx, ly, r - 3);
+      this.limitT = this.txt(lx, ly + 1, '5', 16, '#1a1d26', true, [0.5, 0.5]).setFontSize(16); R.add(this.limitT);
+      R.add(this.txt(lx, ly + r + 1, 'LIMIT', 9, '#bcd2ff', true, [0.5, 0]).setFontSize(9));
+      const at = (q: Rect, label: string, px: number, run: () => void, fill?: number, stroke?: number) => {
+        const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, px, run, fill, stroke);
+        b.t.setFontSize(px); R.add(b.c); return b;
+      };
+      this.speedBtns = bar.speeds.map((q, i) => at(q, String(i + 1), 20, () => bus.emit('speed', i + 1)));
+      this.brakeBtn = at(bar.brake, 'BRAKE', 14, () => bus.emit('brake'), 0x5a1f28, 0xff6b6b);
+      this.speedT = this.txt(bar.readout.x, bar.readout.y, '', 11, '#dfe9ff', true, [0.5, 0.5]).setFontSize(11); R.add(this.speedT);
+      return;
+    }
+    const by = H - 52 * u;
+    const bw = 62 * u, bh = 58 * u, gap = 8 * u;
+    const totalW = 64 * u + 5 * (bw + gap) + 92 * u;
+    let x = W / 2 - totalW / 2 - 60 * u;
+    if (x < 290 * u) x = 290 * u;
+    this.limitG = this.add.graphics(); R.add(this.limitG);
+    const lx = x + 28 * u;
+    this.limitG.fillStyle(0x000000, 0.3); this.limitG.fillCircle(lx + 2 * u, by + 3 * u, 28 * u);
+    this.limitG.fillStyle(0xffffff, 1); this.limitG.fillCircle(lx, by, 28 * u);
+    this.limitG.lineStyle(6 * u, 0xd83a32, 1); this.limitG.strokeCircle(lx, by, 23 * u);
+    this.limitT = this.txt(lx, by + 1 * u, '5', 24, '#1a1d26', true, [0.5, 0.5]); R.add(this.limitT);
+    R.add(this.txt(lx, by + 31 * u, 'LIMIT', 10, '#bcd2ff', true, [0.5, 0]));
+    x += 64 * u;
+    this.speedBtns = [];
+    for (let k = 1; k <= 5; k++) {
+      const b = this.btn(x + bw / 2, by, bw, bh, String(k), 26, () => bus.emit('speed', k));
+      R.add(b.c); this.speedBtns.push(b);
+      x += bw + gap;
+    }
+    this.brakeBtn = this.btn(x + 44 * u, by, 88 * u, bh, 'BRAKE', 17, () => bus.emit('brake'), 0x5a1f28, 0xff6b6b);
+    R.add(this.brakeBtn.c);
+    R.add(this.txt(x + 44 * u, by + 31 * u, 'B', 10, '#ffb4b4', true, [0.5, 0]));
+    this.speedT = this.txt(W / 2 - 60 * u, by - 46 * u, '', 15, '#dfe9ff', true, [0.5, 0.5]);
+    this.speedT.setX(x - (5 * (bw + gap)) / 2);
+    R.add(this.speedT);
+  }
+
   /**
    * The patrol panel (#61), above the lane buttons: lights and siren toggles, the manoeuvres, and a state line. Bigger on a
    * narrow portrait screen, where the HUD scale bottoms out, so every button stays a finger's size.
    */
-  private buildPatrol(bottom: number) {
+  private buildPatrol(bottom: number, speedRow?: Rect) {
     const W = this.scale.width, H = this.scale.height, u = this.u;
     const pu = this.patrolU = W < H * 0.8 ? Math.max(u, 0.85) : u;
     const pad = 8 * pu, pw = 236 * pu, x0 = 20 * u, rowH = 46 * pu, gap = 6 * pu, headH = 26 * pu;
@@ -371,7 +394,7 @@ export class UIScene extends Phaser.Scene {
     };
     if (phone) {
       // no panel on a phone: the buttons alone, clear of the car and the road beside it, and each says its own state
-      const portrait = W < H, L = patrolPhoneLayout(W, H, { bottom: bottom - (portrait ? 14 : 0), navLeft: this.navC.x - this.navC.R, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y });
+      const portrait = W < H, L = patrolPhoneLayout(W, H, { bottom: bottom - (portrait ? 14 : 0), navLeft: this.navC.x - this.navC.R, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y, speedRow });
       const at = (q: Rect, label: string, size: number, run: () => void) => {
         const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, size, run);
         b.t.setAlign('center').setWordWrapWidth(q.w - 8);

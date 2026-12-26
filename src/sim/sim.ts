@@ -682,7 +682,7 @@ export class Driver implements PlayerCtl {
     this.depart(this.station!, target);
     if (job.stage === 'pickup') this.toast(`Head to ${this.net.byId[job.from].name} to collect the load`, '#9fe9ff', 4000);
     else this.toast(`Loaded ${job.cargo} — deliver to ${this.net.byId[job.to].name}`, '#9fe9ff', 4000);
-    this.hint('start', 'Pick a speed (1–5) at the bottom of the screen, or press a number key, to pull away.');
+    this.hint('start', 'Pick a speed (1–5) with the on-screen buttons, or press a number key, to pull away.');
   }
   /**
    * The contract ends without a delivery (cancelled by the driver, timed out, or its load lost): the rig carries on
@@ -706,7 +706,7 @@ export class Driver implements PlayerCtl {
     this.st.mode = 'drive';
     this.depart(this.station!, [{ seg: hq.loop, s: hq.stopS }]);
     this.toast(`Heading for ${hq.name}, ${hq.where.toLowerCase()}: follow the signs and turn in`, '#9fe9ff', 4500);
-    this.hint('start', 'Pick a speed (1–5) at the bottom of the screen, or press a number key, to pull away.');
+    this.hint('start', 'Pick a speed (1–5) with the on-screen buttons, or press a number key, to pull away.');
   }
   /** leaves station `st` by the gate best for `target`: a station's id, or places on the road (the HQ desk) */
   depart(st: Station, target: string | Goal[], auto = false) {

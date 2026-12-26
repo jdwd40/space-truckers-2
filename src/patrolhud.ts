@@ -59,13 +59,13 @@ export function rigArea(W: number, H: number, accident: boolean): Rect {
 }
 
 /** what the phone layout has to fit between: the lane buttons' caption, the sat-nav disc, the cards at the top, and the sat-nav banner's top edge */
-export interface PatrolRoom { bottom: number; navLeft: number; top: number; banner: number }
+export interface PatrolRoom { bottom: number; navLeft: number; top: number; banner: number; speedRow?: Rect }
 /** the smallest side of a button, for a finger */
 export const TOUCH_MIN = 44;
 
 /**
  * The phone layout: lights, siren and a "Moves" button always on screen, and the five manoeuvres (in PATROL_MOVES order)
- * only while they are open. Upright: a row above the lane buttons, the manoeuvres under the sat-nav banner. On its side:
+ * only while they are open. Upright: a row above the lane buttons, the manoeuvres in a row beside the speed row. On its side:
  * a stack at the left edge, the manoeuvres in a row under the top cards. On the smallest phones the open manoeuvres lie over
  * the cards at the top instead of reaching down to the car.
  */
@@ -74,8 +74,11 @@ export function patrolPhoneLayout(W: number, H: number, room: PatrolRoom): { lig
   if (W < H) {
     const w = Math.min(84, (room.navLeft - 8 - x0 - 2 * gap) / 3), h = 46, y = room.bottom - h;
     const cell = (i: number): Rect => ({ x: x0 + i * (w + gap), y, w, h });
-    const mw = (W - 2 * x0 - 2 * gap) / 3, y1 = Math.min(room.top + 6, rig - 2 * TOUCH_MIN - gap);
-    const moves = PATROL_MOVES.map((_, i) => ({ x: x0 + (i % 3) * (mw + gap), y: y1 + Math.floor(i / 3) * (TOUCH_MIN + gap), w: mw, h: TOUCH_MIN }));
+    // the five manoeuvres in one row by the speed row (#97): under it where the car leaves room, else above it
+    const n = PATROL_MOVES.length, mw = (W - 2 * x0 - (n - 1) * gap) / n, row = room.speedRow;
+    const under = row ? row.y + row.h + gap : 0;
+    const y1 = !row ? Math.min(room.top + 6, rig - TOUCH_MIN) : under + TOUCH_MIN <= rig ? under : row.y - gap - TOUCH_MIN;
+    const moves = PATROL_MOVES.map((_, i) => ({ x: x0 + i * (mw + gap), y: y1, w: mw, h: TOUCH_MIN }));
     return { lights: cell(0), siren: cell(1), more: cell(2), moves };
   }
   const w = 78, h = TOUCH_MIN, y0 = room.bottom - 3 * h - 2 * gap, n = PATROL_MOVES.length;
