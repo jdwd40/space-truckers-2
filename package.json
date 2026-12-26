@@ -20,6 +20,7 @@
     "mp:patrols": "esbuild src/multiplayer/patrol-seen.ts --bundle --platform=node --format=esm --outfile=dist-sim/patrol-seen.mjs --log-level=warning && node dist-sim/patrol-seen.mjs",
     "mp:queues": "esbuild src/multiplayer/dispatch-queues.ts --bundle --platform=node --format=esm --outfile=dist-sim/dispatch-queues.mjs --log-level=warning && node dist-sim/dispatch-queues.mjs",
     "mp:crime": "esbuild src/multiplayer/crime-share.ts --bundle --platform=node --format=esm --outfile=dist-sim/crime-share.mjs --log-level=warning && node dist-sim/crime-share.mjs",
+    "mp:escapes": "esbuild src/multiplayer/pursuit-escapes.ts --bundle --platform=node --format=esm --outfile=dist-sim/pursuit-escapes.mjs --log-level=warning && node dist-sim/pursuit-escapes.mjs",
     "mp:capacity": "esbuild src/multiplayer/capacity.ts --bundle --platform=node --format=esm --outfile=dist-sim/capacity.mjs --log-level=warning && node dist-sim/capacity.mjs"
   },
   "dependencies": {

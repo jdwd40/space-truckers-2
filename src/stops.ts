@@ -607,6 +607,40 @@ export class Stops implements WorldSystem {
     this.world.ended(r, vehicle);
   }
 
+  // ---------- for a pursuit (#69) ----------
+
+  /** a refused AI ship is the pursuit's to keep engaged from now: it is no longer let go here after a while */
+  claim(ship: Veh): void { this.loose = this.loose.filter((l) => l.ship !== ship); }
+  /** let a ship go that `claim` took: its engagement is over */
+  release(ship: Veh, key: string | null): void { this.letGo(ship, key); }
+  /** why a driver cannot fairly be expected to stop just now, in plain words; null when they can */
+  holdUp(v: Veh): string | null { return this.busy(v) ?? (this.places(v).length || this.safeRest(v) ? null : 'no safe place to stop yet'); }
+  /** whether `v` is at rest somewhere safe, off the running lanes */
+  safeRest(v: Veh): boolean { return this.atRest(v, null); }
+  /**
+   * A stop that ended as refused is open again, with the same record and whatever was found at it: `stopped` for a
+   * vehicle already at rest, `complying` for an AI driver that gives itself up and has still to pull over. It counts as
+   * ordered afresh, so it is a stop of its own to end (`stopKey`). False when it cannot be: no such refusal, or
+   * `officer` has a stop already.
+   */
+  reopen(id: number, officer: string, v: Veh, state: 'stopped' | 'complying'): boolean {
+    const r = this.closed.find((x) => x.id === id && x.state === 'refused');
+    if (!r || this.openFor(officer) || this.recordOf(v)) return false;
+    const now = this.nowMs();
+    this.closed = this.closed.filter((x) => x !== r);
+    Object.assign(r, { officer, state, why: '', orderedMs: now, decidedMs: now, endedMs: null, stoppedMs: null, waiting: false, absentMs: 0, heldMs: 0, restS: null, led: null, chance: false });
+    if (r.target.kind === 'ai') {
+      this.loose = this.loose.filter((l) => l.ship !== v);
+      if (!this.world.traffic.durableOf(v)) this.world.traffic.pin(v, 'case');
+      this.held.set(v.id, v); r.target = { ...r.target, ship: v.id };
+      r.dir = 'nearest'; r.place = this.places(v)[0] ?? null;
+    }
+    if (state === 'stopped') { r.place = null; r.stoppedMs = now; r.restS = v.s; } else this.allow(r, v);
+    this.open.push(r);
+    this.v++;
+    return true;
+  }
+
   // ---------- what is shown and kept ----------
 
   private recordOf(v: Veh): StopRecord | null {

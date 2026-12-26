@@ -17,6 +17,7 @@
  * Nothing in this module touches Phaser or the browser: the same client runs in Node tests over an in-memory link.
  */
 import type { InspectView, TakeOver } from '../sim/inspection';
+import type { PursuitView } from '../sim/pursuit';
 import { keepsStrip } from '../sim/patrol-rules';
 import { Sim, STEP, type Driver, type DriverState, type SimEvent, type RepairQuote } from '../sim/sim';
 import type { Job } from '../sim/rules';
@@ -96,6 +97,8 @@ const REFUSED: Partial<Record<Action['k'], 'plain' | 'rule'>> = {
   arrest: 'plain',
   // dispatch calls (#71)
   call: 'plain',
+  // giving oneself up (#69)
+  surrender: 'plain',
 };
 
 export class NetClient {
@@ -158,6 +161,8 @@ export class NetClient {
   dispatch: DispatchRec | null = null;
   /** this officer's duty statement (#72): of the shift under way or, with `endedMs`, the one just finished; null before any */
   statement: DutyRec | null = null;
+  /** pursuits (#69) as the authority last reported them: the driver's own as its suspect, an officer's every one that is on */
+  pursuit: PursuitView[] = [];
   private stopShoulder = false;
   /** what decides whether a job board that waited its turn still opens */
   boardGate(): BoardGate { return { mode: this.driver.st.mode, authorityMode: this.authorityMode, choosing: this.choosing() }; }
@@ -381,6 +386,7 @@ export class NetClient {
     if (!snap.me.duty) this.intel = null;
     if (snap.me.inspect !== undefined) this.inspect = snap.me.inspect;
     if (snap.me.statement) this.statement = snap.me.statement;
+    if (snap.me.pursuit) this.pursuit = snap.me.pursuit;
     for (const e of snap.ev) { const s = this.event(e); if (s) this.driver.events.push(s); }
     // what a ship looks like is sent once, when it first comes into view: keep it even from a snapshot skipped over
     for (const m of snap.meta) this.meta.set(m[0], m);
@@ -457,7 +463,10 @@ export class NetClient {
     d.bayDone = me.bayDone; d.hqDone = me.hqDone;
     this.backup = me.backup ?? null;
     // a driver ordered to stop may use the hard shoulder (#66); nobody else's ship is touched
-    const stop = me.stop ?? null, ordered = !!stop && stop.role === 'driver' && (stop.state === 'ordered' || stop.state === 'complying' || stop.state === 'stopped');
+    // so may one who is warned or wanted (#69): it is where they stop to end it
+    const stop = me.stop ?? null;
+    const ordered = (!!stop && stop.role === 'driver' && (stop.state === 'ordered' || stop.state === 'complying' || stop.state === 'stopped'))
+      || this.pursuit.some((p) => p.role === 'suspect' && p.state !== 'ended');
     if (ordered || this.stopShoulder) d.veh.goShoulder = ordered;
     this.stopShoulder = ordered;
     this.stop = stop;

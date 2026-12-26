@@ -128,6 +128,11 @@ export class Driver implements PlayerCtl {
    * traffic, does not drive and meets no incidents. Its contract's clock still runs in world time. See `Sim.holdDriver`.
    */
   held = false;
+  /** why the docks refuse this ship for now (wanted by the police, #69), in plain words; null when they do not */
+  noDock: string | null = null;
+  private dockTold = false;
+  /** standing at the door of a dock that refuses this ship */
+  atClosedDock(): boolean { const d = this.sim.dockS.get(this.veh.seg); return !!this.noDock && d !== undefined && this.veh.s > d - 80 && this.veh.v < 3; }
   station: Station | null = null;
   fuelTarget: Services | null = null;
   /** the Fuel & Repair facility whose repair bay the driver chose at the fork */
@@ -256,7 +261,8 @@ export class Driver implements PlayerCtl {
     return vd;
   }
   extraGap(v: Veh): number {
-    if (this.pstate === 'docking') { const d = this.sim.dockS.get(v.seg); if (d !== undefined) return d - v.s; }
+    // (a dock that refuses the ship is a closed door: it pulls up there all the same, the road ends at it)
+    if (this.pstate === 'docking' || this.noDock) { const d = this.sim.dockS.get(v.seg); if (d !== undefined) return d - v.s; }
     if (this.pstate === 'park') { const z = v.seg.auxAt(v.s, 1); if (this.laybySlot) return this.laybySlot.s - v.s; if (z) return z.s1 - 20 - v.s; }
     if (v.seg.bay && !this.bayDone) return v.seg.bay.stopS - v.s;
     if (this.atHQLoop(v.seg) && !this.hqDone) return v.seg.hq!.stopS - v.s;
@@ -954,10 +960,15 @@ export class Driver implements PlayerCtl {
     // docking
     const dS = this.sim.dockS.get(seg);
     // (never against the traffic, #61: that section is only where the car is indexed, not the road it is on)
-    if (dS !== undefined && this.pstate === 'drive' && p.s > dS - DOCK_APPROACH && !isAcross(p)) {
+    // (a dock that refuses the ship says why once each time it comes, and the ship pulls up at its closed door)
+    if (this.noDock && this.pstate === 'docking') this.pstate = 'drive';
+    const atDock = dS !== undefined && this.pstate === 'drive' && p.s > dS - DOCK_APPROACH && !isAcross(p);
+    if (atDock && this.noDock) {
+      if (!this.dockTold) { this.dockTold = true; this.toast(this.noDock, '#ffb4b4', 5000); }
+    } else if (atDock) {
       this.pstate = 'docking';
       this.toast(`Docking at ${seg.arrStation!.name}…`, '#9fe9ff', 2500);
-    }
+    } else if (dS === undefined) this.dockTold = false;
     if (this.pstate === 'docking' && dS !== undefined && p.v < 4 && p.s > dS - 40 && p.state !== 'crashed') this.onDocked();
     // armed exit: move over as soon as the exit lane opens
     if (this.armed) {
@@ -1139,6 +1150,8 @@ export class Sim {
   patrolMoves: PatrolMoveRules | null = null;
   /** a speed camera pulls a driver over, as in solo; a shared world fines them as they pass instead (#65) */
   cameraStops = true;
+  /** a driver crashed or bumped, and whether it was their fault: for whoever counts that (a pursuit, #69) */
+  onCollision: ((d: Driver, atFault: boolean) => void) | null = null;
   /**
    * whether a passing AI police ship pulls a speeding driver over, and a red light jumped is fined on the spot. Off in
    * multiplayer (#66): there only an officer's order stops a driver, and AI patrol units stop AI ships alone
@@ -1164,9 +1177,9 @@ export class Sim {
       for (const seg of st.dep) this.traffic.addGate(seg, edgeS(seg, st, STATION_R, false) + 170);
     }
     this.inc = new Incidents(this.net, this.traffic, {
-      playerCrashed: (rig, inc, atFault, other, fee) => { this.driverOf(rig)?.onCrashed(inc, atFault, other, fee); this.touched(rig, 'crash', atFault, other); },
+      playerCrashed: (rig, inc, atFault, other, fee) => { const d = this.driverOf(rig); if (d) { d.onCrashed(inc, atFault, other, fee); this.onCollision?.(d, atFault); } this.touched(rig, 'crash', atFault, other); },
       playerReleased: (rig, inc) => this.driverOf(rig)?.onReleased(inc),
-      bump: (rig, fee, atFault, other, saved) => { this.driverOf(rig)?.onBump(fee, atFault, saved); this.touched(rig, 'bump', atFault, other); },
+      bump: (rig, fee, atFault, other, saved) => { const d = this.driverOf(rig); if (d) { d.onBump(fee, atFault, saved); this.onCollision?.(d, atFault); } this.touched(rig, 'bump', atFault, other); },
     });
     this.computeCosts();
     // the road mechanics of patrol manoeuvres (#61); who may ask is the authority's to decide
