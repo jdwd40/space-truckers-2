@@ -614,7 +614,8 @@ export class UIScene extends Phaser.Scene {
     if (!v) { this.showToast('No ship close enough ahead on this road', '#ffd27a', 2500); return; }
     if (!w.checkable) { this.showToast(`Only cargo ships have a registration to check: this is a ${shipName(v)}`, '#ffd27a', 3000); return; }
     this.checkAt = performance.now();
-    this.world.intelControl({ k: 'lookup', ship: v.id });
+    w.checked = null; // the last ship's answer must not stand beside this one while it is asked, or if there is none
+    w.intelControl({ k: 'lookup', ship: v.id });
   }
   /** the map, on the last answer while it shows, or else on the sightings */
   private openIntel() {
