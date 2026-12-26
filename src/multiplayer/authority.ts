@@ -18,6 +18,7 @@ import { COLONIES } from '../colonies';
 import { marketWire, type Landed, type MarketWire } from '../market';
 import { HAUL, Hauliers } from '../hauliers';
 import { rankOf, type Job } from '../sim/rules';
+import { contactsFor, Underworld, type Load, type ShadyViewer } from '../underworld';
 import { fleetFor, fleetVehicle, lockedReason, rankName, type OfficerStanding } from '../sim/fleet';
 import { needsLights } from '../sim/patrol';
 import type { Seg } from '../network';
@@ -38,6 +39,8 @@ export interface AuthorityOptions {
   snapshotHz?: number;
   /** AI hauliers in the world (default `HAUL.fleet`); 0 for a world only drivers supply */
   hauliers?: number;
+  /** illegal work on offer (#63, default true) */
+  underworld?: boolean;
   /** fill the roads with traffic before anyone joins (default true) */
   populate?: boolean;
   /** world seconds a disconnected driver keeps their admission slot (ADR 0002 `gracePeriodSeconds`) */
@@ -47,6 +50,8 @@ export interface AuthorityOptions {
 /** who a seat is: an account's public name and where its rig first appears */
 export interface SeatProfile {
   name: string; money?: number; station?: string;
+  /** the trucker career's underworld standing (#63); like money, it is read once, when the seat is made */
+  underworld?: number;
   /** the officer career's standing, for the HQ desk's fleet (#60) */
   officer?: OfficerStanding;
   /** the department vehicle issued for a shift under way: the driver rejoins on duty, at the HQ desk */
@@ -54,6 +59,9 @@ export interface SeatProfile {
 }
 
 interface Queued { seq: number; tick: number; a: Action }
+
+/** a standing from outside, as a whole number from 0 up */
+const standingOf = (n: number | undefined) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0);
 
 /** one account's place in the world */
 export class Seat {
@@ -75,6 +83,12 @@ export class Seat {
   known = new Map<number, number>();
   /** the job board on offer, for checking an accepted job */
   offered: Job[] | null = null;
+  /** the illegal work this driver has been shown at the board they stand at (#63) */
+  shady: Job[] = [];
+  /** underworld standing: never below 0. Null for a seat kept before #63, until its driver joins */
+  standing: number | null = null;
+  /** the standing last sent on this connection */
+  standingSent: number | null = null;
   /** the delivery summary the open board came with, kept through its refreshes (#57) */
   boardResult: unknown = null;
   /** the version of the public market this connection was last sent (#58) */
@@ -133,6 +147,8 @@ export class Authority {
   readonly freight: Freight;
   /** AI hauliers (#59): they supply the colonies through the same market; kept as `hauliers` */
   readonly hauliers: Hauliers;
+  /** illegal work (#63): its offers, kept as `underworld`; its contracts are the freight market's. Null where it is switched off */
+  readonly underworld: Underworld | null;
 
   readonly seed: number;
 
@@ -153,6 +169,8 @@ export class Authority {
     this.addSystem(this.freight);
     this.hauliers = new Hauliers(this.freight, this.sim, () => this.worldMs(), opts.hauliers);
     this.addSystem(this.hauliers);
+    this.underworld = opts.underworld === false ? null : new Underworld(this.freight, this.seed);
+    if (this.underworld) this.addSystem(this.underworld);
     // every job board a driver sees here is the market's: real spare stock to real room, quoted at the stocks of the day
     this.sim.jobs = (d, st) => this.freight.board(st.id, {
       rank: rankOf(d.st.earned), first: d.st.deliveries === 0, nowMs: this.worldMs(),
@@ -181,6 +199,7 @@ export class Authority {
       driver.hqDesk = true;
       seat = new Seat(key, profile.name, driver);
       seat.moneySeen = st.money;
+      seat.standing = standingOf(profile.underworld);
       // the standing first: the desk a rejoining officer is parked at is offered with it
       if (profile.officer) seat.officer = { rank: Math.max(0, Math.floor(profile.officer.rank)), reputation: Math.floor(profile.officer.reputation) };
       this.seats.set(key, seat);
@@ -201,6 +220,8 @@ export class Authority {
     }
     if (seat.driver.held) this.release(seat);
     if (profile.officer) seat.officer = { rank: Math.max(0, Math.floor(profile.officer.rank)), reputation: Math.floor(profile.officer.reputation) };
+    seat.standing ??= standingOf(profile.underworld);
+    seat.standingSent = null;
     seat.connected = true; seat.ready = false; seat.graceUntil = null; seat.rev++;
     seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = ''; seat.marketV = 0;
     seat.tokens = LIMITS.inputBurst; seat.refusals = 0;
@@ -456,7 +477,7 @@ export class Authority {
       if (!seat.connected || d.held || st.mode !== 'board' || !d.station || d.pstate !== 'docked' || st.job || !seat.offered || !this.sim.jobs) continue;
       const rows = this.sim.jobs(d, d.station);
       const sig = (jobs: Job[]) => jobs.map((j) => `${j.id}:${j.pay}:${j.locked ? 1 : 0}`).join('|');
-      if (sig(rows) === sig(seat.offered)) continue;
+      if (sig(rows) === sig(seat.offered) && sig(this.shadyRows(seat)) === sig(seat.shady)) continue;
       // the delivery summary the board opened with stays on it
       d.emit({ kind: 'board', station: d.station, jobs: rows, result: seat.boardResult as never });
       this.collect(seat);
@@ -484,16 +505,19 @@ export class Authority {
     const contractId = delivered ? seat.contractId : null;
     // the load lands at the destination dock as the pay is settled: stock, demand and wallet move in the same tick, once
     if (contractId) this.land(seat, contractId);
+    const standing = contractId ? this.stand(seat, contractId, 'delivered') : {};
     if (delivered) seat.contractId = null;
     const reason = delivered ? 'delivery' : st.fines > before.fines ? 'fine' : amount > 0 ? 'fare' : 'services';
     const eventId = contractId ? `contract:${contractId}:delivered` : `drive:${seat.key}:${this.tick}`;
-    this.outcomes.push({ t: 'money', key: seat.key, eventId, tick: this.tick, amount, reason, contractId });
+    this.outcomes.push({ t: 'money', key: seat.key, eventId, tick: this.tick, amount, reason, contractId, ...standing });
     seat.rev++;
   }
 
   /** land a delivered load, and tell the board it opened what that did to the colony's stock (#58) */
   private land(seat: Seat, id: string) {
     const c = this.freight.contract(id);
+    // an illegal load lands in no colony's stores, and says nothing about them
+    if (c?.illicit) { this.freight.deliver(id, this.worldMs()); return; }
     const before = c && this.economy.stock(c.to, c.commodity).available;
     const qty = this.freight.deliver(id, this.worldMs());
     if (!c || before === null || !qty || !seat.boardResult) return;
@@ -524,7 +548,44 @@ export class Authority {
   /** a contract ended without delivery: an outcome for the host to commit, by the contract id, once */
   private endContract(seat: Seat, contractId: string, to: 'cancelled' | 'failed', reason: string) {
     seat.contractId = null; seat.rev++;
-    this.outcomes.push({ t: 'contract', key: seat.key, eventId: `contract:${contractId}:${to}`, tick: this.tick, contractId, to, reason });
+    const standing = this.stand(seat, contractId, to);
+    this.outcomes.push({ t: 'contract', key: seat.key, eventId: `contract:${contractId}:${to}`, tick: this.tick, contractId, to, reason, ...standing });
+  }
+
+  // ------------------------------------------------------------------ illegal work (#63)
+
+  private shadyViewer(seat: Seat): ShadyViewer {
+    return { rank: rankOf(seat.driver.st.earned), standing: seat.standing ?? 0, nowMs: this.worldMs() };
+  }
+  /** the illegal work `seat` may be shown where it stands: nothing on a police shift */
+  private shadyRows(seat: Seat): Job[] {
+    const d = seat.driver;
+    return this.underworld && d.station && !d.duty ? this.underworld.board(d.station.id, this.shadyViewer(seat)) : [];
+  }
+
+  /** what the end of an illegal contract does to its driver's standing: part of the outcome that ends it, or nothing */
+  private stand(seat: Seat, contractId: string, how: 'delivered' | 'cancelled' | 'failed'): { standing?: number } {
+    const x = this.freight.contract(contractId)?.illicit;
+    if (!x) return {};
+    const was = seat.standing ?? 0, now = Math.max(0, was + (how === 'delivered' ? x.gain : how === 'cancelled' ? -x.cancel : -x.lose));
+    seat.standing = now;
+    return now === was ? {} : { standing: now - was };
+  }
+
+  /**
+   * Take an illegal load off `key`'s rig (#63): the contract fails unpaid, standing is lost and the driver carries on
+   * empty. The police work that leads here, the fine and the return to the depot are later issues' (#65 onwards). The
+   * load taken, or null, changing nothing, if there is no illegal load aboard: it was legal, not yet loaded, delivered
+   * first, or already confiscated.
+   */
+  confiscate(key: string): { contractId: string; load: Load } | null {
+    const seat = this.seats.get(key), id = seat?.contractId, c = id ? this.freight.contract(id) : null;
+    if (!seat || !id || !c?.illicit || c.status !== 'loaded') return null;
+    this.freight.fail(id, 'confiscated', this.worldMs());
+    this.endContract(seat, id, 'failed', 'confiscated');
+    seat.driver.dropJob('The load has been confiscated. The contract has failed and pays nothing.', '#ffb4b4');
+    this.collect(seat);
+    return { contractId: id, load: { ...c.illicit.truth } };
   }
 
   /** whether this tick sends snapshots */
@@ -559,15 +620,19 @@ export class Authority {
         else d.laneChange(a.d);
         break;
       case 'accept': {
-        const job = st.mode === 'board' && d.station ? seat.offered?.find((j) => j.id === a.job && !j.locked) : undefined;
+        // illegal work is on a list of its own, and only what this driver was shown is on it (#63): anything else, a contact
+        // they have not met included, gets the answer an unknown id gets
+        const job = st.mode === 'board' && d.station ? (a.illegal ? seat.shady : seat.offered)?.find((j) => j.id === a.job && !j.locked) : undefined;
         if (!job) { why = 'that job is not on offer here'; break; }
         // the offer is taken on the market first: goods reserved at the depot and room claimed at the destination as one
         // action, or (another driver was first, or the offer expired) not at all, and the board is shown again
-        const c = this.freight.accept(job.id, seat.key, d.station!.id, this.worldMs(), rankOf(st.earned));
+        const c = a.illegal
+          ? this.underworld?.accept(job.id, seat.key, d.station!.id, this.shadyViewer(seat)) ?? null
+          : this.freight.accept(job.id, seat.key, d.station!.id, this.worldMs(), rankOf(st.earned));
         if (!c) { why = 'that job has just gone; here is the board again'; seat.offered = null; d.openFirstBoard(); break; }
-        seat.offered = null;
+        seat.offered = null; seat.shady = [];
         // the driver's job is the contract as quoted for them: its pay and clock are fixed now
-        const mine: Job = { ...job, pay: c.pay, target: c.target, commodity: c.commodity, qty: c.qty };
+        const mine: Job = { ...job, pay: c.pay, target: c.target, qty: c.qty, ...(!c.illicit && { commodity: c.commodity }) };
         d.acceptJob(mine);
         seat.contractId = c.id; seat.rev++;
         // a load taken at its own depot goes aboard at once; a remote pickup loads when the rig docks there
@@ -575,7 +640,7 @@ export class Authority {
         // the job becomes a stored contract, committed with the driver's seat before anything else happens to it
         this.outcomes.push({
           t: 'accept', key: seat.key, eventId: `contract:${c.id}:accepted`, tick: this.tick,
-          contract: { id: c.id, from: c.from, to: c.to, cargo: mine.cargo, pay: c.pay, targetSeconds: c.target, commodity: c.commodity, quantity: c.qty },
+          contract: { id: c.id, from: c.from, to: c.to, cargo: c.illicit?.truth.label ?? mine.cargo, pay: c.pay, targetSeconds: c.target, quantity: c.qty, ...(c.illicit ? { illegal: true as const } : { commodity: c.commodity }) },
         });
         break;
       }
@@ -609,7 +674,7 @@ export class Authority {
         if (!hq || !d.hqDesk) why = 'there is no Police HQ desk here';
         else if (st.mode !== 'board' || !d.station || d.pstate !== 'docked') why = 'leave for Police HQ from a job board';
         else if (st.job) why = 'you have a contract';
-        else { seat.offered = null; d.departForHQ(hq); }
+        else { seat.offered = null; seat.shady = []; d.departForHQ(hq); }
         break;
       }
       case 'policy': if (st.mode !== 'drive' || !st.job) why = 'no contract to route'; else if (!d.setRoutePolicy(a.p)) why = 'unknown route policy'; break;
@@ -655,7 +720,9 @@ export class Authority {
 
   private wire(seat: Seat, e: SimEvent): EvWire | null {
     switch (e.kind) {
-      case 'board': seat.offered = e.jobs; seat.boardResult = e.result; return { kind: 'board', station: e.station.id, jobs: e.jobs, result: e.result };
+      case 'board':
+        seat.offered = e.jobs; seat.boardResult = e.result; seat.shady = this.shadyRows(seat);
+        return { kind: 'board', station: e.station.id, jobs: e.jobs, ...(seat.shady.length && { illegal: seat.shady }), result: e.result };
       case 'docked': return { kind: 'docked', station: e.station.id };
       case 'trans': return { kind: 'trans', trans: e.trans.id };
       case 'depart': return { kind: 'depart', seg: this.segIndex.get(e.seg)! };
@@ -773,7 +840,7 @@ export class Authority {
       place: this.placeOf(p),
       st: JSON.parse(JSON.stringify(d.st)) as DriverState,
       waypoint: d.waypoint ? [d.waypoint.x, d.waypoint.y] : null,
-      odo: seat.odo, epoch: seat.epoch,
+      odo: seat.odo, epoch: seat.epoch, underworld: seat.standing,
       duty: d.duty ? { ...d.duty } : null, hqDone: d.hqDone,
     };
   }
@@ -837,6 +904,7 @@ export class Authority {
       const seat = new Seat(ss.key, ss.name, d);
       seat.rev = ss.rev + 1; seat.contractId = st.job ? ss.contractId : null; seat.moneySeen = st.money;
       seat.odo = ss.odo; seat.epoch = ss.epoch + 1;
+      seat.standing = typeof ss.underworld === 'number' ? standingOf(ss.underworld) : null;
       seat.graceUntil = ss.connected ? this.tick + this.graceTicks : ss.graceUntil !== null && ss.graceUntil > this.tick ? ss.graceUntil : null;
       d.hqDesk = true;
       // on a shift (#60): back in the patrol car, with the truck's tank as it was parked
@@ -888,13 +956,17 @@ export class Authority {
     const now = this.worldMs();
     for (const seat of this.seats.values()) {
       const job = seat.driver.st.job;
-      if (!job || !seat.contractId || !job.commodity || !job.qty) continue;
+      if (!job || !seat.contractId || !job.qty || !(job.commodity || job.illegal)) continue;
+      // the private part comes back from the driver's own job; the goods a forged manifest names are the depot's export
+      const commodity = job.commodity ?? COLONIES.find((c) => c.station === job.from)?.exports;
+      if (!commodity) continue;
       this.freight.adopt({
-        id: seat.contractId, holder: seat.key, from: job.from, to: job.to, commodity: job.commodity, qty: job.qty, cls: job.cls,
+        id: seat.contractId, holder: seat.key, from: job.from, to: job.to, commodity, qty: job.qty, cls: job.cls, ...(job.illegal && { illicit: job.illegal }),
         pay: job.pay, target: job.target, remote: !!job.remote, acceptedMs: Math.max(0, now - Math.round(job.elapsed * 1000)), loadedMs: null,
         loaded: job.stage === 'deliver',
       });
     }
+    this.underworld?.reconcile(this.freight.active().map((c) => c.id), settled);
     this.freight.reconcile(settled, now);
     for (const c of this.freight.active()) {
       if (this.hauliers.holds(c.holder, c.id)) continue;
@@ -985,6 +1057,10 @@ export class Authority {
       policy: d.routePolicy, bayDone: d.bayDone, slotS: d.laybySlot ? d.laybySlot.s : null,
       duty: d.duty?.vehicle ?? null, hqDone: d.hqDone,
     };
+    if (seat.standing !== null && seat.standingSent !== seat.standing) {
+      seat.standingSent = seat.standing;
+      rec.underworld = { standing: seat.standing, contacts: contactsFor(seat.standing).map(({ id, name, station }) => ({ id, name, station })) };
+    }
     if (routeSig !== seat.routeSig) {
       seat.routeSig = routeSig; seat.routeV++;
       rec.routeV = seat.routeV; rec.route = p.route.map((t) => t.id); rec.goal = p.goal ? [goalSeg, p.goal.s] : null;

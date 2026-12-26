@@ -9,6 +9,8 @@ export interface SeatProfile {
   readonly name: string;
   readonly money?: number;
   readonly station?: string;
+  /** The trucker career's underworld standing (#63), read when the seat is made. */
+  readonly underworld?: number;
   /** The officer career's standing: which department vehicles the HQ desk offers (#60). */
   readonly officer?: { readonly rank: number; readonly reputation: number };
   /** The department vehicle issued for a shift under way: the driver rejoins on duty at HQ. */
@@ -60,6 +62,8 @@ export type EngineOutcome = (
         readonly id: string; readonly from: string; readonly to: string; readonly cargo: string; readonly pay: number; readonly targetSeconds: number;
         /** a freight contract (#57): its commodity and whole units; absent means one lot of `cargo` */
         readonly commodity?: string; readonly quantity?: number;
+        /** illegal work (#63): recorded with legality 'underworld' */
+        readonly illegal?: true;
       };
     }
   | {
@@ -70,9 +74,11 @@ export type EngineOutcome = (
       readonly amount: number;
       readonly reason: string;
       readonly contractId: string | null;
+      /** underworld standing gained with the pay (#63) */
+      readonly standing?: number;
     }
   | {
-      /** a contract ended without delivery (#57): a status change only, nothing paid or charged */
+      /** a contract ended without delivery (#57): a status change, with nothing paid or charged */
       readonly t: "contract";
       readonly key: string;
       readonly eventId: string;
@@ -80,6 +86,8 @@ export type EngineOutcome = (
       readonly contractId: string;
       readonly to: "cancelled" | "failed";
       readonly reason: string;
+      /** underworld standing lost with it (#63), negative */
+      readonly standing?: number;
     }
   | {
       /** a career change at the Police HQ desk (#60): a shift started in department vehicle `vehicle`, or ended */
