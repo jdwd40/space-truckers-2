@@ -40,9 +40,14 @@ describe('the guidance card', () => {
   it('says how it ended and offers nothing more', () => {
     for (const role of ['driver', 'officer'] as const) for (const state of ['refused', 'cancelled'] as const) {
       const c = stopCard(view({ role, state, place: null, leftS: 0, why: 'did not stop in time' }));
-      expect(c.lines).toEqual(['did not stop in time']); expect([c.clock, c.button]).toEqual(['', null]);
+      expect(c.lines).toEqual(['Did not stop in time']); expect([c.clock, c.button]).toEqual(['', null]);
     }
     expect(stopCard(view({ state: 'released', place: null })).title).toBe('You are free to go');
+  });
+  it('tells both parties the same reason for a wrongful arrest, and what became of the load after an arrest', () => {
+    for (const [state, why] of [['released', 'wrongful arrest: no evidence was found'], ['arrested', 'the load has been confiscated']] as const) for (const role of ['driver', 'officer'] as const) {
+      expect(stopCard(view({ role, state, place: null, why }))).toMatchObject({ lines: [why[0].toUpperCase() + why.slice(1)], button: null });
+    }
   });
   it('never speaks of guilt', () => {
     const all = (['ordered', 'complying', 'stopped', 'refused', 'cancelled', 'released'] as const).flatMap((state) => (['driver', 'officer'] as const).flatMap((role) => (['nearest', 'follow'] as const).map((dir) => stopCard(view({ state, role, dir, why: 'x' })))));

@@ -23,6 +23,7 @@ import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type R
 import { cameraLine, type Registration } from './sim/sightings';
 import { canCheck, openStop, shipChosen, shipsAhead } from './stopview';
 import type { StopDir, StopPlaceView } from './sim/stop';
+import type { CheckKind } from './sim/inspection';
 import { STATION_R } from './sim/dock';
 import { mpSession, createClient } from './multiplayer/session';
 import type { NetClient } from './multiplayer/client';
@@ -697,6 +698,15 @@ export class WorldScene extends Phaser.Scene {
   get checkable(): boolean { const v = this.checkTarget; return !!v && canCheck(v); }
   /** the traffic stop this driver is party to (#66), from either side; null with none */
   get stop() { return this.mp?.stop ?? null; }
+  /** the inspection at that stop (#67), as this party may see it; null with none */
+  get inspect() { return this.mp?.inspect ?? null; }
+  /** a stop beside this officer that they may take over (#67) */
+  get takeOver() { return this.onPatrol ? this.mp?.takeOver ?? null : null; }
+  /** run a check, hand a stop over, take one over, or arrest its driver (#67, #68) */
+  inspectControl(a: { k: 'check'; check: CheckKind } | { k: 'handOver'; on: boolean } | { k: 'takeOver'; ship: number } | { k: 'arrest' }) {
+    if (!this.onPatrol || !this.mp) return;
+    this.mp.control(a); this.drainEvents();
+  }
   /** the ship the officer picked themselves; it stands while that ship is still ahead */
   private chosen: number | null = null;
   /** the safe places last offered for a ship */

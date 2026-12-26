@@ -1,6 +1,6 @@
 # How a stop ends: release, arrest or the dock (#68)
 
-Rules: `Authority.arrest`, `driverLeft` and `stopEnded` in `src/multiplayer/authority.ts`; figures in `src/arrest.ts`. Tests: `src/multiplayer/arrest.test.ts` and, with the database, `server/test/arrest.test.ts`. The stop itself is in [stops.md](stops.md), the checks and what they find in [inspections.md](inspections.md). The screens are a separate piece of work.
+Rules: `Authority.arrest`, `driverLeft` and `stopEnded` in `src/multiplayer/authority.ts`; figures in `src/arrest.ts`. Tests: `src/multiplayer/arrest.test.ts` and, with the database, `server/test/arrest.test.ts`. The stop itself is in [stops.md](stops.md), the checks and what they find in [inspections.md](inspections.md).
 
 ## Three ends
 
@@ -51,6 +51,12 @@ A wrongful arrest, or the arrest of an AI driver, is the second alone (`wrongful
 **A restart in the middle.** An arrest not yet committed never happened: the stop is open again and the arrest can be made. One that was committed stands even if the world comes back from an older save: each seat keeps the last stops it saw end (`SeatState.ended`), and those are closed as they ended. The same goes for time added to a deadline. An AI ship's stop is over after any restart.
 
 There is no database migration.
+
+## On screen
+
+- **Arrest asks first.** With evidence the question names it and says that the load is confiscated. Without, it says that no finding supports an arrest and what a wrongful one costs the officer. The button that opens it looks the same either way.
+- **Both parties' cards** give the reason the server sends, in the same words.
+- **An arrested driver's job board** says what it cost where a delivery says what it paid: the fine, the load, the contract and the reputation.
 
 ## On the wire
 

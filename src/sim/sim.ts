@@ -13,6 +13,7 @@ import { Roadworks } from '../roadworks';
 import { calculateHandling, calculateServiceBrake } from '../handling';
 import { Rng, type RandomSource } from './rng';
 import type { HQDesk } from './fleet';
+import { driveOf } from './fleet';
 import { PATROL_CAR, type PatrolMoveRules } from './patrol';
 import type { CameraFine, Registration } from './sightings';
 import { PatrolRules, keepsStrip, onStrip, stripLimit } from './patrol-rules';
@@ -114,7 +115,7 @@ export type SimEvent =
 
 export type DriveState = 'drive' | 'docking' | 'docked' | 'pulled' | 'park' | 'parked' | 'fuel' | 'repair' | 'hq';
 
-/** the department's patrol car: its size and handling are `PATROL_CAR` (src/sim/patrol.ts) */
+/** the department's vehicles have the size of `PATROL_CAR` (src/sim/patrol.ts); each drives in its own way (`driveOf`, #73) */
 const PATROL = PATROL_CAR;
 /** a driver's own truck cab (traffic.ts SPEC.player) */
 const TRUCK = { cab: 26, w: 17 };
@@ -243,7 +244,7 @@ export class Driver implements PlayerCtl {
     if (v.state === 'crashed') return 0;
     if (this.pstate === 'docked' || this.pstate === 'fuel' || this.pstate === 'pulled' || this.pstate === 'parked' || this.pstate === 'repair' || this.pstate === 'hq') return 0;
     if (st.braking) return 0;
-    const cab = this.duty ? PATROL.speed : cabSpeedOf(st.up.cab);
+    const cab = this.duty ? driveOf(this.duty.vehicle).speed : cabSpeedOf(st.up.cab);
     let vd = SPEEDS[st.speedSet] * cab;
     // against the traffic (#61): slowly, and only with the lights on
     if (isAcross(v)) vd = v.beacons ? Math.min(vd, PATROL.contraSpeed) : 0;
@@ -453,7 +454,7 @@ export class Driver implements PlayerCtl {
   /** Recompute from the unmodified cab, never from an already load-scaled limit. */
   applyUpgrades() {
     if (this.baseAMax <= 0) return;
-    if (this.duty) { Object.assign(this.veh, { aMax: PATROL.aMax, bComf: PATROL.bComf, maxBrake: PATROL.maxBrake }); return; }
+    if (this.duty) { const { aMax, bComf, maxBrake } = driveOf(this.duty.vehicle); Object.assign(this.veh, { aMax, bComf, maxBrake }); return; }
     const job = this.st.job;
     const payload = job?.stage === 'deliver' ? CLASSES[job.cls].payloadTonnes : 0;
     Object.assign(this.veh, calculateHandling(this.baseAMax, cabAccelOf(this.st.up.cab), payload));

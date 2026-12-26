@@ -5,7 +5,8 @@
 //   event ID is the game event, so a repeat is a no-op. A police shift started
 //   or ended at the HQ desk (#60) commits the same way: the account's role and
 //   issued vehicle with the seat that carries the duty, never one without the
-//   other; a repeat finds the role already set and changes nothing.
+//   other; a repeat finds the role already set and changes nothing. So does a
+//   promotion (#73), which the books themselves must bear out.
 // - A disconnect saves its seat at once, so the grace period it starts
 //   survives a crash.
 // - A checkpoint saves the world and every seat in one transaction, with the
@@ -14,7 +15,7 @@
 //   ledger and the contracts table, not from the checkpoint.
 // - World time stops while the server is down. A downtime catch-up, if
 //   configured, is applied once per downtime and recorded with its checkpoint.
-import { CareerError } from "../careers.ts";
+import { CareerError, type OfficerCareer } from "../careers.ts";
 import type { Persistence } from "../index.ts";
 import { SettlementError, type LedgerEntryInput, type Transition } from "../settlement.ts";
 import { WorldError, type WorldStep } from "../world.ts";
@@ -122,7 +123,7 @@ export class WorldKeeper implements WorldKeeping {
         duty = { vehicle: careers.officer.issuedVehicle, truckFuel: duty?.truckFuel ?? (typeof st["fuel"] === "number" ? st["fuel"] : 1) };
       }
       // standing, like money, is as the ledger has it (#63), and so are the officer's pay and reputation (#72)
-      const officer = { rank: careers.officer.rank, reputation: careers.officer.professionalReputation, funds: careers.officer.funds };
+      const officer = this.#officer(pl.accountId, careers.officer);
       seats.push({ ...ss, contractId, st, duty, underworld: careers.trucker.underworldReputation, officer });
     }
     const base: EngineWorldState = world ?? { v: 1, tick: 0, clk: 0, quietCarryMs: 0, signals: [], pax: [], systems: {} };
@@ -162,7 +163,21 @@ export class WorldKeeper implements WorldKeeping {
     this.stats.committed += counts.committed;
     this.stats.repeated += counts.repeated;
     this.stats.refused += counts.refused;
-    for (const [o, err] of refusals) this.#opts.onRefused?.(o, err);
+    for (const [o, err] of refusals) {
+      if (o.t === "rank") this.#restand(engine, o.key);
+      this.#opts.onRefused?.(o, err);
+    }
+  }
+
+  /** An officer's standing as the books have it. */
+  #officer(accountId: number, o: OfficerCareer) {
+    return { rank: o.rank, reputation: o.professionalReputation, funds: o.funds, work: this.#p.careers.work(accountId) };
+  }
+
+  /** The running world gave a rank the books do not bear out (#73): its seat goes back to theirs, or it would keep the vehicles. */
+  #restand(engine: Engine, key: string): void {
+    const careers = this.#p.careers.get(accountOf(key));
+    if (careers) engine.correctOfficer(key, this.#officer(careers.accountId, careers.officer));
   }
 
   saveSeat(engine: Engine, key: string): void {
@@ -260,6 +275,14 @@ export class WorldKeeper implements WorldKeeping {
         transitions.push({ entity: "incident", id: o.eventId, from: "open", to: "recorded" });
       }
       return this.#p.settlement.settleInTransaction({ eventId: o.eventId, worldTimeMs, transitions, entries: officerEntries(accountId, o.entries, o.capture?.id) }).status;
+    }
+    if (o.t === "rank") {
+      if (this.#p.settlement.isSettled(o.eventId)) return "already-applied";
+      this.#p.careers.promoteInTransaction(accountId, o);
+      this.#p.world.openIncident({ id: o.eventId, kind: "promotion", status: "open", subjectAccountId: accountId, contractId: null, openedWorldMs: worldTimeMs });
+      return this.#p.settlement.settleInTransaction({
+        eventId: o.eventId, worldTimeMs, transitions: [{ entity: "incident", id: o.eventId, from: "open", to: "recorded" }],
+      }).status;
     }
     if (o.t === "role") {
       const status = this.#p.careers.changeRoleInTransaction(accountId, { role: o.role, vehicle: o.vehicle });

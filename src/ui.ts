@@ -4,7 +4,9 @@ import { GIVE_UP_KEY, GIVE_YES_KEY, giveRow, giveTextWidth, giveUpBox, giveUpLin
 import type { UnderworldRec } from './multiplayer/protocol';
 import { backupButton, backupLine } from './sim/backup';
 import { ANSWER_MS, CHECK_KEY, INTEL_KEY, NEWS_MS, answerLines, descText } from './intelview';
-import { END_GUARD_MS, FOLLOW_KEY, NEXT_SHIP_KEY, PLACE_KEYS, SHIP_CHOICES, STOP_KEY, openStop, placeFace, shipChoiceLayout, shipName, stopCard, stopCardLayout, type ShipChoice } from './stopview';
+import { END_GUARD_MS, FOLLOW_KEY, NEXT_SHIP_KEY, PLACE_KEYS, SHIP_CHOICES, STOP_KEY, choiceGrid, openStop, placeFace, shipChoiceLayout, shipName, stopCard, stopCardLayout, type ShipChoice } from './stopview';
+import { INSPECT_CHOICES, INSPECT_KEY, arrestAsk, arrestCost, choiceFace, choiceLive, driverCard, pagesOf, recordCard, recordLayout, takeOverCard, type InspectChoice } from './inspectview';
+import type { OfficerInspection } from './sim/inspection';
 import { LOOKUP, type Registration } from './sim/sightings';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
 import Phaser from 'phaser';
@@ -46,7 +48,7 @@ export class UIScene extends Phaser.Scene {
   laneBtns: Btn[] = [];
   /** patrol controls (#61): shown only on a shift in a department car */
   patrolC!: Phaser.GameObjects.Container; patrolT!: Phaser.GameObjects.Text; patrolU = 1;
-  patrolBtns: { lights?: Btn; siren?: Btn; /** on a phone: opens and closes the manoeuvres */ more?: Btn; backup?: Btn; check?: Btn; /** desktop: orders or ends a stop */ stop?: Btn; /** the choices for the ship ahead (#66) */ ship?: Partial<Record<ShipChoice, Btn>>; moves: Partial<Record<PatrolMove, Btn>> } = { moves: {} };
+  patrolBtns: { lights?: Btn; siren?: Btn; /** on a phone: opens and closes the manoeuvres */ more?: Btn; backup?: Btn; check?: Btn; /** desktop: orders or ends a stop */ stop?: Btn; /** the choices for the ship ahead (#66) */ ship?: Partial<Record<ShipChoice, Btn>>; /** the choices at a stopped vehicle (#67) */ inspect?: Partial<Record<InspectChoice, Btn>>; moves: Partial<Record<PatrolMove, Btn>> } = { moves: {} };
   /** on a phone, whether the manoeuvres are open */
   patrolOpen = false;
   /** the backup status line (#62): its text and, on a phone, the chip behind it */
@@ -175,8 +177,12 @@ export class UIScene extends Phaser.Scene {
       if (k === 'n' || k === 'escape' || k === 'backspace' || k === 'enter' || k === GIVE_UP_KEY) { this.closeGiveUp(); return; }
     }
     if (k === GIVE_UP_KEY && this.mayGiveUp()) { this.askGiveUp(); return; }
-    // (Esc shuts the choices for a ship ahead before it pauses)
-    if (k === 'escape' && this.shipOpen) { this.shipOpen = false; return; }
+    if (this.arrestQ) {
+      if (k === 'enter') { this.arrest(e.timeStamp); return; }
+      if (k === 'escape' || k === 'backspace' || k === 'n') { this.closeArrest(); return; }
+    }
+    // (Esc shuts the open choices before it pauses)
+    if (k === 'escape' && (this.shipOpen || this.checksOpen)) { this.shipOpen = this.checksOpen = false; return; }
     if (k === 'escape' || k === 'p') { this.togglePause(); return; }
     if (this.board) { this.boardKey(k); return; }
     if (this.modal && !this.sheet) {
@@ -188,7 +194,7 @@ export class UIScene extends Phaser.Scene {
       const a = patrolKey(k, this.world, this.patrolWait, this.time.now);
       if (a) { this.patrol(a); return; }
       if (k === LIGHTS_KEY || k === SIREN_KEY) return;
-      if (this.shipKey(k, e.repeat)) return;
+      if (this.inspectKey(k, e.repeat) || this.shipKey(k, e.repeat)) return;
       if (k === CHECK_KEY) { if (!e.repeat) this.checkShip(); return; }
       if (k === INTEL_KEY) { this.openIntel(); return; }
       if (k === DUTY_KEY) { if (!e.repeat) this.openSheet(); return; }
@@ -218,8 +224,16 @@ export class UIScene extends Phaser.Scene {
     const job = G.job;
     if (this.giveAsk || !job || !this.mayGiveUp()) return;
     sfx.click();
+    const keys = !patrolCompact(this.scale.width, this.scale.height);
+    const box = this.question(['Give up this job?', ...giveUpLines(job, this.world.mp!.underworld?.standing ?? 0)],
+      keys ? 'Keep job  (Esc)' : 'Keep job', () => this.closeGiveUp(), keys ? `Give up  (${GIVE_YES_KEY.toUpperCase()})` : 'Give up', (t) => this.giveUp(t));
+    const ask = this.giveAsk = { key: `${job.id}:${job.stage}`, shown: null as number | null, box };
+    this.whenDrawn((at) => { ask.shown = at; });
+  }
+  /** a question over the cards, clear of the road: `keep` changes nothing, `yes` is told when it was pressed */
+  private question(lines: string[], keep: string, onKeep: () => void, yes: string, onYes: (pressed: number) => void): Phaser.GameObjects.Container {
     const W = this.scale.width, H = this.scale.height, u = this.u, box = this.add.container(0, 0);
-    const words = this.txt(0, 0, ['Give up this job?', ...giveUpLines(job, this.world.mp!.underworld?.standing ?? 0)].join('\n'), 14, '#ffffff', false)
+    const words = this.txt(0, 0, lines.join('\n'), 14, '#ffffff', false)
       .setFontSize(Math.max(12, Math.round(15 * u))).setLineSpacing(3).setWordWrapWidth(giveTextWidth(W, H, u));
     const l = giveUpBox(W, H, u, words.height);
     const bg = this.add.graphics();
@@ -228,16 +242,14 @@ export class UIScene extends Phaser.Scene {
     // presses on the panel stop here: nothing under it is meant
     bg.setInteractive(new Phaser.Geom.Rectangle(l.panel.x, l.panel.y, l.panel.w, l.panel.h), Phaser.Geom.Rectangle.Contains);
     box.add([bg, words.setPosition(l.text.x, l.text.y)]);
-    const keys = !patrolCompact(W, H);
     const add = (q: Rect, label: string, run: (t: number) => void, fill: number, stroke: number) => {
       const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, 15, () => run(this.input.activePointer.downTime), fill, stroke);
       b.t.setFontSize(14); box.add(b.c);
     };
-    add(l.keep, keys ? 'Keep job  (Esc)' : 'Keep job', () => this.closeGiveUp(), 0x1f8a5a, 0x7ff0c0);
-    add(l.give, keys ? `Give up  (${GIVE_YES_KEY.toUpperCase()})` : 'Give up', (t) => this.giveUp(t), 0x5a1f28, 0xff6b6b);
+    add(l.keep, keep, () => onKeep(), 0x1f8a5a, 0x7ff0c0);
+    add(l.give, yes, onYes, 0x5a1f28, 0xff6b6b);
     this.root.add(box);
-    const ask = this.giveAsk = { key: `${job.id}:${job.stage}`, shown: null as number | null, box };
-    this.whenDrawn((at) => { ask.shown = at; });
+    return box;
   }
   private closeGiveUp() { this.giveAsk?.box.destroy(true); this.giveAsk = null; }
   /** `pressed`: when the finger or key went down. Taken only once the question has been on screen long enough to read */
@@ -427,7 +439,7 @@ export class UIScene extends Phaser.Scene {
     this.jobG = this.add.graphics(); R.add(this.jobG);
     this.jobT = this.txt(30 * u, 104 * u, '', 17, '#ffffff'); R.add(this.jobT);
     this.jobSub = this.txt(30 * u, 128 * u, '', 14, '#bcd2ff', false); this.jobSub.setLineSpacing(4 * u); R.add(this.jobSub);
-    this.giveAsk = null;
+    this.giveAsk = null; this.arrestQ = null;
     // in multiplayer the whole job card opens the question; nothing is given up without the answer
     this.giveT = this.txt(30 * u, 0, '', 14, '#ffb4a0').setFontSize(Math.max(11, Math.round(14 * u))).setVisible(false); R.add(this.giveT);
     this.giveZ = this.add.zone(14 * u, 94 * u, 300 * u, 104 * u).setOrigin(0).setInteractive(); this.giveZ.input!.enabled = false;
@@ -607,7 +619,7 @@ export class UIScene extends Phaser.Scene {
     };
     if (phone) {
       // no panel on a phone: the buttons alone, clear of the car and the road beside it, and each says its own state
-      const portrait = W < H, room = { bottom: bottom - (portrait && !uprightPhone(W, H) ? 14 : 0), navLeft: this.navC.x - this.navC.R, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y }, L = patrolPhoneLayout(W, H, room), S = shipChoiceLayout(W, H, room);
+      const portrait = W < H, room = { bottom: bottom - (portrait && !uprightPhone(W, H) ? 14 : 0), navLeft: this.navC.x - this.navC.R, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y }, L = patrolPhoneLayout(W, H, room), S = shipChoiceLayout(W, H, room), cells = choiceGrid(W, H, room);
       const at = (q: Rect, label: string, size: number, run: () => void) => {
         const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, size, run);
         b.t.setAlign('center').setWordWrapWidth(q.w - 8);
@@ -626,9 +638,10 @@ export class UIScene extends Phaser.Scene {
         backup: at(L.backup, backupFace(this.world.backup), 12, () => this.patrolBackup()),
         lights: at(L.lights, 'LIGHTS\nOFF', 12, () => this.patrolToggle('lights')),
         siren: at(L.siren, 'SIREN\nOFF', 12, () => this.patrolToggle('siren')),
-        more: at(L.more, 'MOVES\n•••', 12, () => { sfx.click(); if (this.shipOpen) this.shipOpen = false; else this.patrolOpen = !this.patrolOpen; }),
+        more: at(L.more, 'MOVES\n•••', 12, () => { sfx.click(); if (this.shipOpen || this.checksOpen) this.shipOpen = this.checksOpen = false; else this.patrolOpen = !this.patrolOpen; }),
         check: at(L.check, 'Ship ahead', 13, () => { this.patrolOpen = false; if (openStop(this.world.stop)) this.checkShip(); else this.openShip(); }),
         ship: Object.fromEntries(SHIP_CHOICES.map((k) => [k, at(S[k], k === 'nearest' ? 'Nearest place' : k === 'follow' ? 'Follow me' : k === 'check' ? 'Check plate' : k === 'next' ? 'Next ship' : 'No other\nplace', 12, () => this.shipChoice(k))])),
+        inspect: Object.fromEntries(INSPECT_CHOICES.map((k, i) => [k, at(cells[i], k === 'cargo' ? 'Cargo\nafter papers' : 'Deep scan\nneeds a unit', 12, () => this.inspectChoice(k))])),
         moves: Object.fromEntries(PATROL_MOVES.map((m, i) => [m, at(L.moves[i], MOVE_LABEL[m], 13, () => { this.patrolOpen = false; this.patrol({ k: 'move', m }); })])),
       };
       c.setVisible(false); this.root.add(c);
@@ -657,6 +670,9 @@ export class UIScene extends Phaser.Scene {
     // the choices for a stop open over the manoeuvres
     const labels: [ShipChoice, string][] = [['nearest', `Nearest  ${STOP_KEY.toUpperCase()}`], ['follow', `Follow me  ${FOLLOW_KEY.toUpperCase()}`], ['place0', ''], ['place1', ''], ['place2', ''], ['next', `Next ship  ${NEXT_SHIP_KEY.toUpperCase()}`]];
     this.patrolBtns.ship = Object.fromEntries(labels.map(([k, l], i) => { const b = fit(this.btn(cx(i % 2), y + Math.floor(i / 2) * (rowH + gap) + rowH / 2, half, rowH, l, 12, () => this.shipChoice(k), 0x1d3a5c, CYAN), 12); c.add(b.c); return [k, b]; }));
+    // and those at a stopped vehicle (#67): its release is the button under them, and the record is on its card
+    const at = INSPECT_CHOICES.filter((k) => k !== 'release' && k !== 'back');
+    this.patrolBtns.inspect = Object.fromEntries(at.map((k, i) => { const b = fit(this.btn(cx(i % 2), y + Math.floor(i / 2) * (rowH + gap) + rowH / 2, half, rowH, k === 'deep' ? 'Deep scan\nneeds a unit  F' : 'Cargo\nafter papers  X', 12, () => this.inspectChoice(k), 0x1d3a5c, CYAN), 12); c.add(b.c); return [k, b]; }));
     this.patrolBtns.backup = fit(this.btn(x0 + pw / 2, by + rowH / 2, pw - pad * 2, rowH, '', 13, () => this.patrolBackup()), 13); c.add(this.patrolBtns.backup.c);
     this.backupG = null;
     this.backupT = this.txt(x0 + pw / 2, by + rowH + lineH / 2, '', 12, '#ffffff', true, [0.5, 0.5]).setFontSize(Math.round(12 * pu)).setAlign('center').setWordWrapWidth(pw - pad * 2); c.add(this.backupT);
@@ -716,28 +732,97 @@ export class UIScene extends Phaser.Scene {
     else this.stopPress();
     return true;
   }
+  // ---- at a stopped vehicle: checks (#67) and arrest (#68)
+  /** the officer's choices at a stopped vehicle are open; they open by themselves once, when the officer is beside it */
+  private checksOpen = false;
+  private checksFor = -1;
+  private page = 0;
+  /** the inspection this officer runs, while the vehicle stands */
+  private get inspecting(): OfficerInspection | null {
+    const s = this.world.stop, i = this.world.inspect;
+    return this.world.onPatrol && s?.state === 'stopped' && i?.role === 'officer' && i.stop === s.id ? i : null;
+  }
+  private inspectChoice(k: InspectChoice) {
+    const v = this.inspecting, w = this.world, upright = this.scale.width < this.scale.height;
+    if (!v) return;
+    if (k === 'release') { this.stopPress(); return; }
+    if (k === 'back') { sfx.click(); this.checksOpen = !this.checksOpen; this.patrolOpen = false; return; }
+    if (k === 'handOver') { sfx.click(); w.inspectControl({ k, on: !v.handingOver }); return; }
+    if (k === 'arrest') { this.askArrest(v); return; }
+    if (!choiceLive(k, v)) { if (v.blocked) this.showToast(`${v.blocked[0].toUpperCase()}${v.blocked.slice(1)}`, '#ffd27a', 2500); return; }
+    // upright, the record has the choices' place, and the check runs there
+    sfx.click(); this.page = 0; if (upright && this.patrolBtns.more) this.checksOpen = false;
+    w.inspectControl({ k: 'check', check: k });
+  }
+  /** the keys at a stopped vehicle, and to take a stop over; true when the key was one of them */
+  private inspectKey(k: string, repeat: boolean): boolean {
+    const c = INSPECT_CHOICES.find((x) => INSPECT_KEY[x] === k);
+    if (!c) return false;
+    if (this.inspecting) { if (!repeat) this.inspectChoice(c); return true; }
+    if (c !== 'handOver' || !this.world.takeOver || openStop(this.world.stop)) return false;
+    if (!repeat) this.takeStop();
+    return true;
+  }
+  private takeStop() { const t = this.world.takeOver; if (t) { sfx.click(); this.world.inspectControl({ k: 'takeOver', ship: t.ship }); } }
+  private beforeArrest: { stop: number; money: number } | null = null;
+  private arrestQ: { key: string; shown: number | null; box: Phaser.GameObjects.Container } | null = null;
+  private askArrest(v: OfficerInspection) {
+    if (this.arrestQ) return;
+    if (v.blocked) { this.showToast(`${v.blocked[0].toUpperCase()}${v.blocked.slice(1)}`, '#ffd27a', 2500); return; }
+    sfx.click();
+    const keys = !patrolCompact(this.scale.width, this.scale.height);
+    const q = this.arrestQ = { key: `${v.stop}:${v.discrepancies.join()}`, shown: null as number | null, box: this.question(arrestAsk(v), keys ? 'Do not  (Esc)' : 'Do not', () => this.closeArrest(), keys ? 'Arrest  (Enter)' : 'Arrest', (t) => this.arrest(t)) };
+    this.whenDrawn((at) => { q.shown = at; });
+  }
+  private closeArrest() { this.arrestQ?.box.destroy(true); this.arrestQ = null; }
+  private arrest(pressed: number) {
+    if (!this.arrestQ || !mayTake(this.arrestQ.shown, pressed)) return;
+    this.closeArrest(); sfx.click(); this.world.inspectControl({ k: 'arrest' });
+  }
   private stopC: Phaser.GameObjects.Container | null = null; private stopState = '';
   /** the guidance card, over the sat-nav banner while there is a stop to show, for the officer and the driver alike */
   private drawStop() {
-    // (the choices for the next stop take the place of a card about the last one)
-    const s = G.mode === 'drive' ? this.world.stop : null, v = this.shipOpen && !openStop(s) ? null : s, card = v && stopCard(v), key = card ? JSON.stringify(card) : '';
+    const w = this.world, W = this.scale.width, H = this.scale.height, over = W < H && !!this.patrolBtns.more;
+    // (the choices for the next stop take the place of a card about the last one; upright, those at a stopped vehicle do too)
+    const s = G.mode === 'drive' ? w.stop : null, v = (this.shipOpen && !openStop(s)) || (this.checksOpen && over) ? null : s;
+    const mine = v && this.inspecting, theirs = v?.state === 'stopped' && w.inspect?.role === 'driver' && w.inspect.stop === v.id ? w.inspect : null;
+    const take = !openStop(s) && !this.shipOpen && G.mode === 'drive' ? w.takeOver : null;
+    // what the driver had before an arrest, to say on the depot's board what it cost
+    if (s?.role === 'driver' && s.state === 'stopped') this.beforeArrest = { stop: s.id, money: G.money };
+    const card = take ? takeOverCard(take) : mine ? recordCard(mine, w.mp!.you.name, (id) => w.net.byId[id]?.name ?? id) : theirs ? driverCard(theirs) : v && stopCard(v);
+    const key = card ? `${JSON.stringify(card)}:${this.page}:${this.checksOpen}` : '';
     if (this.last.stop === key && (!key || this.stopC?.active)) return;
-    const was = this.stopState, now = v ? `${v.id}:${v.state}` : '';
-    if (now && now !== was) { if (v!.role === 'driver' && v!.state === 'ordered') sfx.warn(); else sfx.click(); }
+    const was = this.stopState, now = s ? `${s.id}:${s.state}` : '';
+    if (now && now !== was) { if (s!.role === 'driver' && s!.state === 'ordered') sfx.warn(); else sfx.click(); }
     this.last.stop = key; this.stopState = now;
     this.stopC?.destroy(true); this.stopC = null;
     if (!card) return;
-    const W = this.scale.width, H = this.scale.height, b = this.banner, c = this.stopC = this.add.container(0, 0), size = Math.max(11, Math.round(13 * this.bu));
-    const t = [card.title, ...card.lines, card.clock].map((s, i, all) => this.txt(0, 0, s, 13, i === 0 ? '#ffffff' : i === all.length - 1 ? '#ffe27a' : '#cfe6ff', i === 0 || i === all.length - 1).setFontSize(i === 0 ? size + 3 : size).setLineSpacing(1)).filter((x) => x.text || (x.destroy(), false));
-    const height = (w: number) => t.reduce((h, x) => h + x.setWordWrapWidth(w).height + 3, -3);
-    const l = stopCardLayout(W, H, b, height, !!card.button), g = this.add.graphics();
-    g.fillStyle(PANEL, 1); g.fillRoundedRect(l.box.x, l.box.y, l.box.w, l.box.h, 12);
-    g.lineStyle(3, card.tone, 1); g.strokeRoundedRect(l.box.x, l.box.y, l.box.w, l.box.h, 12);
+    const b = this.banner, c = this.stopC = this.add.container(0, 0), size = Math.max(11, Math.round(13 * this.bu)), g = this.add.graphics(), keys = !this.patrolBtns.more;
     c.add(g);
-    let y = l.text.y;
-    for (const x of t) { x.setPosition(l.text.x, y); y += x.height + 3; c.add(x); }
-    if (l.button) { const q = l.button, e = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, card.button!, 12, () => this.stopPress(), 0x5a1f28, 0xff6b6b); e.t.setFontSize(12).setAlign('center'); c.add(e.c); }
+    const words = [card.title, ...card.lines, card.clock].map((x, i, all) => this.txt(0, 0, x, 13, i === 0 ? '#ffffff' : i === all.length - 1 && card.clock ? '#ffe27a' : x.startsWith('EVIDENCE') ? '#ffd27a' : '#cfe6ff', i === 0 || (i === all.length - 1 && !!card.clock) || x.startsWith('EVIDENCE')).setFontSize(i === 0 ? size + 3 : size).setLineSpacing(1)).filter((x) => x.text || (x.destroy(), false));
+    let shown = words, box: Rect, at: { x: number; y: number }, buttons: { q: Rect; label: string; run: () => void; end: boolean }[] = [];
+    if (mine) {
+      // the record can be longer than its place: it turns a page at a time
+      const measure = (n: number) => { const l = recordLayout(W, H, this.u, b, n), hs = words.map((x) => x.setWordWrapWidth(l.width).height); return { l, hs, pages: pagesOf(hs.slice(1), l.room - hs[0] - 3) }; };
+      let m = measure(1); if (m.pages.length > 1) m = measure(2);
+      const n = m.pages.length, page = this.page % n;
+      shown = [words[0], ...m.pages[page].map((i) => words[i + 1])];
+      for (const x of words) if (!shown.includes(x)) x.destroy();
+      box = m.l.box(shown.reduce((h, x) => h + x.height + 3, -3)); at = { x: box.x + 8, y: box.y + 8 };
+      const face = [{ label: `${this.checksOpen ? 'Close' : 'Checks'}${keys ? `  ${INSPECT_KEY.back.toUpperCase()}` : ''}`, run: () => this.inspectChoice('back') }, { label: `More ${page + 1}/${n}`, run: () => { sfx.click(); this.page = (page + 1) % n; } }];
+      buttons = m.l.buttons(box).map((q, i) => ({ q, ...face[i], end: false }));
+    } else {
+      const l = stopCardLayout(W, H, b, (width) => words.reduce((h, x) => h + x.setWordWrapWidth(width).height + 3, -3), !!card.button);
+      box = l.box; at = l.text;
+      if (l.button) buttons = [{ q: l.button, label: take && keys ? `${card.button}  ${INSPECT_KEY.handOver.toUpperCase()}` : card.button!, run: () => (take ? this.takeStop() : this.stopPress()), end: !take }];
+    }
+    g.fillStyle(PANEL, 1); g.fillRoundedRect(box.x, box.y, box.w, box.h, 12);
+    g.lineStyle(3, card.tone, 1); g.strokeRoundedRect(box.x, box.y, box.w, box.h, 12);
+    let y = at.y;
+    for (const x of shown) { x.setPosition(at.x, y); y += x.height + 3; c.add(x); }
+    for (const o of buttons) { const q = o.q, e = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, o.label, 12, o.run, ...(o.end ? [0x5a1f28, 0xff6b6b] : [])); e.t.setFontSize(12).setAlign('center').setWordWrapWidth(q.w - 6); c.add(e.c); }
     this.root.add(c);
+    if (this.arrestQ) this.root.bringToTop(this.arrestQ.box);
   }
 
   // ------------------------------------------------------------------ registration checks and sightings (#65)
@@ -800,15 +885,22 @@ export class UIScene extends Phaser.Scene {
     // the manoeuvres close with the shift, and in an accident, where the camera brings the car up the screen
     if (!on || w.player.state === 'crashed') this.patrolOpen = this.shipOpen = false;
     if (openStop(w.stop)) this.shipOpen = false;
+    const insp = this.inspecting;
+    if (!insp) this.checksOpen = false;
+    else if (!insp.blocked && this.checksFor !== insp.stop) { this.checksFor = insp.stop; this.checksOpen = true; this.patrolOpen = false; this.page = 0; }
+    // the question goes with the stop, and is asked afresh when what it rests on changes
+    if (this.arrestQ && this.arrestQ.key !== `${insp?.stop}:${insp?.discrepancies.join()}`) { this.closeArrest(); if (insp) this.askArrest(insp); }
+    if (this.patrolOpen) this.checksOpen = false;
     this.askPlaces();
     const strip = this.strip(), check = !on ? '' : this.checkWait() ? 'wait' : w.checkable ? 'ready' : w.checkTarget ? 'other' : 'none';
     const ends = on && openStop(w.stop) ? (w.stop!.state === 'stopped' ? 'Release' : 'Cancel stop') : '';
     const known = !!w.checkTarget && w.stopPlaces?.ship === w.checkTarget.id || !w.checkTarget, places = this.shipOpen && known && w.checkTarget ? w.stopPlaces!.places : [];
-    const key = `${on}:${lit}:${siren}:${wait}:${this.patrolOpen}:${rec?.state}:${backupLine(rec)}:${strip?.ways[0]}:${check}:${ends}:${this.shipOpen}:${known}:${places.map((p) => placeFace(p)).join()}`;
+    const key = `${on}:${lit}:${siren}:${wait}:${this.patrolOpen}:${rec?.state}:${backupLine(rec)}:${strip?.ways[0]}:${check}:${ends}:${this.shipOpen}:${known}:${places.map((p) => placeFace(p)).join()}:${this.checksOpen}:${insp ? INSPECT_CHOICES.map((k) => choiceFace(k, insp) + choiceLive(k, insp)).join() : ''}`;
     if (this.last.patrol === key) return;
     this.last.patrol = key;
     this.patrolC.setVisible(on);
-    if (this.patrolOpen || this.shipOpen) this.root.bringToTop(this.patrolC); // over a hint, while open
+    if (this.patrolOpen || this.shipOpen || this.checksOpen) this.root.bringToTop(this.patrolC); // over a hint, while open
+    if (this.arrestQ) this.root.bringToTop(this.arrestQ.box); // and the question over them
     if (!on) return;
     this.patrolT.setText(patrolStatus(lit, siren)).setColor(lit ? '#9fe9ff' : '#bcd2ff');
     const { lights, siren: sb, more, moves } = this.patrolBtns;
@@ -820,7 +912,7 @@ export class UIScene extends Phaser.Scene {
     sb!.draw(siren ? 0xb8282f : 0x1c2a52, siren ? 0xffffff : EDGE);
     for (const m of PATROL_MOVES) {
       const b = moves[m]!, dim = moveDimmed(m, lit);
-      b.c.setVisible(more ? this.patrolOpen : !this.shipOpen);
+      b.c.setVisible(more ? this.patrolOpen : !this.shipOpen && !this.checksOpen);
       b.draw(dim ? 0x161c30 : 0x1c2a52, dim ? 0x2a3456 : EDGE);
       b.t.setColor(dim ? '#8fa6d8' : '#ffffff');
     }
@@ -840,8 +932,14 @@ export class UIScene extends Phaser.Scene {
       if (i >= 0) b.t.setText(`${placeFace(places[i], known)}${more || !places[i] ? '' : `  ${PLACE_KEYS[i].toUpperCase()}`}`);
       lamp(b, i >= 0 ? !!places[i] : k === 'check' ? ready : ahead);
     }
-    const opened = this.patrolOpen || this.shipOpen;
-    if (more) this.shipG?.setVisible(this.shipOpen);
+    for (const k of INSPECT_CHOICES) {
+      const b = this.patrolBtns.inspect?.[k];
+      if (!b) continue;
+      b.c.setVisible(this.checksOpen);
+      if (insp) { b.t.setText(`${choiceFace(k, insp)}${more ? '' : `  ${INSPECT_KEY[k].toUpperCase()}`}`); lamp(b, choiceLive(k, insp)); }
+    }
+    const opened = this.patrolOpen || this.shipOpen || this.checksOpen;
+    if (more) this.shipG?.setVisible(this.shipOpen || this.checksOpen);
     more?.t.setText(opened ? 'CLOSE\n✕' : 'MOVES\n•••');
     more?.draw(opened ? 0x1d3a5c : 0x1c2a52, opened ? CYAN : EDGE);
   }
@@ -856,11 +954,11 @@ export class UIScene extends Phaser.Scene {
     t.setWordWrapWidth(strip ? 0 : room).setFontSize(size).setText(line);
     // two lines, said shorter and then printed smaller until they fit
     if (strip) for (let px = size, i = 0; t.width > room && (i < strip.ways.length - 1 || px > 9);) { if (i < strip.ways.length - 1) t.setText(strip.ways[++i]); else t.setFontSize(--px); }
-    this.stripZ!.input!.enabled = !!strip && !(phone && (this.patrolOpen || this.shipOpen));
+    this.stripZ!.input!.enabled = !!strip && !(phone && (this.patrolOpen || this.shipOpen || this.checksOpen));
     const g = this.backupG, r = this.backupR;
     if (!g) return;
-    g.clear(); this.backupT.setVisible(!!line && !this.patrolOpen && !this.shipOpen);
-    if (!line || this.patrolOpen || this.shipOpen) return;
+    g.clear(); this.backupT.setVisible(!!line && !this.patrolOpen && !this.shipOpen && !this.checksOpen);
+    if (!line || this.patrolOpen || this.shipOpen || this.checksOpen) return;
     g.fillStyle(PANEL, 0.94); g.fillRoundedRect(r.x, r.y, r.w, r.h, 8);
     g.lineStyle(2, strip?.tone ?? tone, 1); g.strokeRoundedRect(r.x, r.y, r.w, r.h, 8);
   }
@@ -1259,11 +1357,14 @@ export class UIScene extends Phaser.Scene {
     if (this.world.sectorOpen) this.world.closeSectorMap();
     // an illegal work page is open: the news is for that page (#63)
     if (this.shady && this.refreshShady()) return;
+    // the board after an arrest says what it cost, where a delivery says what it paid
+    const s = this.world.stop, had = this.beforeArrest;
+    if (!pb.summary && s?.state === 'arrested' && s.role === 'driver' && had?.stop === s.id) { pb.summary = { arrested: arrestCost(money(Math.max(0, had.money - G.money))) }; this.beforeArrest = null; }
     const { st, jobs, summary } = pb, market = this.world.mp?.market ?? null, online = !!this.world.mp;
     const W = this.scale.width, H = this.scale.height;
     const stock = dockStockLine(market, st.id), landed = summary?.landed ? landedLine(summary.landed as Landed, (id) => this.world.net.byId[id].name) : null;
     const strip = this.hasShady() ? stripText(pb.illegal, this.world.mp?.underworld?.standing ?? 0, money, W >= 640) : null;
-    const layout = boardLayout(W, H, this.u, { jobs: jobs.length, stock: !!stock, delivered: summary ? (landed ? 2 : 1) : 0, shady: !!strip });
+    const layout = boardLayout(W, H, this.u, { jobs: jobs.length, stock: !!stock, delivered: summary ? (landed || summary.arrested ? 2 : 1) : 0, shady: !!strip });
     const { narrow, u } = layout, k = u / this.u;
     const txt = (x: number, y: number, s: string, size: number, color?: string, bold?: boolean, origin?: [number, number]) => this.txt(x, y, s, size * k, color, bold, origin);
     const btn = (x: number, y: number, w: number, h: number, label: string, size: number, run: () => void, fill?: number, stroke?: number) => this.btn(x, y, w, h, label, size * k, run, fill, stroke);
@@ -1299,10 +1400,12 @@ export class UIScene extends Phaser.Scene {
     if (stockT) { stockT.setPosition(x0 + pad, y); c.add(stockT); y += stockH; }
     if (summary) {
       const sg = this.add.graphics();
-      sg.fillStyle(0x14503a, 1); sg.fillRoundedRect(x0 + pad, y, pw - 2 * pad, sumH, 10 * u);
+      const arrested: [string, string] | undefined = summary.arrested;
+      sg.fillStyle(arrested ? 0x5a1f28 : 0x14503a, 1); sg.fillRoundedRect(x0 + pad, y, pw - 2 * pad, sumH, 10 * u);
       c.add(sg);
-      const s = `Delivered ${summary.cargo}: +${money(summary.pay)}` + (summary.bonus ? `  (+${money(summary.bonus)} on-time bonus!)` : '') + (summary.rankUp ? `   ★ Promoted to ${summary.rankUp}!` : '');
-      const rows = landed ? [txt(x0 + pw / 2, y + 19 * u, s, 16, '#b8ffd8', true, [0.5, 0.5]), txt(x0 + pw / 2, y + 42 * u, landed, 13, '#e6fff2', false, [0.5, 0.5])] : [txt(x0 + pw / 2, y + 20 * u, s, 16, '#b8ffd8', true, [0.5, 0.5])];
+      const s = arrested ? arrested[0] : `Delivered ${summary.cargo}: +${money(summary.pay)}` + (summary.bonus ? `  (+${money(summary.bonus)} on-time bonus!)` : '') + (summary.rankUp ? `   ★ Promoted to ${summary.rankUp}!` : '');
+      const second = arrested ? arrested[1] : landed;
+      const rows = second ? [txt(x0 + pw / 2, y + 19 * u, s, 16, arrested ? '#ffffff' : '#b8ffd8', true, [0.5, 0.5]), txt(x0 + pw / 2, y + 42 * u, second, 13, arrested ? '#ffe3e3' : '#e6fff2', false, [0.5, 0.5])] : [txt(x0 + pw / 2, y + 20 * u, s, 16, '#b8ffd8', true, [0.5, 0.5])];
       for (const t of rows) { if (t.width > pw - 3 * pad) t.setScale((pw - 3 * pad) / t.width); c.add(t); }
       y += sumH + 12 * u;
     }
