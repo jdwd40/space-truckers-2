@@ -17,6 +17,13 @@ describe("the officer's choices at a stopped vehicle", () => {
   it('say why a check cannot be made', () => {
     expect(choiceFace('cargo', off())).toBe('Cargo\nafter papers'); expect(choiceFace('deep', off())).toBe('Deep scan\nneeds a unit');
     expect(choiceFace('papers', off({ done: [papers] }))).toBe('Papers\ndone'); expect(choiceFace('scan', off({ running: { check: 'scan', leftS: 4, paused: null }, can: [] }))).toBe('Scan\nunder way');
+    // a better scanner at the vehicle takes the plain scan's place, and one check runs at a time
+    expect(choiceFace('scan', off({ can: ['papers', 'deep'] }))).toBe('Scan\nuse deep');
+    expect(choiceFace('scan', off({ can: ['papers'], done: [{ check: 'deep', code: 'clear', text: 'No hidden compartment', by: 'ada' }] }))).toBe('Scan\ncovered');
+    expect(choiceFace('scan', off({ can: [], running: { check: 'papers', leftS: 4, paused: null } }))).toBe('Scan\nwait');
+    // every check that is dimmed beside the vehicle gives a reason
+    for (const v of [off(), off({ can: ['papers', 'deep'] }), off({ can: [], running: { check: 'scan', leftS: 1, paused: null } }), off({ can: ['cargo'], done: [papers, { check: 'deep', code: 'clear', text: '', by: 'ada' }] })])
+      for (const k of ['papers', 'cargo', 'scan', 'deep'] as const) if (!choiceLive(k, v)) expect(choiceFace(k, v), k).not.toMatch(/check$/);
     expect([choiceLive('papers', off()), choiceLive('cargo', off()), choiceLive('deep', off({ can: ['deep'] }))]).toEqual([true, false, true]);
   });
   it('offer release at every stage, and arrest whenever the officer is beside the vehicle, evidence or not', () => {

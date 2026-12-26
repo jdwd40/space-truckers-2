@@ -31,7 +31,10 @@ export function choiceFace(k: InspectChoice, v: OfficerInspection): string {
   if (v.done.some((d) => d.check === k)) return `${name}\ndone`;
   if (v.running?.check === k) return `${name}\n${v.running.paused ? 'paused' : 'under way'}`;
   if (k === 'cargo' && !v.done.some((d) => d.check === 'papers')) return `${name}\nafter papers`;
-  if (k === 'deep' && !v.blocked && !v.running && !v.can.includes(k)) return `${name}\nneeds a unit`;
+  if (v.running) return `${name}\nwait`;
+  if (k === 'scan' && v.done.some((d) => d.check === 'deep')) return `${name}\ncovered`;
+  if (k === 'scan' && v.can.includes('deep')) return `${name}\nuse deep`;
+  if (k === 'deep' && !v.blocked && !v.can.includes(k)) return `${name}\nneeds a unit`;
   return `${name}\ncheck`;
 }
 
