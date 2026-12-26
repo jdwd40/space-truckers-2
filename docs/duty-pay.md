@@ -77,7 +77,7 @@ The statement is kept in the officer's seat (`SeatState.book`: the shift under w
 
 ## The screens
 
-- **On duty**, the card at the top left shows the shift's total and reputation change, and whether time is counting; when it is not, the reason (shortened on a phone). Nothing is drawn over the road or the car.
+- **On duty**, the card at the top left shows the shift's total and reputation change, and whether time is counting; when it is not, the reason (shortened on a phone). On the narrowest screens it stops short of the MAP button and says only the total and the state. Nothing is drawn over the road or the car.
 - **The statement** opens from that card (or U) while on duty, and by itself when a shift the page was watching ends. It shows base pay apart from adjustments, then each adjustment in plain words with its pay and reputation. A long one is paged.
 - **Past shifts** at the HQ desk goes through the last 5.
 - Close (or Esc) returns to what was there, the HQ desk included. A statement open does not pause the world.
