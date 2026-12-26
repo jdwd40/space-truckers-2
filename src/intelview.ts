@@ -3,7 +3,7 @@
  * wording, what fits what, and where the markers go on the sector map. Words only ever say what fits, what differs and
  * what is not known: nothing here may suggest that a ship or its driver is guilty.
  */
-import { LOOKUP, SHIP_KINDS, SHIP_LABEL, SIGHTING, UNKNOWN, compare, freshness, kmh, plateText, type Compared, type Description, type Registration, type Sighting } from './sim/sightings';
+import { SHIP_LABEL, SIGHTING, UNKNOWN, compare, freshness, kmh, plateText, type Compared, type Description, type Registration, type Sighting } from './sim/sightings';
 
 /** the keys: C checks the ship ahead and I opens the map on the answer or the sightings; on the map, S goes through the sightings */
 export const CHECK_KEY = 'c', INTEL_KEY = 'i', NEXT_SIGHTING_KEY = 's';
@@ -13,19 +13,6 @@ export const CAUTION = 'A match is not proof: other ships can fit it too.';
 
 /** as much of a ship as choosing one to check needs */
 export interface Near { id: number; x: number; y: number; h: number; type: string; isPlayer: boolean; livery: string; dead: boolean; seg: { road: string } }
-
-/** the nearest ship ahead that can be looked up: on the officer's own carriageway, and a little inside the range so the answer still finds it there */
-export function shipToCheck<T extends Near>(me: Near, ships: readonly T[]): T | null {
-  let best: T | null = null, bd = LOOKUP.range - 25;
-  const c = Math.cos(me.h), s = Math.sin(me.h);
-  for (const v of ships) {
-    if (v.id === me.id || v.dead || v.livery === 'patrol' || !(v.isPlayer || (SHIP_KINDS as readonly string[]).includes(v.type))) continue;
-    if (v.seg.road !== me.seg.road || Math.cos(v.h - me.h) < 0.5) continue;
-    const dx = v.x - me.x, dy = v.y - me.y, d = Math.hypot(dx, dy);
-    if (dx * c + dy * s > 0 && d < bd) { best = v; bd = d; }
-  }
-  return best;
-}
 
 const trailers = (n: number) => `${n === 0 ? 'no' : n} trailer${n === 1 ? '' : 's'}`;
 const known = (plate: string) => [...plate].some((c) => c !== UNKNOWN);
