@@ -127,6 +127,8 @@ export class Driver implements PlayerCtl {
   /** why the docks refuse this ship for now (wanted by the police, #69), in plain words; null when they do not */
   noDock: string | null = null;
   private dockTold = false;
+  /** standing at the door of a dock that refuses this ship */
+  atClosedDock(): boolean { const d = this.sim.dockS.get(this.veh.seg); return !!this.noDock && d !== undefined && this.veh.s > d - 80 && this.veh.v < 3; }
   station: Station | null = null;
   fuelTarget: Services | null = null;
   /** the Fuel & Repair facility whose repair bay the driver chose at the fork */
@@ -255,7 +257,8 @@ export class Driver implements PlayerCtl {
     return vd;
   }
   extraGap(v: Veh): number {
-    if (this.pstate === 'docking') { const d = this.sim.dockS.get(v.seg); if (d !== undefined) return d - v.s; }
+    // (a dock that refuses the ship is a closed door: it pulls up there all the same, the road ends at it)
+    if (this.pstate === 'docking' || this.noDock) { const d = this.sim.dockS.get(v.seg); if (d !== undefined) return d - v.s; }
     if (this.pstate === 'park') { const z = v.seg.auxAt(v.s, 1); if (this.laybySlot) return this.laybySlot.s - v.s; if (z) return z.s1 - 20 - v.s; }
     if (v.seg.bay && !this.bayDone) return v.seg.bay.stopS - v.s;
     if (this.atHQLoop(v.seg) && !this.hqDone) return v.seg.hq!.stopS - v.s;
@@ -950,7 +953,7 @@ export class Driver implements PlayerCtl {
     // docking
     const dS = this.sim.dockS.get(seg);
     // (never against the traffic, #61: that section is only where the car is indexed, not the road it is on)
-    // (a dock that refuses the ship lets it drive through, and says why once each time it comes)
+    // (a dock that refuses the ship says why once each time it comes, and the ship pulls up at its closed door)
     if (this.noDock && this.pstate === 'docking') this.pstate = 'drive';
     const atDock = dS !== undefined && this.pstate === 'drive' && p.s > dS - DOCK_APPROACH && !isAcross(p);
     if (atDock && this.noDock) {

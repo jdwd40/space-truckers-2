@@ -31,7 +31,7 @@ export type { PursuitEnd, PursuitState, PursuitView } from './sim/pursuit';
  *   limit speed of the road it was made on, and stops growing at `areaMax`.
  * - `outS`: outside the circle unseen for this long is an escape.
  * - `rest`, `restS`: slower than `rest` off the running lanes for `restS` is giving oneself up; so is standing anywhere
- *   that long when out of fuel, broken down or crashed.
+ *   that long when out of fuel, broken down, crashed or at the door of a dock, which takes no warned or wanted ship.
  * - `aiHaste`: an AI suspect flees at this multiple of the limit.
  * - `aiNear`, `aiYieldS`: an AI suspect gives up once a patrol has been within `aiNear` for so long, by its temper.
  * - `aiAloneS`: a pursuit of an AI suspect ends quietly when no human officer has been on it for this long: within
@@ -96,7 +96,7 @@ export interface Pursuit {
 interface Ended { p: Pursuit; how: PursuitEnd; charge: number; atMs: number }
 
 export interface PursuitOfficer { key: string; veh: Veh; road: boolean }
-/** `stuck`: out of fuel, broken down or crashed */
+/** `stuck`: out of fuel, broken down, crashed, or standing at the door of a dock that will not take them */
 export interface PursuitDriver { key: string; veh: Veh; road: boolean; officer: boolean; stuck: boolean }
 export interface PursuitWorld {
   net: Network; traffic: Traffic; crime: Crime; stops: Stops;

@@ -259,7 +259,7 @@ export class Authority {
       // (a driver who is not connected is away: a rig braking to a stand because its driver dropped out is nobody giving up)
       drivers: () => [...this.seats.values()].map((s) => {
         const d = s.driver, v = d.veh;
-        return { key: s.key, veh: v, road: s.connected && !d.held && d.st.mode === 'drive' && d.pstate !== 'docked', officer: !!d.duty, stuck: v.state === 'crashed' || v.state === 'broken' || d.st.fuel <= 0 };
+        return { key: s.key, veh: v, road: s.connected && !d.held && d.st.mode === 'drive' && d.pstate !== 'docked', officer: !!d.duty, stuck: v.state === 'crashed' || v.state === 'broken' || d.st.fuel <= 0 || d.atClosedDock() };
       }),
       holdsSlot: (key) => this.holdsSlot(key),
       found: (stop) => this.inspect.groundsOf(stop).length > 0,
@@ -569,9 +569,12 @@ export class Authority {
     const before = new Map<Seat, { deliveries: number; fines: number }>();
     for (const seat of this.seats.values()) {
       before.set(seat, { deliveries: seat.driver.st.deliveries, fines: seat.driver.st.fines });
-      // warned or wanted (#69): no dock takes the ship, so it keeps its load and nothing is both delivered and taken
-      const p = this.pursuits.suspect(seat.key);
-      seat.driver.noDock = !p ? null : p.state === 'warning' ? 'The dock will not take you: the police have ordered you to stop' : 'The dock will not take you: you are wanted by the police';
+      // warned or wanted (#69): no dock takes the ship, so it keeps its load and nothing is both delivered and taken.
+      // The road ends at the dock, so it comes to a stand at the closed door, and that ends the pursuit as any stand does
+      // So it is for a driver the police are holding: one stopped at a dock's door does not slip in while they wait
+      const p = this.pursuits.suspect(seat.key), stop = p ? null : this.stops.openFor(seat.key);
+      seat.driver.noDock = p ? (p.state === 'warning' ? 'The dock will not take you: the police have ordered you to stop' : 'The dock will not take you: you are wanted by the police')
+        : stop && stop.officer !== seat.key && stop.state === 'stopped' ? 'The dock will not take you: the police are holding you' : null;
     }
     this.sim.step(STEP);
     this.tick++;

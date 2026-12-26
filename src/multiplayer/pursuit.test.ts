@@ -596,25 +596,36 @@ describe('while warned or wanted', () => {
       expect(w.bob.driver.noDock).toMatch(state === 'warning' ? /ordered you to stop/ : /wanted by the police/);
       if (state === 'warning') expect(runUntil(w, 30, () => P(w)?.state === 'wanted', tail(w, w.B))).toBe(true);
     }
-    // on the approach to a dock: refused, told why, and it drives on with its load
-    officerAway(w);
+    // on the approach to a dock: refused and told why. The road ends there: they pull up at the closed door with their
+    // load, and standing there is being stopped, within seconds of coming to rest
     const [dseg, dS] = [...w.a.sim.dockS][0];
+    // (the officer parked back up that road, so the suspect stays in sight)
+    put(w.ada.driver, dseg, dS - 1500, 2, 0, 0); w.ada.driver.st.braking = true;
     put(w.bob.driver, dseg, dS - 900, 1, 120, 2);
     w.cb.driver.events.length = 0;
     w.net.run(4);
     expect(w.bob.driver.pstate).toBe('drive');
     expect(toasts(w.cb).filter((m) => /The dock will not take you: you are wanted/.test(m))).toHaveLength(1);
-    // once it is over the dock takes them as it would anybody
-    put(w.bob.driver, dseg, dS - 900, 1, 0, 0); w.bob.driver.st.braking = true;
-    w.net.run(1);
-    expect(send(w, w.cb, { k: 'surrender' })).toBe(true);
-    w.net.run(1);
-    expect(w.bob.driver.noDock).toBeNull();
+    expect(runUntil(w, 40, () => !P(w))).toBe(true);
+    expect(last(w)).toMatchObject({ how: 'stopped', charge: 100 });
+    expect(w.bob.driver.pstate).toBe('drive');
+    expect(w.B.s).toBeLessThan(dS + 5);
+    expect(rec(w)).toMatchObject({ id: 1, state: 'stopped' });
+    expect(w.bob.driver.st.deliveries).toBe(0);
+    // held there by the stop, the dock still does not take them
+    w.net.run(5);
+    expect(w.bob.driver.pstate).toBe('drive');
+    expect(w.bob.driver.noDock).toMatch(/the police are holding you/);
     // (the stop they are back in holds the job, as any stop does, until the officer ends it)
     expect(a.underStop('b1')).toBe(true);
     expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
     expect(a.underStop('b1')).toBe(false);
     expect(a.startBlockers(w.bob)).not.toContain('not while you are wanted by the police');
+    // once it is over the dock takes them as it would anybody
+    w.net.run(0.5);
+    expect(w.bob.driver.noDock).toBeNull();
+    w.bob.driver.st.braking = false; w.bob.driver.st.speedSet = 2;
+    expect(runUntil(w, 30, () => w.bob.driver.pstate === 'docked')).toBe(true);
   }, 120_000);
 });
 
