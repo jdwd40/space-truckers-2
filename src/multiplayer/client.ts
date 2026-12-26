@@ -26,6 +26,7 @@ import { lingerSeconds } from './interest';
 import type { BoardGate } from '../boardgate';
 import type { MarketWire } from '../market';
 import type { UnderworldRec } from './protocol';
+import { refusedJob } from '../boardgate';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
   type Action, type ClientMsg, type EvWire, type IncRec, type MetaTuple, type SelfRec, type ServerMsg, type Snap, type Welcome,
@@ -287,6 +288,8 @@ export class NetClient {
           const was = this.pending.find((x) => x.seq === msg.seq);
           this.pending = this.pending.filter((x) => x.seq !== msg.seq);
           // a job that was not to be had, or no leaving for HQ (#60): back to the board (the page closed it when the player chose)
+          // a job, whatever the refusal: say so in plain words, legal or not (#63)
+          if (was?.a.k === 'accept' && this.authorityMode === 'board') this.driver.events.push({ kind: 'toast', msg: refusedJob(msg.code, msg.why), color: '#ffb4a0', dur: 4500 });
           if (was?.a.k === 'toHQ') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
           // only while the authority still has the rig at a board: a choice refused because an earlier one went through
           // (a late board clicked while already driving) must never bring the board back over the road (#57)

@@ -81,7 +81,7 @@ Words and page sizes are in `src/shadyview.ts`; the pages are drawn in `src/ui.t
 
 - **Job board:** the legal rows are as they were. Under them one marked button says how many illegal jobs there are and the best pay. With no such work it shows the driver's standing, or nothing at standing 0.
 - **List** (tap the button, or I): each job's load, source, risk, run and pay, with a Review button, and above them the driver's standing and the contacts they have met. Nothing says that there are others.
-- **Review** (tap, or 1 to 4): pay, risk, true load, papers, run, and what delivery, failure and giving up do to standing. Only here can a job be taken, by its button or T. The button waits 0.7 s from when the page was drawn, by the browser's clock, so a second tap meant for the page before takes nothing.
+- **Review** (tap, or 1 to 4): pay, risk, true load, papers, run, and what delivery and failure do to standing. The cost of giving a job up is not shown, as no control gives one up yet. Only here can a job be taken, by its button or T. The button waits 0.7 s from when the page was drawn, by the browser's clock, so a second tap meant for the page before takes nothing. The job board waits as long after Back.
 - **Driving:** the job card marks the load and says what its papers declare.
 - Standing gained, and a contact who will now deal, are told once in a message.
 - A refreshed board updates the list. An open review stays while its offer stands on the same terms, and otherwise goes back to the list.

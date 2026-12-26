@@ -10,11 +10,13 @@ import type { UnderworldRec } from './multiplayer/protocol';
 /** how long the take button waits after its page is on screen: a second tap meant for the page before does nothing */
 export const TAKE_DELAY = 700;
 /**
- * Whether a press may take the offer. Both times are the browser's: when the page was drawn (null: not yet) and when the
+ * Whether a press may take the offer, or choose from the job board just after coming back to it. Both times are the browser's: when the page was drawn (null: not yet) and when the
  * finger or key went down. The game's own clock will not do: it stands still during a slow frame, so on a slow phone the
  * wait could be over before the page was ever seen.
  */
 export const mayTake = (shown: number | null, pressed: number): boolean => shown !== null && pressed - shown >= TAKE_DELAY;
+/** how much taller the job card is for an illegal load, in HUD units: the cards under it move down by as much */
+export const CARD_EXTRA = 28;
 export const MARK = '⚠ ILLEGAL';
 
 const RISK = { 1: 'low', 2: 'medium', 3: 'high' } as const;
@@ -58,7 +60,7 @@ export function reviewLines(job: Job, x: IllicitView, t: { from: string; to: str
     ['Papers', papersText(x)],
     ['Run', `${job.remote ? `Collect at ${t.from}, deliver to ${t.to}` : `Loads here, deliver to ${t.to}`} · ${t.run}`],
     ['Delivered', `Standing +${x.gain}. The pay does not count towards your trucker rank`],
-    ['If it fails', `No pay, standing −${x.lose}. Given up before loading: standing −${x.cancel}`],
+    ['If it fails', `No pay, standing −${x.lose}`],
   ];
 }
 

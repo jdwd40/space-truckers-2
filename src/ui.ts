@@ -1,5 +1,5 @@
 import { boardLayout } from './boardlayout';
-import { MARK, REVIEW, TAKE_DELAY, cardLine, listLayout, mayTake, reviewLayout, reviewLines, riskText, sourceText, standingLine, standingNews, stripText } from './shadyview';
+import { CARD_EXTRA, MARK, REVIEW, TAKE_DELAY, cardLine, listLayout, mayTake, reviewLayout, reviewLines, riskText, sourceText, standingLine, standingNews, stripText } from './shadyview';
 import type { UnderworldRec } from './multiplayer/protocol';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
 import Phaser from 'phaser';
@@ -74,6 +74,8 @@ export class UIScene extends Phaser.Scene {
   /** the illegal work page that is open (#63): the list, or the review of one offer */
   shady: { job: Job | null; since: number; /** when it was first drawn (browser time) */ shown: number | null } | null = null;
   private standingSeen: UnderworldRec | null = null;
+  /** the job board opened by Back from the illegal pages, and when it was first drawn: a second tap on Back must not choose from it */
+  private returned: { shown: number | null } | null = null;
   // "Entering <zone>" title card: shown when driving, queued otherwise, never repeated for the same zone within 60 s
   zoneCard!: Phaser.GameObjects.Container; zoneName!: Phaser.GameObjects.Text; zoneTag!: Phaser.GameObjects.Text;
   // the card runs on the wall clock (not frame deltas, which Phaser smooths and clamps): zoneCardAt is when it opened,
@@ -99,7 +101,9 @@ export class UIScene extends Phaser.Scene {
     bus.on('hintHide', () => { if (this.hintTimer > 0.5) this.hintTimer = 0.5; });
     bus.on('repairQuote', (q: RepairQuote) => this.openQuote(q));
     bus.on('hqDesk', (d: HQDesk) => this.openHQ(d));
-    bus.on('board', (st: Station, jobs: Job[], summary: any, illegal: Job[] = []) => { this.pendingBoard = { st, jobs, summary, illegal }; this.time.delayedCall(summary ? 900 : 200, () => this.openBoard()); });
+    bus.on('board', (st: Station, jobs: Job[], summary: any, illegal: Job[] = []) => { this.pendingBoard = { st, jobs, summary, illegal }; 
+      // in real time: the game's clock counts a slow frame as a short one, and the driver would wait at a bare dock
+      window.setTimeout(() => this.openBoard(), summary ? 900 : 200); });
     bus.on('zone', (z: ZoneDef) => { this.pendingZone = z; });
     // the sector map covers the whole screen: hide the HUD under it and bring it back as it was
     bus.on('sectormap', (open: boolean) => this.root.setVisible(!open));
@@ -667,7 +671,7 @@ export class UIScene extends Phaser.Scene {
       this.last.job = jkey;
       this.jobG.clear();
       // an illegal load says so, and what its papers say (#63); a favour then takes the bonus line's place
-      const shady = job?.illegal, h = (job ? 104 : 54) * u + (shady ? 28 * u : fav ? 22 * u : 0);
+      const shady = job?.illegal, h = (job ? 104 : 54) * u + (shady ? CARD_EXTRA * u : fav ? 22 * u : 0);
       this.jobG.fillStyle(0x000000, 0.25); this.jobG.fillRoundedRect(17 * u, 98 * u, 300 * u, h, 12 * u);
       this.jobG.fillStyle(PANEL, 0.88); this.jobG.fillRoundedRect(14 * u, 94 * u, 300 * u, h, 12 * u);
       this.jobG.lineStyle(2 * u, job ? 0xffd23c : EDGE, 0.9); this.jobG.strokeRoundedRect(14 * u, 94 * u, 300 * u, h, 12 * u);
@@ -684,14 +688,14 @@ export class UIScene extends Phaser.Scene {
       }
     }
     // passengers card, tucked under the job card
-    const pk = `${G.pax}:${job ? 1 : 0}:${G.mode}:${w.pstate}:${G.pax > 0 ? w.nextStationName() : ''}`;
+    const pk = `${G.pax}:${job ? 1 : 0}${job?.illegal ? 'i' : ''}:${G.mode}:${w.pstate}:${G.pax > 0 ? w.nextStationName() : ''}`;
     if (this.last.pax !== pk) {
       this.last.pax = pk;
       this.paxG.clear();
       const show = G.mode === 'drive' && (G.pax > 0 || w.pstate === 'parked');
       this.paxT.setVisible(show); this.paxSub.setVisible(show);
       if (show) {
-        const y = (94 + (job ? 104 : 54) + 8) * u, h = 56 * u;
+        const y = (94 + (job ? 104 : 54) + (job?.illegal ? CARD_EXTRA : 0) + 8) * u, h = 56 * u;
         this.paxG.fillStyle(0x000000, 0.25); this.paxG.fillRoundedRect(17 * u, y + 4 * u, 300 * u, h, 12 * u);
         this.paxG.fillStyle(PANEL, 0.88); this.paxG.fillRoundedRect(14 * u, y, 300 * u, h, 12 * u);
         this.paxG.lineStyle(2 * u, G.pax > 0 ? 0x7ff0c0 : EDGE, 0.9); this.paxG.strokeRoundedRect(14 * u, y, 300 * u, h, 12 * u);
@@ -895,7 +899,7 @@ export class UIScene extends Phaser.Scene {
       if (afford) this.tweens.add({ targets: gb.c, scale: 1.06, yoyo: true, repeat: -1, duration: 700, ease: 'Sine.inOut' });
     } else if (this.world.hasHQ) {
       // online, the career changes only at the Police HQ desk (#60): leave for it with no contract
-      c.add(btn(bx, by, bw, 44 * u, narrow ? 'Police HQ ▸' : 'Police HQ (H) ▸', 18, () => this.boardToHQ(), 0x1c2a52, 0x7fb4ff).c);
+      c.add(btn(bx, by, bw, 44 * u, narrow ? 'Police HQ ▸' : 'Police HQ (H) ▸', 18, () => { if (this.boardReady()) this.boardToHQ(); }, 0x1c2a52, 0x7fb4ff).c);
     }
     let y = y0 + headH;
     if (stockT) { stockT.setPosition(x0 + pad, y); c.add(stockT); y += stockH; }
@@ -921,7 +925,7 @@ export class UIScene extends Phaser.Scene {
       const route = job.remote ? `Collect at ${nameOf(job.from)} → deliver to ${dst.name}` : `${online ? 'Loads here → ' : 'To '}${dst.name}`;
       const detail = `${cls.name} · ${distTxt(job.dist)} · bonus if under ${Math.ceil(job.target / 60)} min`;
       const short = Math.max(0, RANKS[cls.rank].at - G.earned), why = `Needs rank\n${RANKS[cls.rank].name}\n${money(short)} to go`;
-      const run = () => this.takeJob(job);
+      const run = () => { if (this.boardReady()) this.takeJob(job); };
       if (narrow) {
         c.add(txt(right - 12 * u, y + 12 * u, money(job.pay), 20, dim ? '#a9b4d0' : '#ffe27a', true, [1, 0]));
         const w = right - lx - 128 * u;
@@ -1045,17 +1049,22 @@ export class UIScene extends Phaser.Scene {
     take.c.setAlpha(0.45);
     c.add([take.c, this.btn(x0 + pw - pad - bw / 2, by, bw, 50 * u, `Back${keys ? ' (Esc)' : ''}`, 16 * k, () => this.shadyBack(), 0x1c2a52, EDGE).c]);
     const page = this.shady = { job, since: this.time.now, shown: null as number | null };
-    // the end of the second frame: by then the first one with this page has reached the screen
-    const drawn = Phaser.Core.Events.POST_RENDER;
-    this.game.events.once(drawn, () => this.game.events.once(drawn, () => {
+    this.whenDrawn((at) => {
+      page.shown = at;
       window.setTimeout(() => { if (this.shady === page && take.c.active) take.c.setAlpha(1); }, TAKE_DELAY);
-      page.shown = performance.now();
-    }));
+    });
   }
+  /** at the end of the second frame from now, in browser time: by then the first one has reached the screen */
+  private whenDrawn(f: (at: number) => void) {
+    const drawn = Phaser.Core.Events.POST_RENDER;
+    this.game.events.once(drawn, () => this.game.events.once(drawn, () => f(performance.now())));
+  }
+  /** whether a press on the job board counts: not in the first moment after Back brought it up */
+  private boardReady(): boolean { return !this.returned || mayTake(this.returned.shown, this.input.activePointer.downTime); }
   /** `pressed`: when the finger or key went down, in browser time */
   private takeShady(pressed: number) { const s = this.shady; if (s?.job && mayTake(s.shown, pressed)) this.takeJob(s.job); }
   /** from the review to the list, and from the list to the job board */
-  private shadyBack() { sfx.click(); if (this.shady?.job) this.openShady(); else { this.closeModal(); this.openBoard(); } }
+  private shadyBack() { sfx.click(); if (this.shady?.job) this.openShady(); else { this.closeModal(); const r = this.returned = { shown: null as number | null }; this.openBoard(); this.whenDrawn((at) => { r.shown = at; }); } }
   private shadyKey(k: string, pressed: number) {
     const s = this.shady!;
     if (k === 'escape' || k === 'backspace') { this.shadyBack(); return; }
