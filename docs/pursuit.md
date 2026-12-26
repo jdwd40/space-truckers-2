@@ -34,10 +34,10 @@ The view names what last raised it (`raised`).
 
 A circle round the **last confirmed sighting**.
 
-- A sighting is: any patrol car (a human officer's, or one of the roster's) within 900 on the same road, or within 300 on any; or the suspect passing any roadside camera, at any speed. A camera sighting is placed at the camera.
-- The circle starts 1500 wide, grows at the limit speed of the road the sighting was made on, and stops at 9000. Each new sighting moves it there and starts it at 1500 again.
-- **Escape**: outside the circle for 10 s with no sighting. Being inside, however long and however still, never clears it.
-- The suspect is shown the level, the circle, and how long they have been outside it. Officers on duty are shown every pursuit that is on: the circle, the age and source of the last sighting, the level and the reason; and the suspect's ship id while it is within 900 of their own car. An officer is shown a warning only if it is theirs. Nobody else is sent anything.
+- A sighting is: any patrol car (a human officer's, or one of the roster's) within 500 on the same road, or within 300 on any; or the suspect passing any roadside camera, at any speed. A camera sighting is placed at the camera.
+- The circle starts with a radius of 1000, grows at half the limit speed of the road the sighting was made on, and stops at 6000. Each new sighting moves it there and starts it at 1000 again. A truck at the limit therefore gains on its edge.
+- **Escape**: outside the circle for 6 s with no sighting. Being inside, however long and however still, never clears it.
+- The suspect is shown the level, the circle, and how long they have been outside it. Officers on duty are shown every pursuit that is on: the circle, the age and source of the last sighting, the level and the reason; and the suspect's ship id while it is within 500 of their own car. An officer is shown a warning only if it is theirs. Nobody else is sent anything.
 
 ## How it ends
 
@@ -46,7 +46,7 @@ A circle round the **last confirmed sighting**.
 | complied | at rest off the running lanes during the warning | the stop is open again as `stopped`; nothing added |
 | surrendered | wanted, at rest off the running lanes for 3 s; or the control `surrender` at rest anywhere, a running lane included | fleeing is charged; the stop is open again as `stopped` |
 | stopped | wanted, and standing for 3 s out of fuel, broken down, crashed, or at the door of a dock | the same |
-| escaped | 10 s outside the circle unseen | wanted status, the sightings of the ship and their pins are cleared; no warrant; fines already settled stay |
+| escaped | 6 s outside the circle unseen | wanted status, the sightings of the ship and their pins are cleared; no warrant; fines already settled stay |
 | cancelled | the officer called the warning off, or left during it | the driver is free |
 | gone | an AI ship that has left the world, crashed, or that nobody is after any more | nothing |
 
@@ -97,9 +97,9 @@ PursuitView { id, role: 'suspect' | 'officer', state: 'warning' | 'wanted' | 'en
 | `overV`, `overS` | dangerous speed | 60 over, 10 s |
 | `shoulderV`, `shoulderS` | hard shoulder | 100, 3 s |
 | `closedV` | closed lane | 60 |
-| `sightR`, `sightNear` | a patrol sees the suspect | 900 same road, 300 any |
-| `areaR0`, `areaGrow`, `areaMax` | the circle | 1500, 1 × the limit, 9000 |
-| `outS` | outside unseen to escape | 10 s |
+| `sightR`, `sightNear` | a patrol sees the suspect | 500 same road, 300 any |
+| `areaR0`, `areaGrow`, `areaMax` | the circle | 1000, 0.5 × the limit, 6000 |
+| `outS` | outside unseen to escape | 6 s |
 | `rest`, `restS` | at rest, and for how long | 3, 3 s |
 | `aiHaste` | an AI suspect's speed | 1.2 × the limit |
 | `aiNear`, `aiYieldS`, `aiPlainS` | when an AI suspect gives up | 300; 20/45/90/240 s; 20 s |
@@ -109,4 +109,22 @@ PursuitView { id, role: 'suspect' | 'officer', state: 'warning' | 'wanted' | 'en
 
 ## Measured escape rates
 
-`npm run mp:escapes -- <first seed> <how many> [seconds]` runs seeded chases in ordinary traffic. See the pull request for the figures.
+`npm run mp:escapes -- <first seed> <how many> [seconds wanted]` runs seeded chases in ordinary traffic; with `grid` as a fourth word it records each chase once and scores 160 combinations of the values above on the recordings.
+
+A trucker is ordered to stop on a long motorway with a patrol car 260 behind, refuses, and drives on at top speed, round slower ships, never on the shoulder, and off at an exit when a patrol is close. The officer follows with a reaction time of 0.6 to 1.4 s. Each chase is watched for 90 s of being wanted. Seeds 1 to 14, escapes of 14:
+
+| values (sight, circle from, growth, to, outside) | one officer | officer and the roster | nobody following |
+| --- | --- | --- | --- |
+| 900, 1500, 1, 9000, 10 s (first values) | 0 | 0 | 13 |
+| 750, 1000, 0.5, 6000, 6 s | 2 | 0 | 14 |
+| 600, 1000, 0.5, 6000, 6 s | 3 | 1 | 14 |
+| **500, 1000, 0.5, 6000, 6 s (now)** | **4** | **2** | **14** |
+| 500, 1000, 0.6, 6000, 6 s | 3 | 1 | 14 |
+| 500, 1500, 0.5, 6000, 6 s | 3 | 1 | 14 |
+| 500, 1000, 0.5, 6000, 10 s | 3 | 0 | 14 |
+
+- Against one officer: 4 of 14 (29%), after 63 s on average. With the roster on the roads as well: 2 of 14. With nobody following: all 14.
+- The patrol car is a quarter faster than any truck, so nobody outruns it. Every escape came when the officer was held up in traffic and lost sight; the sighting range decides more than the circle does. In 4 of the 14 chases the road ran out at a dock before the 90 s were up, which ends as stopped.
+- With the first values the circle grew as fast as a truck at the limit, and nobody got out of it while it grew.
+- The figures are for this model officer, and 14 chases put about 12 points either way on a share. A person who drives worse than the model loses more suspects, one who drives better fewer.
+- The interceptor (1.375 times a truck's speed, #73) is not in these figures.
