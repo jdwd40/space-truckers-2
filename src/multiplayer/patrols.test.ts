@@ -414,6 +414,27 @@ describe('one scene, one call, one unit', () => {
     expect(w.a.patrols.states().every((u) => u.task === 'patrol' && u.call === null)).toBe(true);
   }, 120_000);
 
+  it('a scene clears no later when backup was asked for first', () => {
+    const cleared = (ask: boolean) => {
+      const w = world();
+      stand(w.ada.driver, w.seg, 11700, 2);
+      place(w, 'u1', w.seg, 9000); place(w, 'u2', w.seg, 6500);
+      away(w, 'u3');
+      if (ask) expect(control(w, w.ca, true)).toBe(true);
+      else w.net.run(0.6);
+      const inc = breakdown(w, 12000), t0 = w.net.t;
+      let here = 0;
+      expect(runUntil(w, 120, () => { if (inc.policeHere && !here) here = w.net.t - t0; return inc.done; })).toBe(true);
+      return { here, done: w.net.t - t0, police: w.a.patrols.stats.incidentUnit + w.a.patrols.stats.incidentCrew };
+    };
+    const without = cleared(false), asked = cleared(true);
+    console.log('[#62] scene with no backup call', JSON.stringify(without), 'with backup asked first', JSON.stringify(asked));
+    expect(asked.here).toBeGreaterThan(0);
+    expect(asked.police).toBe(1);
+    expect(asked.here).toBeLessThanOrEqual(without.here + 1);
+    expect(asked.done).toBeLessThanOrEqual(without.done + 1);
+  }, 120_000);
+
   it('an officer whose own car breaks down with backup on the way gets that one unit as the scene’s police', () => {
     const w = world();
     stand(w.ada.driver, w.seg, 12000, 1);
@@ -477,6 +498,48 @@ describe('one scene, one call, one unit', () => {
     expect(far.unit, 'a unit too far behind is not: a crew is brought in as before').toBe(false);
     expect(far.s).toBeLessThan(main.s + 3);
   }, 120_000);
+});
+
+describe('many officers asking at once', () => {
+  it('sixteen requests in one tick open sixteen calls and search nothing; units are chosen one call a tick', () => {
+    const a = new Authority({ ...OPTS, patrols: 16 });
+    a.sim.inc.spawnT = 1e9; a.sim.inc.stopT = 1e9;
+    const net = new LocalNet(a);
+    const roads = a.sim.net.roads.filter((r) => r.f[0].kind === 'motorway' && r.f[0].len > 20000).slice(0, 4);
+    const keys = Array.from({ length: 16 }, (_, i) => `o${i + 1}`);
+    keys.forEach((k, i) => {
+      net.connect(k, k, { station: 'kestrel', rttMs: 60 });
+      const d = a.seat(k)!.driver;
+      d.startDuty('patrol');
+      // spread out, more than a scene apart, so every call is its own
+      stand(d, roads[i % roads.length].f[0], 3000 + Math.floor(i / roads.length) * 4000, 1);
+    });
+    net.run(PATROL_AI.beatMs / 1000 + 6);
+    expect(a.officers().filter((o) => o.road).length).toBe(16);
+    let searches = 0;
+    const route = a.sim.net.route.bind(a.sim.net);
+    a.sim.net.route = (...args: Parameters<typeof route>) => { searches++; return route(...args); };
+    for (const k of keys) expect(a.patrols.request(k)).toBeNull();
+    expect(searches, 'a request searches no route').toBe(0);
+    expect(a.patrols.openCalls().length).toBe(16);
+    const chosen = () => a.patrols.openCalls().filter((c) => c.unit || c.state === 'unavailable').length;
+    expect(chosen()).toBe(0);
+    let worst = 0;
+    for (let tick = 1; tick <= 16; tick++) {
+      const before = searches, had = chosen();
+      a.step();
+      // a tick decides one call at most, with one search for each free unit at most
+      expect(chosen() - had).toBeLessThanOrEqual(1);
+      worst = Math.max(worst, searches - before);
+    }
+    console.log('[#62] 16 officers asking at once: most route searches in one tick', worst);
+    expect(chosen()).toBe(16);
+    // 16 units to choose from, and the few searches the traffic makes for its own ships
+    expect(worst).toBeLessThanOrEqual(16 + 4);
+    // every unit has one call at most
+    const held = a.patrols.openCalls().map((c) => c.unit).filter(Boolean);
+    expect(new Set(held).size).toBe(held.length);
+  }, 60_000);
 });
 
 describe('officers who go away', () => {
