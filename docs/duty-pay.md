@@ -67,7 +67,7 @@ Every change is one settlement with an event id, committed with the officer's se
 
 The statement is kept in the officer's seat (`SeatState.book`: the shift under way, the last 10, and recent stops). Its total and reputation equal the sum of the ledger entries of those events. A bonus that comes in after the shift goes on the last statement. There is no database migration.
 
-**For promotion (#73):** experience from `duty pay` entries, reputation from the balance, achievements from entries by reason and from `inspection` rows. An inspection is recorded only if it was no repeat, left no mark, and for a human driver once in 6 hours.
+**For promotion ([careers](careers.md)):** time from `duty pay` entries, reputation from the balance, police work from entries by reason and from `inspection` rows. An inspection is recorded only if it was no repeat, left no mark, and for a human driver once in 6 hours.
 
 ## On the wire
 

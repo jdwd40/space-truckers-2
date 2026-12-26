@@ -31,6 +31,22 @@ export interface RoleChange {
   readonly vehicle: string | null;
 }
 
+/** The police work an officer has been credited with, over the whole career (#73). */
+export interface CareerWork {
+  /** All salary ever paid, before any adjustment: time on duty at a fixed rate. */
+  readonly salary: number;
+  readonly inspections: number;
+  readonly motorists: number;
+  readonly collisions: number;
+  readonly captures: number;
+}
+
+/** A promotion made at the HQ desk, with what its rank asks for (#73). */
+export interface Promotion {
+  readonly rank: number;
+  readonly needs: CareerWork & { readonly reputation: number };
+}
+
 export class CareerError extends Error {
   override name = "CareerError";
 }
@@ -110,6 +126,48 @@ export class CareerStore {
         issuedVehicle: row.issued_vehicle,
       },
     };
+  }
+
+  /**
+   * The police work the books credit this officer with (#73): from the
+   * ledger's entries by reason, as src/duty.ts names them, and the officer's
+   * own inspection records. Each is there once however often it was reported.
+   */
+  work(accountId: number): CareerWork {
+    const w = this.#store.get<{ salary: number; motorists: number; collisions: number; captures: number }>(
+      `SELECT COALESCE(SUM(CASE WHEN balance = 'funds' AND reason = 'duty pay' THEN amount END), 0) AS salary,
+              COUNT(CASE WHEN balance = 'professional_reputation' AND reason = 'service: stranded' THEN 1 END) AS motorists,
+              COUNT(CASE WHEN balance = 'professional_reputation' AND reason = 'service: collision' THEN 1 END) AS collisions,
+              COUNT(CASE WHEN balance = 'professional_reputation' AND reason = 'capture bonus' THEN 1 END) AS captures
+       FROM ledger_entries WHERE account_id = ? AND career = 'officer'`,
+      accountId,
+    )!;
+    const i = this.#store.get<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM incidents WHERE subject_account_id = ? AND status = 'recorded' AND kind = 'inspection'",
+      accountId,
+    )!;
+    return { salary: w.salary, inspections: i.n, motorists: w.motorists, collisions: w.collisions, captures: w.captures };
+  }
+
+  /**
+   * Keeps a promotion (#73), inside the caller's transaction. It is one rank
+   * up from the stored one, and the books themselves must show everything the
+   * rank asks for; anything else is refused. Rank never goes down.
+   */
+  promoteInTransaction(accountId: number, p: Promotion): void {
+    if (!this.#store.inTransaction) throw new CareerError("promoteInTransaction needs an open transaction");
+    const now = this.#store.get<{ rank: number; reputation: number }>(
+      "SELECT rank, professional_reputation AS reputation FROM officer_careers WHERE account_id = ?",
+      accountId,
+    );
+    if (!now) throw new CareerError(`account ${accountId} has no officer career`);
+    if (p.rank !== now.rank + 1) throw new CareerError(`account ${accountId} has rank ${now.rank}: no promotion to ${p.rank}`);
+    const has = { ...this.work(accountId), reputation: now.reputation };
+    const short = (Object.keys(has) as (keyof typeof has)[]).filter((k) => !(has[k] >= p.needs[k]));
+    if (short.length) {
+      throw new CareerError(`account ${accountId} has not earned rank ${p.rank}: ${short.map((k) => `${k} ${has[k]} of ${p.needs[k]}`).join(", ")}`);
+    }
+    this.#store.run("UPDATE officer_careers SET rank = ? WHERE account_id = ?", p.rank, accountId);
   }
 
   /**

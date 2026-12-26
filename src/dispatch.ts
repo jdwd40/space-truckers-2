@@ -48,7 +48,11 @@ export const DISPATCH = {
 /** how much quicker than the posted limit a patrol car answering a call is taken to drive, as the roster's units do */
 const HASTE = 1.3;
 
-export interface DispatchOfficer { key: string; name: string; veh: Veh; road: boolean; connected: boolean }
+export interface DispatchOfficer {
+  key: string; name: string; veh: Veh; road: boolean; connected: boolean;
+  /** how many times faster their vehicle does the timed work at a scene (#73); 1 when absent */
+  pace?: number;
+}
 export interface DispatchWorld {
   net: Network; traffic: Traffic; inc: Incidents; works: { sites: Site[] };
   /** officers on duty who still hold a place in the world; `connected` is false for one away within the grace period */
@@ -73,7 +77,7 @@ interface Member {
    */
   actByMs: number;
   arrivedMs: number | null;
-  /** how long they have stood in place (a collision), or managed (a queue) */
+  /** how long they have stood in place (a collision), or managed (a queue), a heavy response vehicle's time counting double (#73) */
   workMs: number;
   /** their action is done: the scene is secured, recovery arranged */
   acted: boolean;
@@ -139,7 +143,7 @@ export class Dispatch implements WorldSystem {
     // the scene is the officer's only if that keeps nobody waiting: they can have done their part within `slackS` of
     // when the world's police would be there, they are held to that, and it happens once a call
     const police = inc ? this.world.inc.policeEta(inc) : 0;
-    if (inc && !c.lead && !c.stoodDown && eta + (c.type === 'collision' ? DISPATCH.secureS : 0) <= police + DISPATCH.slackS) {
+    if (inc && !c.lead && !c.stoodDown && eta + (c.type === 'collision' ? DISPATCH.secureS / (o.pace ?? 1) : 0) <= police + DISPATCH.slackS) {
       m.actByMs = now + (police + DISPATCH.slackS) * 1000;
       m.dueMs = Math.min(m.dueMs, m.actByMs);
       this.take(c, key);
@@ -224,7 +228,7 @@ export class Dispatch implements WorldSystem {
     if (m.arrivedMs === null) { if (now > m.dueMs) this.drop(c, m.key, 'You did not reach your call in time: it has gone to the patrol units'); return; }
     if (now - m.arrivedMs > DISPATCH.idleS * 1000 || now > m.actByMs) { this.drop(c, m.key, 'Nothing was done at the scene: the call has gone to the patrol units'); return; }
     if (c.type !== 'collision') return; // a stranded ship waits for `assist`
-    m.workMs = this.placed(inc, o) ? 0 : m.workMs + ms;
+    m.workMs = this.placed(inc, o) ? 0 : m.workMs + ms * (o.pace ?? 1);
     if (m.workMs < DISPATCH.secureS * 1000 || inc.phase !== 'wait') return;
     if (c.lead !== m.key) {
       if (inc.policeHere) return; // (dropped next tick: a unit got there first)
@@ -239,7 +243,7 @@ export class Dispatch implements WorldSystem {
     const site = c.site!, v = o.veh;
     const off = this.world.net.offset(site.seg, v.seg), s = off === null ? null : off + v.s;
     const here = o.road && s !== null && s > site.s0 - DISPATCH.manageBack && s < site.s0 && v.beacons && v.v < DISPATCH.manageV;
-    if (here) { m.arrivedMs ??= now; m.workMs += ms; m.acted = true; m.awayMs = 0; }
+    if (here) { m.arrivedMs ??= now; m.workMs += ms * (o.pace ?? 1); m.acted = true; m.awayMs = 0; }
     else if (m.arrivedMs === null) { if (now > m.dueMs) this.drop(c, m.key, 'You did not reach your call in time'); }
     else {
       // like the other calls, a queue is seen through: one who drives off before it clears is off the call

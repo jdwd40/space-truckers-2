@@ -4,6 +4,7 @@
 // from the browser game's sources: it loads the bundle by path and uses it
 // only through this interface.
 import { pathToFileURL } from "node:url";
+import type { CareerWork, Promotion } from "../careers.ts";
 
 export interface SeatProfile {
   readonly name: string;
@@ -12,7 +13,7 @@ export interface SeatProfile {
   /** The trucker career's underworld standing (#63), read when the seat is made. */
   readonly underworld?: number;
   /** The officer career's standing: which department vehicles the HQ desk offers (#60). */
-  readonly officer?: { readonly rank: number; readonly reputation: number; readonly funds?: number };
+  readonly officer?: { readonly rank: number; readonly reputation: number; readonly funds?: number; readonly work?: CareerWork };
   /** The department vehicle issued for a shift under way: the driver rejoins on duty at HQ. */
   readonly duty?: string | null;
 }
@@ -121,6 +122,13 @@ export type EngineOutcome = (
       /** a complete inspection, kept as an incident of the officer's */
       readonly inspection?: true;
     }
+  | ({
+      /** a promotion at the Police HQ desk (#73), one rank up, with what the books must show for it */
+      readonly t: "rank";
+      readonly key: string;
+      readonly eventId: string;
+      readonly tick: number;
+    } & Promotion)
   | {
       /** a career change at the Police HQ desk (#60): a shift started in department vehicle `vehicle`, or ended */
       readonly t: "role";

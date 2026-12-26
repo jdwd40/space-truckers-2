@@ -67,7 +67,7 @@ it('a reconnection opened before a deduction was settled does not bring the old 
   a.connect('a1', { name: 'ada', officer: was, duty: 'patrol' }); a.step();
   a.duty.contact('a1', 'bump', true, 7);
   a.connect('a1', { name: 'ada', officer: { ...was, rank: 1 }, duty: 'patrol' });
-  expect(a.seat('a1')!.officer).toEqual({ rank: 1, reputation: 3, funds: 480 });
+  expect(a.seat('a1')!.officer).toMatchObject({ rank: 1, reputation: 3, funds: 480 });
 }, 60_000);
 
 describe('contacts', () => {
