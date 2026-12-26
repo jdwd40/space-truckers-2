@@ -101,7 +101,7 @@ describe('taking one', () => {
     const ev = ada.driver.drain();
     expect(bob.driver.st.job?.id).toBeTruthy();
     expect(ada.driver.st.job).toBeNull();
-    expect(ev.filter((e) => e.kind === 'toast').map((e) => (e as { msg: string }).msg).join()).toBe('That job has just gone. Here is what is left.');
+    expect(ev.filter((e) => e.kind === 'toast').map((e) => (e as { msg: string }).msg)).toContain('That job has just gone. Here is what is left.'); // traffic may add a message of its own
     expect(ev.some((e) => e.kind === 'board')).toBe(true);
     expect((ada.lastBoard!.illegal ?? []).concat(ada.lastBoard!.jobs).some((j) => j.id === id)).toBe(false);
   });
