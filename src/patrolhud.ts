@@ -12,7 +12,7 @@ export const MOVE_LABEL: Record<PatrolMove, string> = { shoulder: 'Shoulder', em
 /** the keys: L lights, H siren, and 6 to 0 for the manoeuvres in button order (1 to 5 stay the speed keys) */
 export const LIGHTS_KEY = 'l', SIREN_KEY = 'h', BACKUP_KEY = 'k';
 export const MOVE_KEY: Record<PatrolMove, string> = { shoulder: '6', emergency: '7', uturn: '8', contraflow: '9', rejoin: '0' };
-export const PATROL_HELP = 'Patrol: L lights · H siren · K backup · 6 shoulder · 7 emergency lane · 8 U-turn · 9 contraflow · 0 rejoin · C check plate · I sightings';
+export const PATROL_HELP = 'Patrol: L lights · H siren · K backup · 6 shoulder · 7 emergency lane · 8 U-turn · 9 contraflow · 0 rejoin · C check plate · O order a stop · T next ship · I sightings';
 
 /** how long a toggle waits for the authority's answer before it may be asked again */
 export const TOGGLE_WAIT_MS = 1500;

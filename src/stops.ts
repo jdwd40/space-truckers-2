@@ -65,6 +65,8 @@ export const STOP = {
   passV: 60,
   /** told to follow, a driver slower than this while the patrol car pulls away has dropped back */
   followMin: 100,
+  /** places offered for the officer to choose from start this many seconds of the ship's travel beyond its braking room */
+  offerS: 5,
   /** how long a stop that has ended is still shown to both parties */
   shownS: 6,
 } as const;
@@ -141,6 +143,8 @@ export const STOPS_VERSION = 1;
 const OPEN: readonly StopState[] = ['ordered', 'complying', 'stopped'];
 const isOpen = (r: StopRecord) => OPEN.includes(r.state);
 const offRunning = (v: Veh) => v.lane >= v.seg.lanes;
+/** a patrol car: an officer's, or one of the roster's */
+const isPolice = (v: Veh) => v.type === 'police' || (v.isPlayer && v.livery === 'patrol');
 
 export class Stops implements WorldSystem {
   readonly name = 'stops';
@@ -176,9 +180,11 @@ export class Stops implements WorldSystem {
     if (this.recordOf(t)) return 'that vehicle is already being stopped';
     let place: StopPlace | null = null;
     if (dir === 'place') {
-      const options = this.places(t);
-      if (choice === undefined || !options[choice]) return 'that stopping place cannot be used';
-      place = options[choice];
+      // the place the officer was shown and tapped, not whatever stands at that position in the list by now
+      const shown = this.offered.get(officerKey), picked = shown?.ship === shipId && choice !== undefined ? shown.places[choice] : undefined;
+      if (!picked) return 'ask for the stopping places again';
+      if (!this.usable(picked, t) || !this.brakeRoomTo(t, picked)) return 'that stopping place cannot be used any more';
+      place = picked;
     } else if (dir === 'nearest') place = this.places(t)[0] ?? null;
     this.ordered.set(officerKey, now);
     // a ship that refused before is engaged afresh: its old engagement no longer runs out under this stop
@@ -227,9 +233,15 @@ export class Stops implements WorldSystem {
   /** the safe places ahead of ship `shipId` that an officer could choose from; empty when it cannot be stopped by them */
   options(officerKey: string, shipId: number): StopPlace[] {
     const o = this.world.officers().find((x) => x.key === officerKey), t = this.world.traffic.vs.find((v) => v.id === shipId && !v.dead);
+    this.offered.delete(officerKey);
     if (!o || !o.road || !t || t === o.veh || this.unfit(o.veh, t)) return [];
-    return this.places(t);
+    // (with time for the officer to look and tap: a place that starts just beyond the braking room is gone a moment later)
+    const places = this.places(t, STOP.offerS * t.v);
+    this.offered.set(officerKey, { ship: shipId, places });
+    return places;
   }
+  /** the places each officer was last offered, and for which ship: a choice names one of those, wherever it is in the list by now */
+  private offered = new Map<string, { ship: number; places: StopPlace[] }>();
 
   /** why `t` is not a vehicle `officer` can stop from where they are; null when it is */
   private unfit(officer: Veh, t: Veh): string | null {
@@ -262,12 +274,14 @@ export class Stops implements WorldSystem {
     const a = s0 - STOP.clear, b = s1 + STOP.clear;
     if (seg.aux.some((z) => z.side === 1 && z.s1 > a && z.s0 < b)) return false;
     if (seg.blocks.some((k) => k.s1 > a - 300 && k.s0 < b + 300)) return false;
-    return !seg.veh.some((o) => o !== but && !o.dead && o.lane >= seg.lanes && o.s > a && o.s - o.totLen < b);
+    // (a police car standing there is not in the way: the officer's own car at the stop, or a unit that came to help.
+    // One that has crashed or broken down is, like any other ship)
+    return !seg.veh.some((o) => o !== but && !o.dead && o.lane >= seg.lanes && o.s > a && o.s - o.totLen < b && !(isPolice(o) && o.state !== 'crashed' && o.state !== 'broken'));
   }
 
   /** up to three safe places ahead of `v` on its carriageway: the next two shoulder stretches and the next lay-by */
-  places(v: Veh): StopPlace[] {
-    const out: StopPlace[] = [], first = this.brakeRoom(v);
+  places(v: Veh, beyond = 0): StopPlace[] {
+    const out: StopPlace[] = [], first = this.brakeRoom(v) + beyond;
     let layby: StopPlace | null = null, lastShoulder = -Infinity;
     // `off`: how far the start of `seg` is ahead of the ship
     for (let seg: Seg | null = v.seg, off = -v.s; seg && off < STOP.look; off += seg.len, seg = seg.next) {
@@ -287,6 +301,12 @@ export class Stops implements WorldSystem {
     }
     if (layby) out.push(layby);
     return out;
+  }
+
+  /** whether `v` can still pull up in `p` from where it is: its start is no nearer than the room it needs */
+  private brakeRoomTo(v: Veh, p: StopPlace): boolean {
+    const d = this.along(v, this.world.net.segs[p.seg], p.s0);
+    return d !== null && d >= this.brakeRoom(v);
   }
 
   /** whether `p` can still be used by `v`: clear, and not behind it */

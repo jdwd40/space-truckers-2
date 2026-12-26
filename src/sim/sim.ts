@@ -5,6 +5,7 @@
  * waypoints); what the presentation should show comes out as `SimEvent`s on each driver, and the rest is read from the
  * driver's fields. The solo game wraps one `Sim` with one driver in `WorldScene`; a headless host adds as many as it likes.
  */
+import type { StopPlaceView } from './stop';
 import { Network, Seg, Trans, Services, Station, Stop, LW, Route, Layby, Goal, PASS_THROUGH_DWELL, ROUTE_POLICIES, type RouteOption, type RoutePolicy, type PoliceHQ } from '../network';
 import { Traffic, Veh, isAcross, type PlayerCtl, type View } from '../traffic';
 import { Incidents, type Incident } from '../incidents';
@@ -89,6 +90,8 @@ export type SimEvent =
   /** shared worlds only (#65): this driver's own speed camera fine, and the answer to a registration lookup (null: refused) */
   | ({ kind: 'camera' } & CameraFine)
   | { kind: 'lookup'; ship: number; reg: Registration | null }
+  /** shared worlds only (#66): the safe places an officer may order `ship` to */
+  | { kind: 'stopPlaces'; ship: number; places: StopPlaceView[] }
   | { kind: 'repairQuote'; quote: RepairQuote }
   /** parked at the Police HQ desk (#60): start or end a shift, or drive on. The authority adds the career's choices */
   | { kind: 'hqDesk'; hq: PoliceHQ; desk?: HQDesk }
