@@ -10,6 +10,7 @@
  */
 
 import { CALL_DOS, type CallDo, type CallType, type DispatchRec } from '../sim/dispatch';
+import type { DutyRec } from '../sim/duty';
 import { STOP_DIRS, type StopDir, type StopPlaceView, type StopView } from '../sim/stop';
 import { CHECKS, type CheckKind, type InspectView, type TakeOver } from '../sim/inspection';
 import { ROUTE_POLICIES, type RoutePolicy } from '../network';
@@ -309,6 +310,11 @@ export interface SelfRec {
   takeOver?: TakeOver;
   /** the dispatch calls this on-duty officer is shown, and their own (#71): on joining or starting a shift, then only in a snapshot after it changed; null once when the shift ends */
   dispatch?: DispatchRec | null;
+  /**
+   * the duty statement (#72): on joining or starting a shift, then only in a snapshot after it changed. The last one of a
+   * shift has `endedMs`; it is sent again if a bonus comes in late
+   */
+  statement?: DutyRec;
 }
 
 /** a driver's standing with the underworld, and the contacts who deal with them: told to nobody else */

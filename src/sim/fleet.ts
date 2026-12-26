@@ -3,6 +3,7 @@
  * Police HQ for a shift, never bought; which ones an officer may take depends on rank and professional reputation.
  * Names and thresholds are tuning values (promotion itself is #73).
  */
+import type { DutyStatement } from './duty';
 
 /** provisional ranks, lowest first; an officer career's `rank` indexes this */
 export const OFFICER_RANKS = [
@@ -31,8 +32,8 @@ export const FLEET: readonly FleetVehicle[] = [
 
 export const fleetVehicle = (id: string) => FLEET.find((v) => v.id === id) ?? null;
 
-/** an officer's standing, as the department sees it */
-export interface OfficerStanding { rank: number; reputation: number }
+/** an officer's standing, as the department sees it. `funds`: their pay, apart from the trucker's money (#72) */
+export interface OfficerStanding { rank: number; reputation: number; funds?: number }
 
 /** why `v` cannot be issued to an officer of this standing, or null when it can */
 export function lockedReason(v: FleetVehicle, o: OfficerStanding): string | null {
@@ -62,4 +63,6 @@ export interface HQDesk {
   fleet: FleetChoice[];
   /** why starting a shift (as a trucker) or ending one (as an officer) is not possible here now; empty when it is */
   blockers: string[];
+  /** the officer's last shifts, newest first (#72) */
+  statements?: DutyStatement[];
 }

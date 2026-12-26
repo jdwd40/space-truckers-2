@@ -137,7 +137,7 @@ export function createGameServer(deps: GatewayDeps): Server {
         money: c.trucker.funds,
         station: c.trucker.station ?? undefined,
         underworld: c.trucker.underworldReputation,
-        officer: { rank: c.officer.rank, reputation: c.officer.professionalReputation },
+        officer: { rank: c.officer.rank, reputation: c.officer.professionalReputation, funds: c.officer.funds },
         // an officer whose shift the careers still record rejoins on duty at Police HQ (#60)
         duty: c.role === "officer" ? c.officer.issuedVehicle : null,
       });
