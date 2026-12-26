@@ -380,6 +380,7 @@ export class NetClient {
     if (snap.me.intel) this.intel = snap.me.intel;
     if (!snap.me.duty) this.intel = null;
     if (snap.me.inspect !== undefined) this.inspect = snap.me.inspect;
+    if (snap.me.dispatch !== undefined) this.dispatch = snap.me.dispatch;
     if (snap.me.statement) this.statement = snap.me.statement;
     for (const e of snap.ev) { const s = this.event(e); if (s) this.driver.events.push(s); }
     // what a ship looks like is sent once, when it first comes into view: keep it even from a snapshot skipped over
@@ -462,7 +463,6 @@ export class NetClient {
     this.stopShoulder = ordered;
     this.stop = stop;
     this.takeOver = me.takeOver ?? null;
-    if (me.dispatch !== undefined) this.dispatch = me.dispatch;
     // a shift started or ended at HQ: the same ship, now the patrol car or the truck again (#60)
     if ((me.duty ?? null) !== (d.duty?.vehicle ?? null)) {
       d.duty = me.duty ? { vehicle: me.duty, truckFuel: 0 } : null;
