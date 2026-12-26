@@ -104,3 +104,12 @@ export function tagAt(tags: readonly Tag[], x: number, y: number, px: number): T
   const d = (t: Tag) => Math.hypot(t.x - x, t.y - y), near = tags.filter((t) => Math.abs(t.x - x) <= 22 * px && Math.abs(t.y - y) <= 22 * px);
   return near.sort((a, b) => d(a) - d(b))[0] ?? null;
 }
+
+/**
+ * The sat-nav's words where the way leads to a place on the road and not to a dock, which has no name there; and for an
+ * officer with nowhere set, who has no jobs to look for.
+ */
+export function navWords<T extends { title: string; sub: string }>(nav: T, patrol: boolean, call: boolean): T {
+  if (nav.title.trim() === 'Dock at') return { ...nav, title: call ? 'To the call' : 'Your waypoint' };
+  return patrol && nav.title === 'Free roam' ? { ...nav, title: 'On patrol', sub: 'Dispatch calls: J, or on the map' } : nav;
+}

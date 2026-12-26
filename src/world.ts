@@ -23,6 +23,7 @@ import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type R
 import { cameraLine, type Registration } from './sim/sightings';
 import { serviceLine } from './callview';
 import type { CallView } from './sim/dispatch';
+import { navWords } from './callview';
 import { canCheck, openStop, shipChosen, shipsAhead } from './stopview';
 import type { StopDir, StopPlaceView } from './sim/stop';
 import type { CheckKind } from './sim/inspection';
@@ -122,7 +123,7 @@ export class WorldScene extends Phaser.Scene {
   get redAhead() { return this.driver.redAhead; }
   get limit() { return this.driver.limit; }
   get remain() { return this.driver.remain; }
-  get nav(): NavInfo | null { return this.driver.nav; }
+  get nav(): NavInfo | null { const n = this.driver.nav; return n && navWords(n, this.onPatrol, !!this.callWay); }
   get routeDiverted() { return this.driver.routeDiverted; }
   get armed() { return this.driver.armed; }
   set armed(v) { this.driver.armed = v; }
