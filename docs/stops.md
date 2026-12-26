@@ -53,6 +53,15 @@ Controls (officer only, refused with the reason otherwise):
 
 `me.stop: StopView` is in every snapshot of both parties while the stop is open and for 6 s after it ends, and absent otherwise: `{ id, role: 'officer' | 'driver', state, dir, place: { kind, name, dist } | null, leftS, wait, why, ship }`. `ship` is the other party's ship id. `stopLine(view)` gives the line to show. `NetClient.stop` holds the latest.
 
+## On screen
+
+The wording, the choice of ship and the card's layout are pure functions in `src/stopview.ts`.
+
+- **The ship dealt with** has a white bracket round its cab: the one the officer picked while it is still ahead, else the nearest that can be checked. T goes on to the next ship, and a tap on a ship picks it.
+- **Ordering a stop:** O, or "Order a stop" in the patrol panel, or on a phone "Ship ahead" in the open Moves or the line above the lights. The choices are the nearest place (O again), Follow me (F) and up to three places with their distance (Z, X, J). With the lights off it says to put them on first, and stays open.
+- **The guidance card** takes the sat-nav banner's place for both drivers: what to do, the place and its distance, the time left or why the clock stands still, and how it ended. The officer's has Cancel stop or Release (O). It gives no reason for the stop and says nothing about guilt.
+- **A refused control** gives the rule that refused it. One that came too late says "That did not get through. Please try again."
+
 ## Tuning (`STOP` in `src/stops.ts`)
 
 | value | meaning | start |

@@ -3,7 +3,7 @@
  * the card that guides both drivers. The authority decides everything (src/stops.ts); this is wording and placement. The
  * card says what to do and why it ended, never what anyone may have done.
  */
-import { rigArea, TOUCH_MIN, type PatrolRoom, type Rect } from './patrolhud';
+import { patrolPhoneLayout, rigArea, TOUCH_MIN, type PatrolRoom, type Rect } from './patrolhud';
 import type { Near } from './intelview';
 import { LOOKUP, SHIP_KINDS, SHIP_LABEL, type ShipKind } from './sim/sightings';
 import { stopLine, type StopPlaceView, type StopView } from './sim/stop';
@@ -30,7 +30,8 @@ export const canCheck = (v: { type: string; isPlayer: boolean }): boolean => v.i
 /** what a vehicle is called: what anybody can see of it */
 export const shipName = (v: { type: string; isPlayer: boolean }): string => v.isPlayer ? 'rig' : SHIP_LABEL[v.type as ShipKind] ?? (v.type === 'bus' || v.type === 'taxi' || v.type === 'shuttle' ? v.type : 'small ship');
 
-export const far = (d: number): string => (d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${Math.round(d)} m`);
+/** a distance; the number and its unit never part at the end of a line */
+export const far = (d: number): string => (d >= 1000 ? `${(d / 1000).toFixed(1)}\u00a0km` : `${Math.round(d)}\u00a0m`);
 /** a place on its button, in two short lines */
 export const placeFace = (p: StopPlaceView | undefined): string => (p ? `${p.kind === 'layby' ? 'Lay-by' : 'Shoulder'}\n${far(p.dist)}` : 'No other\nplace');
 
@@ -69,11 +70,13 @@ export function stopCardLayout(W: number, H: number, banner: Rect, textH: (width
 /** the choices, in the order they are laid out */
 export const SHIP_CHOICES = ['check', 'next', 'nearest', 'follow', 'place0', 'place1', 'place2'] as const;
 export type ShipChoice = (typeof SHIP_CHOICES)[number];
-/** on a phone: upright, two rows where the manoeuvres open; on its side, one row across the screen */
+/**
+ * On a phone, two rows of four that leave the road ahead and the ship on it in view: upright, over the sat-nav banner;
+ * on its side, above the lights and siren, left of the officer's own carriageway.
+ */
 export function shipChoiceLayout(W: number, H: number, room: PatrolRoom): Record<ShipChoice, Rect> {
-  const gap = 4, x0 = 8, rig = rigArea(W, H, false).y - 2, up = W < H, cols = up ? 4 : SHIP_CHOICES.length;
-  const w = Math.min(up ? 120 : 108, (W - 2 * x0 - (cols - 1) * gap) / cols), x1 = (W - cols * w - (cols - 1) * gap) / 2;
-  const y = up ? Math.min(room.top + 6, rig - 2 * TOUCH_MIN - gap) : Math.min(room.top + 6, rig - TOUCH_MIN, room.banner - 2 - TOUCH_MIN);
-  return Object.fromEntries(SHIP_CHOICES.map((k, i) => [k, { x: x1 + (i % cols) * (w + gap), y: y + Math.floor(i / cols) * (TOUCH_MIN + gap), w, h: TOUCH_MIN }])) as Record<ShipChoice, Rect>;
+  const gap = 4, x0 = 8, up = W < H, rows = 2, tall = 2 * TOUCH_MIN + rows;
+  const w = up ? Math.min(120, (W - 2 * x0 - 3 * gap) / 4) : 68, x1 = up ? (W - 4 * w - 3 * gap) / 2 : x0;
+  const y = up ? room.banner + (room.top - room.banner - tall) / 2 : Math.min(patrolPhoneLayout(W, H, room).lights.y - 6, rigArea(W, H, false).y) - tall;
+  return Object.fromEntries(SHIP_CHOICES.map((k, i) => [k, { x: x1 + (i % 4) * (w + gap), y: y + Math.floor(i / 4) * (TOUCH_MIN + rows), w, h: TOUCH_MIN }])) as Record<ShipChoice, Rect>;
 }
-

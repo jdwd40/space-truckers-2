@@ -307,7 +307,7 @@ export class NetClient {
           // giving a job up (#104)
           if (was?.a.k === 'cancel') this.driver.events.push({ kind: 'toast', msg: plainRefusal(msg), color: '#ffb4a0', dur: 3500 });
           // a patrol control the authority refused (#61, backup #62): say why; the lights and siren keep showing its state
-          // the safe places are asked for by the screen itself, and again a moment later: nothing to tell when that is lost
+          // (the safe places are asked for by the screen itself, and again a moment later: nothing to tell when that is lost)
           if (was && PATROL_ASKS.has(was.a.k) && !(was.a.k === 'stopPlaces' && msg.code !== 'illegal')) this.driver.events.push({ kind: 'toast', msg: plainRefusal(msg), color: '#ffb4a0', dur: 3500 });
           // a shift the desk would not start or end: say why, and show the desk again (#60)
           if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {

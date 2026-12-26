@@ -26,7 +26,7 @@ describe('the ship an officer deals with', () => {
 describe('the guidance card', () => {
   it('gives both drivers the same place, distance and clock', () => {
     const d = stopCard(view()), o = stopCard(view({ role: 'officer' }));
-    for (const c of [d, o]) { expect(c.lines[0]).toBe('hard shoulder on Polar Express, 1.2 km'); expect(c.clock).toContain('38 s left'); }
+    for (const c of [d, o]) { expect(c.lines[0]).toBe('hard shoulder on Polar Express, 1.2\u00a0km'); expect(c.clock).toContain('38 s left'); }
     expect(d.title).toBe('Police: pull over'); expect(d.lines[1]).toContain('hard shoulder, then brake'); expect(d.button).toBeNull();
     expect(o.button).toBe('Cancel stop'); expect(stopCard(view({ role: 'officer', state: 'stopped', place: null })).button).toBe('Release');
   });
@@ -49,7 +49,7 @@ describe('the guidance card', () => {
     expect(JSON.stringify(all)).not.toMatch(/suspect|criminal|guilt|wanted|illegal|smuggl/i);
   });
   it('names a place on its button in two short lines', () => {
-    expect(placeFace({ kind: 'layby', name: 'Dusty Rest', dist: 850 })).toBe('Lay-by\n850 m'); expect(placeFace(undefined)).toBe('No other\nplace');
+    expect(placeFace({ kind: 'layby', name: 'Dusty Rest', dist: 850 })).toBe('Lay-by\n850\u00a0m'); expect(placeFace(undefined)).toBe('No other\nplace');
   });
 });
 

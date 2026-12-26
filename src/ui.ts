@@ -474,8 +474,7 @@ export class UIScene extends Phaser.Scene {
     };
     if (phone) {
       // no panel on a phone: the buttons alone, clear of the car and the road beside it, and each says its own state
-      const portrait = W < H, L = patrolPhoneLayout(W, H, { bottom: bottom - (portrait && !uprightPhone(W, H) ? 14 : 0), navLeft: this.navC.x - this.navC.R, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y });
-      const S = shipChoiceLayout(W, H, { bottom, navLeft: 0, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y });
+      const portrait = W < H, room = { bottom: bottom - (portrait && !uprightPhone(W, H) ? 14 : 0), navLeft: this.navC.x - this.navC.R, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y }, L = patrolPhoneLayout(W, H, room), S = shipChoiceLayout(W, H, room);
       const at = (q: Rect, label: string, size: number, run: () => void) => {
         const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, size, run);
         b.t.setAlign('center').setWordWrapWidth(q.w - 8);
@@ -483,6 +482,9 @@ export class UIScene extends Phaser.Scene {
         c.add(b.c); return b;
       };
       this.patrolT = this.txt(0, 0, '', 12).setVisible(false); c.add(this.patrolT);
+      // upright, the choices for a ship ahead take the sat-nav banner's place
+      this.shipG = this.add.graphics().setVisible(false); c.add(this.shipG);
+      if (portrait) { const b = this.banner; this.shipG.fillStyle(PANEL, 1); this.shipG.fillRoundedRect(b.x, b.y, b.w, b.h, 12); this.shipG.lineStyle(2, CYAN, 1); this.shipG.strokeRoundedRect(b.x, b.y, b.w, b.h, 12); }
       this.backupR = L.status;
       this.backupG = this.add.graphics(); c.add(this.backupG);
       this.backupT = this.txt(L.status.x + 6, L.status.y + L.status.h / 2, '', 11, '#ffffff', true, [0, 0.5]).setFontSize(11).setWordWrapWidth(L.status.w - 12); c.add(this.backupT);
@@ -540,6 +542,7 @@ export class UIScene extends Phaser.Scene {
   // ------------------------------------------------------------------ traffic stops (#66)
   /** the choices for the ship ahead are open: where to order it, and on a phone the plate check */
   private shipOpen = false;
+  private shipG: Phaser.GameObjects.Graphics | null = null;
   private stopAt = -Infinity; private placesAt = -Infinity; private placesFor = -1;
   private openShip() { sfx.click(); this.patrolOpen = false; this.shipOpen = true; this.placesFor = -1; this.askPlaces(); }
   /** where the ship ahead could stop: asked when the choices open, for another ship, and again as it drives on */
@@ -583,7 +586,8 @@ export class UIScene extends Phaser.Scene {
   private stopC: Phaser.GameObjects.Container | null = null; private stopState = '';
   /** the guidance card, over the sat-nav banner while there is a stop to show, for the officer and the driver alike */
   private drawStop() {
-    const v = G.mode === 'drive' ? this.world.stop : null, card = v && stopCard(v), key = card ? JSON.stringify(card) : '';
+    // (the choices for the next stop take the place of a card about the last one)
+    const s = G.mode === 'drive' ? this.world.stop : null, v = this.shipOpen && !openStop(s) ? null : s, card = v && stopCard(v), key = card ? JSON.stringify(card) : '';
     if (this.last.stop === key && (!key || this.stopC?.active)) return;
     const was = this.stopState, now = v ? `${v.id}:${v.state}` : '';
     if (now && now !== was) { if (v!.role === 'driver' && v!.state === 'ordered') sfx.warn(); else sfx.click(); }
@@ -704,6 +708,7 @@ export class UIScene extends Phaser.Scene {
       lamp(b, i >= 0 ? !!places[i] : k === 'check' ? ready : ahead);
     }
     const opened = this.patrolOpen || this.shipOpen;
+    if (more) this.shipG?.setVisible(this.shipOpen);
     more?.t.setText(opened ? 'CLOSE\n✕' : 'MOVES\n•••');
     more?.draw(opened ? 0x1d3a5c : 0x1c2a52, opened ? CYAN : EDGE);
   }

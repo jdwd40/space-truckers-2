@@ -212,7 +212,7 @@ export class Authority {
       net, traffic: this.sim.traffic, hauliers: this.hauliers, crime: this.crime, officers: () => this.officers(),
       drivers: () => [...this.seats.values()].map((s) => {
         const d = s.driver, job = d.st.job;
-        return { key: s.key, name: s.name, veh: d.veh, road: !d.held && d.st.mode === 'drive', officer: !!d.duty, illegal: !!job?.illegal && job.stage === 'deliver', dest: job?.to ?? null };
+        return { key: s.key, name: s.name, veh: d.veh, road: !d.held && d.st.mode === 'drive', officer: !!d.duty, dest: job?.to ?? null };
       }),
       crossed: (key, cam, speed, limit) => this.crossed(key, cam.id, speed, limit),
     }, () => this.worldMs(), this.seed, opts.intelEntropy, opts.speeders);

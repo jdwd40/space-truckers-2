@@ -108,11 +108,15 @@ describe('the patrol controls on a phone', () => {
   });
 
   it.each(sizes)('at %i by %i: the choices for a stop are a finger wide and clear of the car, the controls and each other', (W, H) => {
-    const { S, L, controls, cards } = hud(W, H), all = SHIP_CHOICES.map((k) => S[k]), tiny = Math.min(W, H) <= 320;
+    const { S, L, controls, cards, banner } = hud(W, H), all = SHIP_CHOICES.map((k) => S[k]), tiny = Math.min(W, H) <= 320;
+    // an officer has no job, so the card at the top left is the short one
+    const u = Math.max(0.55, Math.min(1.6, Math.min(W / 1280, H / 720))); cards[1].h = 134 * u;
     for (const b of all) {
+      // the road ahead and the ship on it stay in view: upright, the sat-nav banner gives its place; on its side, they are left of the road
+      expect(W < H ? b.y >= banner.y && b.y + b.h <= banner.y + banner.h : b.x + b.w <= Math.max(292, W * 0.37)).toBe(true);
       expect(Math.min(b.w, b.h)).toBeGreaterThanOrEqual(TOUCH_MIN);
       expect(b.x >= 0 && b.y >= 0 && b.x + b.w <= W && b.y + b.h <= H).toBe(true);
-      for (const o of [rigArea(W, H, false), ...controls, L.lights, L.siren, L.more, L.backup, ...all.filter((x) => x !== b), ...(tiny ? [] : cards)]) expect(hit(b, o), JSON.stringify([b, o])).toBe(false);
+      for (const o of [rigArea(W, H, false), ...controls, L.lights, L.siren, L.more, L.backup, ...all.filter((x) => x !== b), ...(tiny ? [] : cards.filter((c) => W > H || c !== banner))]) expect(hit(b, o), JSON.stringify([b, o])).toBe(false);
     }
   });
 
