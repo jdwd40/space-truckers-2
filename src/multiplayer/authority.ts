@@ -330,6 +330,8 @@ export class Authority {
       officers: () => this.officers().map((o) => { const f = fleetVehicle(this.seats.get(o.key)?.driver.duty?.vehicle ?? ''); return { ...o, roadblock: !!f?.roadblock, immobiliser: !!f?.immobiliser }; }),
       cars: () => [...this.officers().filter((o) => o.road).map((o) => o.veh), ...this.patrols.states().map((u) => this.patrols.vehOf(u.id)).filter((v): v is Veh => !!v && !v.dead)],
       tell: (key, msg) => this.seats.get(key)?.ev.push({ kind: 'toast', msg, color: '#ffd27a', dur: 6000 }),
+      steerIn: (key) => this.seats.get(key)?.driver.laneChange(1),
+      standStill: (key) => { const st = this.seats.get(key)?.driver.st; if (st && st.mode === 'drive') { st.braking = true; st.speedSet = 0; } },
     }, () => this.worldMs());
     this.addSystem(this.support);
     this.sim.onCollision = (d, atFault) => { if (atFault) { const s = [...this.seats.values()].find((x) => x.driver === d); if (s) this.pursuits.collided(s.key); } };
