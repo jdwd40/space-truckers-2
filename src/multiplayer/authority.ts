@@ -770,7 +770,7 @@ export class Authority {
 
   /**
    * A stop is over. Both seats keep that it is, so a restart from an older save cannot end it twice; and whoever was let
-   * go has the time they were held added to their delivery clock, whatever they carry.
+   * go has the time they were kept standing added to their delivery clock, whatever they carry.
    */
   private stopEnded(r: StopRecord, v: Veh | null): void {
     const id = stopKey(r), free = r.state === 'released' || r.state === 'cancelled', held = Math.round(r.heldMs / 1000);
@@ -786,7 +786,7 @@ export class Authority {
       if (!seat || !job || !free || !held) return;
       job.target += held;
       seat.driver.toast(`${held} s held by the police: added to your delivery time`, '#9fe9ff', 4500);
-    } else if (free && v) {
+    } else if (free && held && v) {
       const h = this.hauliers.states().find((s) => this.hauliers.vehOf(s.id) === v);
       if (h?.contractId) this.freight.extend(h.contractId, held);
     }

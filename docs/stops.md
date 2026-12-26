@@ -43,7 +43,7 @@ In multiplayer only an officer's order stops a human driver: AI police no longer
 
 ## The record
 
-One `StopRecord` per stop, with one id from order to end: officer, target (driver key, or ship and crime key), plate if the officer had looked it up, direction, place, state, reason, times ordered, decided, stopped and ended, `heldMs` (time under the order, added to the deadline of a driver who is let go), where it came to rest, and the evidence at the moment of the order: the officer's lookups of that vehicle and whole copies of their pinned sightings. `stops.record(id)`, `stops.openFor(key)`, `stops.lastFor(key)`, `stops.records()`. The last 50 ended stops are kept, and the last 200 refusals apart from them, so cancelled orders cannot push a refusal out; an officer's orders come at least 3 s apart. They are saved in the checkpoint as `stops`. A save without it starts with none. No database change.
+One `StopRecord` per stop, with one id from order to end: officer, target (driver key, or ship and crime key), plate if the officer had looked it up, direction, place, state, reason, times ordered, decided, stopped and ended, `heldMs` (time kept standing, from coming to rest, added to the deadline of a driver who is let go), where it came to rest, and the evidence at the moment of the order: the officer's lookups of that vehicle and whole copies of their pinned sightings. `stops.record(id)`, `stops.openFor(key)`, `stops.lastFor(key)`, `stops.records()`. The last 50 ended stops are kept, and the last 200 refusals apart from them, so cancelled orders cannot push a refusal out; an officer's orders come at least 3 s apart. They are saved in the checkpoint as `stops`. A save without it starts with none. No database change.
 
 ## On the wire
 

@@ -85,7 +85,7 @@ export interface StopRecord {
   orderedMs: number; decidedMs: number | null; stoppedMs: number | null; endedMs: number | null;
   /** clock left to comply, and whether it is standing still (no safe place in reach, a queue, a slip road, somebody away) */
   leftMs: number; waiting: boolean;
-  /** how long the driver has been under the order: for the delivery clock of a driver held for nothing (#68) */
+  /** how long the driver has been kept standing: from coming to rest, never while still driving. Added to the delivery clock of a driver who is let go (#68) */
   heldMs: number;
   /** how long the officer has been away from the vehicle */
   absentMs: number;
@@ -343,12 +343,12 @@ export class Stops implements WorldSystem {
       r.absentMs = absent && (o || r.target.kind === 'ai') ? r.absentMs + ms : 0;
       if (r.absentMs >= STOP.absentS * 1000) { this.close(r, r.state === 'stopped' ? 'released' : 'cancelled', 'the officer did not come'); continue; }
       if (away && !(r.target.kind === 'ai' && !o)) {
-        // (a driver on the road waits for an officer who is away, and that is time held as well)
-        if (d?.road) r.heldMs += ms;
+        // (a stopped driver on the road waits for an officer who is away, and that is time held as well)
+        if (r.state === 'stopped' && d?.road) r.heldMs += ms;
         this.wait(r, !o ? 'the officer is away' : 'the driver is away'); continue;
       }
-      // (a job's clock stands still in a crash)
-      if (t.state !== 'crashed') r.heldMs += ms;
+      // (a driver under way loses nothing by an order, and a job's clock stands still in a crash)
+      if (r.state === 'stopped' && t.state !== 'crashed') r.heldMs += ms;
       if (r.state === 'stopped') { this.go(r); this.hold(r, t); continue; }
       if (r.target.kind === 'ai') this.driveAi(r, t, o?.veh ?? null, now, ms);
       else this.judge(r, t, o?.veh ?? null, ms);

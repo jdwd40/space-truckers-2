@@ -22,7 +22,7 @@ The officer holding a stop, parked beside the stopped vehicle, can release it (`
 
 **An AI driver** who is arrested loses what they carried beyond their papers and drives on, honest from then. A haulier's freight is its colony's and is delivered as before.
 
-**Time held** (`StopRecord.heldMs`) runs from the order to the end, also while the officer is away. It does not run while the driver is disconnected or in a crash. Everyone let go gets it, whatever they carry, and hauliers too; a driver who refused does not.
+**Time held** (`StopRecord.heldMs`) runs from the moment the vehicle comes to rest until the stop ends, also while the officer is away. It does not run while the driver is still driving, disconnected or in a crash, so an order cancelled before the vehicle stopped adds nothing: otherwise a friendly officer could guarantee the on-time bonus. The few seconds lost in slowing down and pulling away are not given back. Everyone let go gets it, whatever they carry, and hauliers too; a driver who refused does not.
 
 Reputation can fall below 0. A patrol car asks for none, so nobody is suspended by it.
 

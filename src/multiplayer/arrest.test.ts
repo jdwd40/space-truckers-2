@@ -219,9 +219,34 @@ describe('time held', () => {
     w.a.freight.extend = (id, s) => { given.push([id, s]); };
     const v = ship(w);
     w.a.hauliers.states = () => [{ id: 'h1', contractId: 'c-9' }] as never; w.a.hauliers.vehOf = () => v;
+    w.net.run(5);
     expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
+    expect(given[0][1]).toBeGreaterThan(3);
     expect(given).toEqual([['c-9', Math.round(rec(w).heldMs / 1000)]]);
   }, 60_000);
+  it('is nothing while the driver is still driving, however long or often they are under an order', () => {
+    const w = world({ bobAt: 'harbor' });
+    expect(send(w, w.cb, { k: 'accept', job: w.bob.offered!.find((j) => !j.locked && !j.remote)!.id })).toBe(true);
+    const job = w.bob.driver.st.job!, target = job.target, p = w.bob.driver.veh;
+    // led at full speed: a patrol car in front that never stops
+    put(w.bob.driver, w.seg, 3000, 1, 200, 4); put(w.ada.driver, w.seg, 2800, 1, 200, 4); w.net.run(0.1);
+    expect(send(w, w.ca, { k: 'stop', ship: p.id, dir: 'follow' })).toBe(true);
+    put(w.ada.driver, w.seg, p.s + 300, 1, 200, 4); w.ada.driver.veh.beacons = true;
+    const from = p.s; w.net.run(20);
+    expect(p.s - from).toBeGreaterThan(3000);
+    expect(['ordered', 'complying']).toContain(rec(w).state);
+    expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
+    expect(rec(w)).toMatchObject({ state: 'cancelled', heldMs: 0 });
+    // ordered over and over
+    for (let i = 0; i < 3; i++) {
+      put(w.ada.driver, w.seg, p.s - 260, 1, 200, 4); w.ada.driver.veh.beacons = true; w.net.run(3);
+      expect(send(w, w.ca, { k: 'stop', ship: p.id, dir: 'nearest' }), refusal(w.ca)).toBe(true);
+      w.net.run(2);
+      expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
+    }
+    expect(w.a.stops.records().map((r) => r.state)).toEqual(['cancelled', 'cancelled', 'cancelled', 'cancelled']);
+    expect(job.target).toBe(target);
+  }, 120_000);
   it('is not given to a driver who refuses', () => {
     const { w } = honest(), target = w.bob.driver.st.job!.target;
     put(w.bob.driver, w.seg, w.bob.driver.veh.s + 60, 1, 200, 4); w.net.run(0.5);
@@ -336,7 +361,8 @@ describe('a restart from a save made during the stop', () => {
     expect(b.drainOutcomes()).toEqual([]);
   }, 120_000);
   it('gives the time held once, whichever seat was saved after the release', () => {
-    const { w } = honest(), cp = copy(w.a.checkpoint()), was = w.bob.driver.st.job!.target;
+    const { w } = honest(); w.net.run(5);
+    const cp = copy(w.a.checkpoint()), was = w.bob.driver.st.job!.target;
     expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
     const now = w.bob.driver.st.job!.target, seat = (k: string, from: ReturnType<Authority['checkpoint']>) => from.seats.find((s) => s.key === k)!;
     expect(now).toBeGreaterThan(was);

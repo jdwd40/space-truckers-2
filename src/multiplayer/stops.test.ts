@@ -315,7 +315,9 @@ describe('a human driver', () => {
     expect(w.cb.stop).toBeNull(); expect(w.ca.stop).toBeNull();
     expect(w.cb.driver.veh.goShoulder).toBe(false);
     expect(rec(w)).toMatchObject({ id: 1, state: 'released' });
-    expect(rec(w).heldMs).toBeGreaterThan(4000);
+    // time standing still, not the drive to the place (#68)
+    expect(rec(w).heldMs).toBeGreaterThan(0);
+    expect(Math.abs(rec(w).heldMs - (rec(w).endedMs! - rec(w).stoppedMs!))).toBeLessThanOrEqual(40);
   }, 180_000);
 
   it('who ignores the order with a clear shoulder beside them has refused', () => {
