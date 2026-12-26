@@ -278,12 +278,13 @@ export class Stops implements WorldSystem {
       if (!t || t.dead) { this.close(r, 'cancelled', 'the vehicle is gone'); continue; }
       // somebody is away for now (disconnected within the grace period, or their rig is held): everything waits
       const away = !o || (r.target.kind === 'driver' && !d!.road);
+      // an officer who has left the vehicle to itself, or is not on the road, for long enough: the driver is free.
+      // This clock runs whatever else waits (a driver away, docked or held), so no stop stays open for ever
+      const absent = !o || !o.road || Math.hypot(o.veh.x - t.x, o.veh.y - t.y) > STOP.near;
+      r.absentMs = absent && (o || r.target.kind === 'ai') ? r.absentMs + ms : 0;
+      if (r.absentMs >= STOP.absentS * 1000) { this.close(r, r.state === 'stopped' ? 'released' : 'cancelled', 'the officer did not come'); continue; }
       if (away && !(r.target.kind === 'ai' && !o)) { this.wait(r, !o ? 'the officer is away' : 'the driver is away'); continue; }
       r.heldMs += ms;
-      // an officer who has left the vehicle to itself, or is not on the road, for long enough: the driver is free
-      const absent = !o || !o.road || Math.hypot(o.veh.x - t.x, o.veh.y - t.y) > STOP.near;
-      r.absentMs = absent ? r.absentMs + ms : 0;
-      if (r.absentMs >= STOP.absentS * 1000) { this.close(r, r.state === 'stopped' ? 'released' : 'cancelled', 'the officer did not come'); continue; }
       if (r.state === 'stopped') { this.hold(r, t); continue; }
       if (r.target.kind === 'ai') this.driveAi(r, t, o?.veh ?? null, now, ms);
       else this.judge(r, t, o?.veh ?? null, ms);
