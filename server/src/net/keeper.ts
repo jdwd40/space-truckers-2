@@ -55,6 +55,13 @@ function standingEntry(accountId: number, o: { readonly standing?: number; reado
   }];
 }
 
+/** What an arrest charges the trucker (#68), as ledger entries of the settlement that fails the contract. */
+function arrestEntries(accountId: number, o: { readonly fine?: number; readonly legit?: number; readonly contractId: string }): LedgerEntryInput[] {
+  const entry = (balance: "funds" | "legit_reputation", amount: number): LedgerEntryInput[] =>
+    amount ? [{ accountId, career: "trucker", balance, amount, reason: "arrest", ref: { kind: "contract", id: o.contractId } }] : [];
+  return [...entry("funds", -(o.fine ?? 0)), ...entry("legit_reputation", o.legit ?? 0)];
+}
+
 /** The account a seat key ("a<id>") belongs to. */
 export function accountOf(key: string): number {
   const m = /^a(\d+)$/.exec(key);
@@ -208,7 +215,26 @@ export class WorldKeeper implements WorldKeeping {
         eventId: o.eventId,
         worldTimeMs,
         transitions: [{ entity: "contract", id: o.contractId, from: "accepted", to: o.to }],
-        entries: standingEntry(accountId, o),
+        entries: [...arrestEntries(accountId, o), ...standingEntry(accountId, o)],
+      }).status;
+    }
+    if (o.t === "arrest") {
+      const { kind, contractId } = o.arrest;
+      // a capture stands on the contract it ended, settled just before it: if the books hold that as delivered, there was none
+      if (contractId && this.#p.world.contract(contractId)?.status !== "failed") {
+        throw new SettlementError("stale-transition", `contract ${contractId} did not fail: no capture for ${o.eventId}`);
+      }
+      this.#p.world.openIncident({
+        id: o.eventId, kind: kind === "capture" ? "capture" : "wrongful-arrest", status: "open",
+        subjectAccountId: o.subject ? accountOf(o.subject) : null, contractId, openedWorldMs: worldTimeMs,
+      });
+      return this.#p.settlement.settleInTransaction({
+        eventId: o.eventId,
+        worldTimeMs,
+        transitions: [{ entity: "incident", id: o.eventId, from: "open", to: "recorded" }],
+        entries: o.reputation
+          ? [{ accountId, career: "officer", balance: "professional_reputation", amount: o.reputation, reason: "wrongful arrest", ref: { kind: "incident", id: o.eventId } }]
+          : [],
       }).status;
     }
     if (o.t === "role") {

@@ -2,6 +2,8 @@ import type { Seg, Station } from '../network';
 
 /** the drawn radius of a station: docks, gates and the rig's stopping point are measured from its edge */
 export const STATION_R = 1250;
+/** a rig this near its stopping point is on the docking approach: it can no longer be ordered to stop (#68) */
+export const DOCK_APPROACH = 1300;
 
 /**
  * Where a station's arrival (`isArr`) or departure carriageway crosses the edge of the station: the distance along the

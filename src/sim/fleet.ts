@@ -38,7 +38,8 @@ export interface OfficerStanding { rank: number; reputation: number }
 export function lockedReason(v: FleetVehicle, o: OfficerStanding): string | null {
   const why: string[] = [];
   if (o.rank < v.minRank) why.push(`needs rank ${rankName(v.minRank)} (you are ${rankName(o.rank)})`);
-  if (o.reputation < v.minReputation) why.push(`needs professional reputation ${v.minReputation} (you have ${o.reputation})`);
+  // (a vehicle that asks for none is open to an officer whose reputation has fallen below 0: nobody is suspended by it, #68)
+  if (v.minReputation > 0 && o.reputation < v.minReputation) why.push(`needs professional reputation ${v.minReputation} (you have ${o.reputation})`);
   return why.length ? why.join('; ') : null;
 }
 
