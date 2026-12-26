@@ -13,9 +13,9 @@ looked only at the nose, so ships drove through the trailers. Lay-by berths were
 
 | | Before | After |
 |---|---|---|
-| A driver's road train in a lay-by | ![](images/parking/before-layby-driver.png) | ![](images/parking/after-layby-driver.png) |
-| AI long rig and road train in a lay-by | ![](images/parking/before-layby-ai.png) | ![](images/parking/after-layby-ai.png) |
-| AI road train pulled over on the shoulder | ![](images/parking/before-shoulder-ai.png) | ![](images/parking/after-shoulder-ai.png) |
+| A driver's road train in a lay-by | ![](images/parking/before-layby-driver.jpg) | ![](images/parking/after-layby-driver.jpg) |
+| AI long rig and road train in a lay-by | ![](images/parking/before-layby-ai.jpg) | ![](images/parking/after-layby-ai.jpg) |
+| AI road train pulled over on the shoulder | ![](images/parking/before-shoulder-ai.jpg) | ![](images/parking/after-shoulder-ai.jpg) |
 
 ## The rule
 
