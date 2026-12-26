@@ -27,7 +27,8 @@ import type { Incident, Block } from '../incidents';
 import { lingerSeconds } from './interest';
 import type { BoardGate } from '../boardgate';
 import type { MarketWire } from '../market';
-import type { IntelRec, StopView, UnderworldRec } from './protocol';
+import type { DispatchRec, IntelRec, StopView, UnderworldRec } from './protocol';
+import type { DutyRec } from '../sim/duty';
 import { refusedJob } from '../boardgate';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
@@ -93,6 +94,8 @@ const REFUSED: Partial<Record<Action['k'], 'why' | 'plain'>> = {
   takeOver: 'why',
   // arrests (#68)
   arrest: 'why',
+  // dispatch calls (#71)
+  call: 'why',
   // giving oneself up (#69)
   surrender: 'why',
 };
@@ -153,6 +156,10 @@ export class NetClient {
   inspect: InspectView | null = null;
   /** a stopped vehicle this officer may take over (#67); null with none */
   takeOver: TakeOver | null = null;
+  /** the dispatch calls this officer is shown, and their own (#71), as the authority last reported them; null off duty */
+  dispatch: DispatchRec | null = null;
+  /** this officer's duty statement (#72): of the shift under way or, with `endedMs`, the one just finished; null before any */
+  statement: DutyRec | null = null;
   /** pursuits (#69) as the authority last reported them: the driver's own as its suspect, an officer's every one that is on */
   pursuit: PursuitView[] = [];
   private stopShoulder = false;
@@ -377,6 +384,7 @@ export class NetClient {
     if (snap.me.intel) this.intel = snap.me.intel;
     if (!snap.me.duty) this.intel = null;
     if (snap.me.inspect !== undefined) this.inspect = snap.me.inspect;
+    if (snap.me.statement) this.statement = snap.me.statement;
     for (const e of snap.ev) { const s = this.event(e); if (s) this.driver.events.push(s); }
     // what a ship looks like is sent once, when it first comes into view: keep it even from a snapshot skipped over
     for (const m of snap.meta) this.meta.set(m[0], m);
@@ -462,6 +470,7 @@ export class NetClient {
     this.stopShoulder = ordered;
     this.stop = stop;
     this.takeOver = me.takeOver ?? null;
+    if (me.dispatch !== undefined) this.dispatch = me.dispatch;
     // a shift started or ended at HQ: the same ship, now the patrol car or the truck again (#60)
     if ((me.duty ?? null) !== (d.duty?.vehicle ?? null)) {
       d.duty = me.duty ? { vehicle: me.duty, truckFuel: 0 } : null;
@@ -657,7 +666,7 @@ export class NetClient {
         inc = {
           id: r.id, kind: r.kind, seg: this.segs[r.seg], cas: [], lanes: [], shoulder: false, phase: 'stopping', t: 0, stopT: 0,
           front: 0, rear: 0, policeAt: 0, towAt: 0, police: null, tow: null, policeHere: false, towHere: false,
-          repairT: 0, repairDur: 0, clearT: 0, withPlayer: false, blocks: [], done: false, waited: 0, waitFor: null,
+          repairT: 0, repairDur: 0, clearT: 0, withPlayer: false, blocks: [], done: false, waited: 0, waitFor: null, officer: null,
         };
         this.incs.set(r.id, inc); list.push(inc);
       }

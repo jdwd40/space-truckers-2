@@ -87,6 +87,8 @@ The lights and siren are part of the ship, so every driver sees the same: `flags
 
 A manoeuvre is decided in two steps, both on the authority, in the tick the control is due. The authority checks who may ask (above). The gameplay layer's rules, installed as `Sim.patrolMoves` (`PatrolMoveRules`), then `check` whether the road allows it now (occupied space, a junction or barrier, a transition the road does not allow: the refusal's reason) and `apply` it through the ordinary traffic model. The rules are `PatrolRules` (`src/sim/patrol-rules.ts`), described in [patrol-driving.md](patrol-driving.md); in a world without rules every manoeuvre is refused (`patrol manoeuvres are not available yet`). A manoeuvre that moves the car outright rather than along the road shows to its driver as a reset (a new `epoch`), so the rules move it by driving, not by placing it.
 
+**Duty pay (#72):** an officer's own snapshot carries `me.statement` when it changes: what the shift has earned and why ([duty pay](duty-pay.md)).
+
 ## Prediction and correction (#36)
 
 - The client keeps its clock ahead of the authority's by the round trip plus 40 ms, and stamps each control with the tick it applied it at, so the authority applies it at the same moment of the world. Delays only ever add, so the round trip is the shortest of the last ten pings, and the authority's clock is read from the snapshot of the last three seconds that took least time to arrive and be read. A slow or stalled page therefore keeps time; a frame covers the wall-clock time it took (up to 3 s), and the client steps its world in the simulation's own 20 ms steps.

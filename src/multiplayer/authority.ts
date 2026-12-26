@@ -24,6 +24,8 @@ import { Crime } from '../crime';
 import { Intel } from '../intel';
 import { STOP, stopKey, Stops, type StopRecord } from '../stops';
 import { Inspect, type Aboard } from '../inspect';
+import { Dispatch } from '../dispatch';
+import { Duty, newBook, type Counted, type DutyAccount, type DutyBook } from '../duty';
 import { Pursuits, type Pursuit, type PursuitEnd } from '../pursuit';
 import { CAMERA } from '../sim/sightings';
 import { SPEEDS } from '../speeds';
@@ -81,6 +83,13 @@ export interface SeatProfile {
 
 interface Queued { seq: number; tick: number; a: Action }
 
+/** controls that change nothing in the world, so do not show anybody at work (#72) */
+const IDLE: ReadonlySet<string> = new Set(['stopPlaces', 'pin', 'dismiss', 'handOver']);
+/** controls that may be taken and still leave everything as it was (#72) */
+const BY_EFFECT: ReadonlySet<string> = new Set(['speed', 'brake', 'lane', 'waypoint', 'policy']);
+/** an officer's standing from outside */
+const standingFrom = (o: OfficerStanding): OfficerStanding => ({ rank: Math.max(0, Math.floor(o.rank)), reputation: Math.floor(o.reputation), funds: Math.floor(o.funds ?? 0) });
+
 /** a standing from outside, as a whole number from 0 up */
 const standingOf = (n: number | undefined) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0);
 
@@ -122,13 +131,21 @@ export class Seat {
   pursuitSig: string | null = null;
   /** the traffic stop this connection was last shown (#66), and the tick until which it is still shown once ended */
   stopId = 0; stopUntil = 0;
+  /** the dispatch calls this connection was last sent (#71), as text: sent again only when it differs */
+  dispatchSig = '';
+  /** the duty statement this connection was last sent (#72), as text; empty when none was, or its shift is long over */
+  statementSig = '';
   /** the last speed camera fine (see `SeatState.camera`), and those of this tick not yet settled */
   camera: { id: string; odo: number } | null = null;
   cameraFines: { id: string; speed: number; limit: number }[] = [];
-  /** see `SeatState.ended` and `SeatState.cases` (#68) */
-  ended: EndedStop[] = []; cases: ArrestCase[] = [];
+  /** see `SeatState.ended` (#68) */
+  ended: EndedStop[] = [];
+  /** see `SeatState.book` and `SeatState.counted` (#72) */
+  book: DutyBook = newBook(); counted: Counted = {};
   /** the officer career's standing, as the server last told it (#60) */
-  officer: OfficerStanding = { rank: 0, reputation: 0 };
+  officer: OfficerStanding = { rank: 0, reputation: 0, funds: 0 };
+  /** `officer` came from the books, and has been kept in step since: a later connection does not replace its pay and reputation (#72) */
+  officerKnown = false;
   /** distance driven, and the count of times the authority moved the rig outright */
   odo = 0; epoch = 0;
   /** the route last sent, as a signature */
@@ -193,6 +210,10 @@ export class Authority {
   readonly stops: Stops;
   /** roadside inspections (#67): kept as `inspect` */
   readonly inspect: Inspect;
+  /** dispatch calls (#71): kept as `dispatch` */
+  readonly dispatch: Dispatch;
+  /** duty pay and conduct (#72): kept as `duty`, each officer's books in their seat */
+  readonly duty: Duty;
   /** pursuit and escape (#69): kept as `pursuits` */
   readonly pursuits: Pursuits;
 
@@ -253,6 +274,34 @@ export class Authority {
       aboard: (r, v) => this.aboard(r, v), registration: (v) => this.intel.registrationOf(v),
     }, () => this.worldMs(), opts.inspectEntropy);
     this.addSystem(this.inspect);
+    this.dispatch = new Dispatch({
+      net, traffic: this.sim.traffic, inc: this.sim.inc, works: this.sim.works,
+      officers: () => this.officers().map((o) => { const s = this.seats.get(o.key)!; return { ...o, name: s.name, connected: s.connected }; }),
+      unitOf: (v) => this.patrols.unitOf(v)?.id ?? null,
+      driverOf: (v) => [...this.seats.values()].find((s) => s.driver.veh === v)?.key ?? null,
+      served: (key, s) => { this.seats.get(key)?.ev.push({ kind: 'service', call: s.id, type: s.type, tookS: s.tookS }); this.duty.served(key, s); },
+      tell: (key, msg) => this.seats.get(key)?.ev.push({ kind: 'toast', msg, color: '#ffd27a', dur: 4500 }),
+    }, () => this.worldMs());
+    this.addSystem(this.dispatch);
+    this.duty = new Duty({
+      accounts: () => [...this.seats.values()].map((s) => this.account(s)),
+      account: (key) => { const s = this.seats.get(key); return s ? this.account(s) : null; },
+      commit: (e) => { this.seats.get(e.key)!.rev++; this.outcomes.push({ t: 'duty', tick: this.tick, ...e }); },
+      touched: (key) => { const s = this.seats.get(key); if (s) s.rev++; },
+      tell: (key, msg, good) => this.seats.get(key)?.ev.push({ kind: 'toast', msg, color: good ? '#7ff0c0' : '#ffb4b4', dur: 5000 }),
+      stops: () => this.stops.records(), working: (id) => this.inspect.working(id),
+      found: (id) => {
+        const done = this.inspect.recordOf(id)?.done ?? [], did = (c: string) => done.some((d) => d.check === c);
+        return { grounds: this.inspect.groundsOf(id).length > 0, heavy: done.some((d) => d.code === 'heavy'), deep: did('deep'), complete: did('papers') && did('cargo') && (did('scan') || did('deep')) };
+      },
+      present: (id) => {
+        const r = this.stops.record(id), v = this.stops.vehicle(id), who = r?.target.kind === 'driver' ? this.seats.get(r.target.key) : null;
+        return !!v && v.state !== 'crashed' && (who ? who.connected && !who.driver.held : true);
+      },
+      backupComing: (key) => { const s = this.patrols.statusFor(key)?.state; return s === 'pending' || s === 'assigned'; },
+    }, () => this.worldMs());
+    this.addSystem(this.duty);
+    this.sim.onContact = (d, what, atFault, ship) => { const s = [...this.seats.values()].find((x) => x.driver === d); if (s) this.duty.contact(s.key, what, atFault, ship); };
     this.pursuits = new Pursuits({
       net, traffic: this.sim.traffic, crime: this.crime, stops: this.stops, officers: () => this.officers(),
       units: () => this.patrols.states().map((u) => this.patrols.vehOf(u.id)).filter((v): v is Veh => !!v && !v.dead),
@@ -277,6 +326,16 @@ export class Authority {
   }
 
   seat(key: string): Seat | undefined { return this.seats.get(key); }
+  /**
+   * The officer career as the server read it when the connection was opened. What has been paid or lost since then is in
+   * the seat already, so only the rank is taken from it once the seat has its own.
+   */
+  private standing(seat: Seat, from: OfficerStanding): void {
+    const o = standingFrom(from);
+    seat.officer = seat.officerKnown ? { ...seat.officer, rank: o.rank } : o; seat.officerKnown = true;
+  }
+  /** a seat as the duty books see it (#72) */
+  private account(s: Seat): DutyAccount { return { key: s.key, book: s.book, standing: s.officer, counted: s.counted, onDuty: !!s.driver.duty, connected: s.connected }; }
   /** every seat, connected or not */
   allSeats(): Seat[] { return [...this.seats.values()]; }
   connectedCount(): number { let n = 0; for (const s of this.seats.values()) if (s.connected) n++; return n; }
@@ -299,7 +358,7 @@ export class Authority {
       seat.moneySeen = st.money;
       seat.standing = standingOf(profile.underworld);
       // the standing first: the desk a rejoining officer is parked at is offered with it
-      if (profile.officer) seat.officer = { rank: Math.max(0, Math.floor(profile.officer.rank)), reputation: Math.floor(profile.officer.reputation) };
+      if (profile.officer) this.standing(seat, profile.officer);
       this.seats.set(key, seat);
       const hq = this.sim.net.policeHQs[0];
       if (profile.duty && fleetVehicle(profile.duty) && hq) {
@@ -317,11 +376,11 @@ export class Authority {
       this.collect(seat);
     }
     if (seat.driver.held) this.release(seat);
-    if (profile.officer) seat.officer = { rank: Math.max(0, Math.floor(profile.officer.rank)), reputation: Math.floor(profile.officer.reputation) };
+    if (profile.officer) this.standing(seat, profile.officer);
     seat.standing ??= standingOf(profile.underworld);
     seat.standingSent = null;
     seat.connected = true; seat.ready = false; seat.graceUntil = null; seat.rev++;
-    seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = ''; seat.marketV = 0; seat.intelV = 0; seat.intelSig = ''; seat.inspectSig = ''; seat.pursuitSig = null;
+    seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = ''; seat.marketV = 0; seat.intelV = 0; seat.intelSig = ''; seat.inspectSig = ''; seat.dispatchSig = ''; seat.statementSig = ''; seat.pursuitSig = null;
     seat.tokens = LIMITS.inputBurst; seat.refusals = 0;
     // a board still open is shown again to the new connection; so is the HQ desk the rig is standing at
     if (seat.driver.st.mode === 'board' && seat.driver.station && !seat.ev.some((e) => e.kind === 'board')) {
@@ -446,6 +505,7 @@ export class Authority {
     this.hauliers.wake();
     this.patrols.wake();
     this.stops.wake();
+    this.dispatch.wake();
     this.pursuits.wake();
     this.sim.populate();
   }
@@ -756,15 +816,19 @@ export class Authority {
     const officer = this.seats.get(r.officer)!, key = r.target.kind === 'driver' ? r.target.key : null, id = stopKey(r);
     const base = { id, atMs: this.worldMs(), by: r.officer, attended: this.inspect.attended(r.id) };
     if (!this.inspect.groundsOf(r.id).length) {
+      this.arresting = true;
       this.stops.finish(r.id, 'released', 'wrongful arrest: no evidence was found');
-      officer.officer = { ...officer.officer, reputation: officer.officer.reputation - ARREST.wrongful };
-      this.keepCase(officer, { ...base, kind: 'wrongful', contractId: null }, key, -ARREST.wrongful);
+      this.arresting = false;
+      const pay = this.duty.wrongful(officer.key);
+      this.keepCase(officer, { ...base, kind: 'wrongful', contractId: null }, key, { reputation: -ARREST.wrongful, ...(pay && { pay: -pay }) });
       officer.driver.toast('Wrongful arrest: there was no evidence. The driver is free, and it goes on your record', '#ffb4b4', 6000);
       if (key) this.seats.get(key)?.driver.toast('Wrongful arrest: there was no evidence. You are free to go', '#9fe9ff', 6000);
       return;
     }
     const ship = this.stops.shipOf(r.id), driver = key ? this.seats.get(key)! : null, from = driver?.driver.st.job?.from;
+    this.arresting = true;
     this.stops.finish(r.id, 'arrested', 'the load has been confiscated');
+    this.arresting = false;
     let contractId: string | null = null;
     if (driver) {
       const taken = this.confiscate(driver.key, true);
@@ -780,11 +844,14 @@ export class Authority {
     } else if (ship) this.crime.confiscate(ship);
     this.keepCase(officer, { ...base, kind: 'capture', contractId }, key);
     officer.driver.toast('Arrest made: the load has been confiscated', '#7ff0c0', 5000);
+    this.duty.capture({ ...base, kind: 'capture', contractId }, key);
   }
-  /** one case per stop: in the officer's seat for the duty statement (#72), and an outcome committed with it */
-  private keepCase(officer: Seat, arrest: ArrestCase, subject: string | null, reputation?: number): void {
-    officer.cases = [...officer.cases, arrest].slice(-ARREST.casesKept); officer.rev++;
-    this.outcomes.push({ t: 'arrest', key: officer.key, eventId: arrest.id, tick: this.tick, arrest, subject, ...(reputation && { reputation }) });
+  /** an arrest is what is ending the stop: it is counted for itself, not as conduct at a stop (#72) */
+  private arresting = false;
+  /** one case per stop: an outcome committed with the officer's seat */
+  private keepCase(officer: Seat, arrest: ArrestCase, subject: string | null, cost: { reputation?: number; pay?: number } = {}): void {
+    officer.rev++;
+    this.outcomes.push({ t: 'arrest', key: officer.key, eventId: arrest.id, tick: this.tick, arrest, subject, ...cost });
   }
 
   /**
@@ -811,7 +878,7 @@ export class Authority {
       seat.ended = [{ id, state: r.state, why: r.why }, ...seat.ended].slice(0, ARREST.endedKept); seat.rev++;
       return seat;
     };
-    first(r.officer);
+    if (first(r.officer)) this.duty.ended(r, this.arresting);
     if (r.target.kind === 'driver') {
       const seat = first(r.target.key), job = seat?.driver.st.job;
       if (!seat || !job || !free || !held) return;
@@ -885,7 +952,8 @@ export class Authority {
   private apply(seat: Seat, x: Queued) {
     const d = seat.driver, st = d.st, p = d.veh, a = x.a;
     const driving = st.mode === 'drive' && p.state !== 'crashed';
-    let why: string | null = null;
+    const before = d.duty ? this.settings(d) : '';
+    let why: string | null = null, idle = IDLE.has(a.k);
     switch (a.k) {
       case 'speed': if (!driving) why = 'not driving'; else d.setSpeed(a.n); break;
       case 'brake': if (!driving) why = 'not driving'; else d.toggleBrake(); break;
@@ -970,10 +1038,19 @@ export class Authority {
         break;
       case 'lookup': {
         why = this.patrolBlocker(seat) ?? (this.intel.lookupWait(seat.key) > 0 ? 'wait a moment before checking another ship' : null);
-        if (!why) seat.ev.push({ kind: 'lookup', ship: a.ship, reg: this.intel.lookup(seat.key, p, a.ship) });
+        if (why) break;
+        const reg = this.intel.lookup(seat.key, p, a.ship);
+        idle = !reg;
+        seat.ev.push({ kind: 'lookup', ship: a.ship, reg });
         break;
       }
-      case 'stop': why = this.patrolBlocker(seat) ?? (this.pursuits.ofShip(a.ship) ? 'that driver has refused already: they have to stop, or get away' : this.stops.order(seat.key, a.ship, a.dir, a.place)); break;
+      case 'call': why = this.patrolBlocker(seat) ?? (a.do === 'accept' ? this.dispatch.accept(seat.key, a.id!) : a.do === 'handback' ? this.dispatch.handBack(seat.key) : this.dispatch.assist(seat.key)); break;
+      case 'stop': {
+        why = this.patrolBlocker(seat) ?? (this.pursuits.ofShip(a.ship) ? 'that driver has refused already: they have to stop, or get away' : this.stops.order(seat.key, a.ship, a.dir, a.place));
+        const r = why ? null : this.stops.openFor(seat.key), v = r && this.stops.vehicle(r.id);
+        if (r) this.duty.ordered(r, v ? this.intel.lastSeen(v) : null);
+        break;
+      }
       case 'stopEnd': {
         why = this.patrolBlocker(seat);
         // with no stop open, it calls off the warning this officer's refused order became (#69)
@@ -1020,8 +1097,15 @@ export class Authority {
       }
     }
     if (why) { seat.replies.push({ t: 'refused', seq: x.seq, code: 'illegal', why }); seat.refusals++; }
+    else if (d.duty && !idle && !(BY_EFFECT.has(a.k) && this.settings(d) === before)) this.duty.used(seat.key);
     seat.acked = Math.max(seat.acked, x.seq);
     this.collect(seat);
+  }
+
+  /** what a driver's own controls set: a control that leaves it as it was has done nothing (#72) */
+  private settings(d: Driver): string {
+    const p = d.veh, st = d.st;
+    return JSON.stringify([st.speedSet, st.braking, d.pstate, p.pend, p.lane, p.squeeze, d.armed?.s0, d.repairTarget?.name, d.routePolicy, d.waypoint?.x, d.waypoint?.y, p.route.map((t) => t.id)]);
   }
 
   // ------------------------------------------------------------------ bookkeeping
@@ -1135,6 +1219,7 @@ export class Authority {
       rank: rankName(seat.officer.rank), reputation: seat.officer.reputation,
       fleet: fleetFor(seat.officer),
       blockers: d.duty ? this.endBlockers(seat) : this.startBlockers(seat),
+      statements: this.duty.past(this.account(seat)),
     };
   }
 
@@ -1187,7 +1272,7 @@ export class Authority {
       waypoint: d.waypoint ? [d.waypoint.x, d.waypoint.y] : null,
       odo: seat.odo, epoch: seat.epoch, underworld: seat.standing,
       duty: d.duty ? { ...d.duty } : null, hqDone: d.hqDone, camera: seat.camera && { ...seat.camera },
-      ended: seat.ended.map((e) => ({ ...e })), cases: seat.cases.map((c) => ({ ...c, attended: [...c.attended] })),
+      ended: seat.ended.map((e) => ({ ...e })), officer: { ...seat.officer }, book: structuredClone(seat.book), counted: { ...seat.counted },
     };
   }
 
@@ -1252,7 +1337,8 @@ export class Authority {
       seat.camera = ss.camera ? { id: String(ss.camera.id), odo: Number(ss.camera.odo) } : null;
       seat.odo = ss.odo; seat.epoch = ss.epoch + 1;
       seat.ended = Array.isArray(ss.ended) ? ss.ended.map((e) => ({ ...e })) : [];
-      seat.cases = Array.isArray(ss.cases) ? ss.cases.map((c) => ({ ...c, attended: [...c.attended] })) : [];
+      if (ss.officer) { seat.officer = standingFrom(ss.officer); seat.officerKnown = true; }
+      seat.book = ss.book ? { ...newBook(), ...structuredClone(ss.book) } : newBook(); seat.counted = { ...ss.counted };
       seat.standing = typeof ss.underworld === 'number' ? standingOf(ss.underworld) : null;
       seat.graceUntil = ss.connected ? this.tick + this.graceTicks : ss.graceUntil !== null && ss.graceUntil > this.tick ? ss.graceUntil : null;
       d.hqDesk = true;
@@ -1291,6 +1377,7 @@ export class Authority {
       this.seats.set(ss.key, seat);
     }
     for (const sys of this.systems) if (sys.restore && cp.systems[sys.name] !== undefined) sys.restore(cp.systems[sys.name]);
+    this.duty.restarted();
     this.reconcileFreight(settled);
     this.reconcileStops();
     this.pursuits.reconcile();
@@ -1430,6 +1517,15 @@ export class Authority {
     if (seenSig !== seat.inspectSig) { seat.inspectSig = seenSig; rec.inspect = seen; }
     const free = d.duty && !stop ? this.inspect.offeredTo(seat.key) : null;
     if (free) rec.takeOver = free;
+    if (d.duty) {
+      const view = this.dispatch.viewFor(seat.key), sig = JSON.stringify(view);
+      if (sig !== seat.dispatchSig) { seat.dispatchSig = sig; rec.dispatch = view; }
+    } else if (seat.dispatchSig) { seat.dispatchSig = ''; rec.dispatch = null; }
+    // the duty statement (#72): while on duty, and once it is over until the connection ends
+    if (d.duty || seat.statementSig) {
+      const view = this.duty.view(this.account(seat)), sig = view ? JSON.stringify(view) : '';
+      if (view && sig !== seat.statementSig) { seat.statementSig = sig; rec.statement = view; }
+    }
     // pursuits (#69), when what this driver is shown of them has changed
     const chases = this.pursuits.viewFor(seat.key, !!d.duty), chaseSig = JSON.stringify(chases);
     if (chaseSig !== seat.pursuitSig) { seat.pursuitSig = chaseSig; rec.pursuit = chases; }

@@ -46,7 +46,7 @@ An arrest with evidence of a human driver is two outcomes of one tick, committed
 
 A wrongful arrest, or the arrest of an AI driver, is the second alone (`wrongful-arrest`, with the officer's reputation, or `capture`). The time is in the name because a stop's number can come round again when the world restarts from an older save.
 
-**For the duty statement (#72):** the arresting officer's seat keeps each arrest in `SeatState.cases`: kind, time, officer, contract and `attended`, everyone who finished a check, in order. Nothing is paid here. Paying one should move its incident on from `recorded` in the same settlement, so that it is paid once.
+**The duty statement (#72)** counts each arrest as it is made: the capture bonus, shared by everyone who finished a check, moves the incident from `recorded` to `paid`; a wrongful arrest also costs the officer pay, in the same settlement ([duty pay](duty-pay.md)).
 
 **A restart in the middle.** An arrest not yet committed never happened: the stop is open again and the arrest can be made. One that was committed stands even if the world comes back from an older save: each seat keeps the last stops it saw end (`SeatState.ended`), and those are closed as they ended. The same goes for time added to a deadline. An AI ship's stop is over after any restart.
 

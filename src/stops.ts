@@ -65,6 +65,8 @@ export const STOP = {
   passV: 60,
   /** told to follow, a driver slower than this while the patrol car pulls away has dropped back */
   followMin: 100,
+  /** places offered for the officer to choose from start this many seconds of the ship's travel beyond its braking room */
+  offerS: 5,
   /** how long a stop that has ended is still shown to both parties */
   shownS: 6,
 } as const;
@@ -132,12 +134,17 @@ export interface StopWorld {
 /** a stop's name for good: its number alone can come round again after a crash, as the world restarts from its last save */
 export const stopKey = (r: Pick<StopRecord, 'id' | 'orderedMs'>) => `stop:${r.id}:${r.orderedMs}`;
 
+/** why an order the officer called off themselves ended (#72 counts those) */
+export const CANCELLED_BY_OFFICER = 'cancelled by the officer';
+
 export interface StopsCheckpoint { v: number; next: number; open: StopRecord[]; closed: StopRecord[] }
 export const STOPS_VERSION = 1;
 
 const OPEN: readonly StopState[] = ['ordered', 'complying', 'stopped'];
 const isOpen = (r: StopRecord) => OPEN.includes(r.state);
 const offRunning = (v: Veh) => v.lane >= v.seg.lanes;
+/** a patrol car: an officer's, or one of the roster's */
+const isPolice = (v: Veh) => v.type === 'police' || (v.isPlayer && v.livery === 'patrol');
 
 export class Stops implements WorldSystem {
   readonly name = 'stops';
@@ -201,7 +208,7 @@ export class Stops implements WorldSystem {
   end(officerKey: string): string | null {
     const r = this.open.find((x) => x.officer === officerKey);
     if (!r) return 'you have no vehicle stopped';
-    this.close(r, r.state === 'stopped' ? 'released' : 'cancelled', r.state === 'stopped' ? 'released by the officer' : 'cancelled by the officer');
+    this.close(r, r.state === 'stopped' ? 'released' : 'cancelled', r.state === 'stopped' ? 'released by the officer' : CANCELLED_BY_OFFICER);
     return null;
   }
 
@@ -228,7 +235,8 @@ export class Stops implements WorldSystem {
     const o = this.world.officers().find((x) => x.key === officerKey), t = this.world.traffic.vs.find((v) => v.id === shipId && !v.dead);
     this.offered.delete(officerKey);
     if (!o || !o.road || !t || t === o.veh || this.unfit(o.veh, t)) return [];
-    const places = this.places(t);
+    // (with time for the officer to look and tap: a place that starts just beyond the braking room is gone a moment later)
+    const places = this.places(t, STOP.offerS * t.v);
     this.offered.set(officerKey, { ship: shipId, places });
     return places;
   }
@@ -266,12 +274,14 @@ export class Stops implements WorldSystem {
     const a = s0 - STOP.clear, b = s1 + STOP.clear;
     if (seg.aux.some((z) => z.side === 1 && z.s1 > a && z.s0 < b)) return false;
     if (seg.blocks.some((k) => k.s1 > a - 300 && k.s0 < b + 300)) return false;
-    return !seg.veh.some((o) => o !== but && !o.dead && o.lane >= seg.lanes && o.s > a && o.s - o.totLen < b);
+    // (a police car standing there is not in the way: the officer's own car at the stop, or a unit that came to help.
+    // One that has crashed or broken down is, like any other ship)
+    return !seg.veh.some((o) => o !== but && !o.dead && o.lane >= seg.lanes && o.s > a && o.s - o.totLen < b && !(isPolice(o) && o.state !== 'crashed' && o.state !== 'broken'));
   }
 
   /** up to three safe places ahead of `v` on its carriageway: the next two shoulder stretches and the next lay-by */
-  places(v: Veh): StopPlace[] {
-    const out: StopPlace[] = [], first = this.brakeRoom(v);
+  places(v: Veh, beyond = 0): StopPlace[] {
+    const out: StopPlace[] = [], first = this.brakeRoom(v) + beyond;
     let layby: StopPlace | null = null, lastShoulder = -Infinity;
     // `off`: how far the start of `seg` is ahead of the ship
     for (let seg: Seg | null = v.seg, off = -v.s; seg && off < STOP.look; off += seg.len, seg = seg.next) {
