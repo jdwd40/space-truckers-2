@@ -387,8 +387,8 @@ describe('the immobiliser', () => {
     expect(fastest).toBeLessThan(SUPPORT.crawl + 6);
     expect(w.B.lane).toBe(n);
     expect(Math.abs(w.B.lat - w.seg.laneLat(n))).toBeLessThan(3);
-    // (at rest when the stop opened; a rig not yet quite straight rolls the last of it in on the brake, #126)
-    expect(w.B.v).toBeLessThan(10);
+    expect(w.B.v).toBeLessThanOrEqual(SUPPORT.restV);
+    expect(w.B.swing.length).toBe(0);
     expect(last(w)).toMatchObject({ how: 'stopped' });
     expect(rec(w)).toMatchObject({ state: 'stopped', officer: 'a1' });
     // the engine is cut, on the driver's own screen too: the speed they had set does not carry them out of the stop
