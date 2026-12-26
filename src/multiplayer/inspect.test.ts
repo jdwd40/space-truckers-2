@@ -25,18 +25,18 @@ const reads = (x: number) => () => Math.floor(x * 4294967295);
 const OPTS: AuthorityOptions = { seed: 11, roadworks: false, hauliers: 0, patrols: 0, speeders: 0 };
 
 /** officer ada, trucker bob and, when `two`, a second officer cy, on a long empty road */
-function world(o: { two?: boolean; reading?: number; graceSeconds?: number; patrols?: number } = {}) {
+function world(o: { bobAt?: string; two?: boolean; reading?: number; graceSeconds?: number; patrols?: number } = {}) {
   Veh.NID = 1;
-  const a = new Authority({ ...OPTS, patrols: o.patrols ?? 0, crimeEntropy: seeded(5), intelEntropy: seeded(6), inspectEntropy: reads(o.reading ?? 0.9), graceSeconds: o.graceSeconds });
+  const a = new Authority({ ...OPTS, patrols: o.patrols ?? 0, crimeEntropy: seeded(5), underworldEntropy: seeded(2), intelEntropy: seeded(6), inspectEntropy: reads(o.reading ?? 0.9), graceSeconds: o.graceSeconds });
   a.sim.inc.spawnT = 1e9; a.sim.inc.stopT = 1e9;
   const net = new LocalNet(a);
-  const ca = net.connect('a1', 'ada', { station: 'kestrel', rttMs: 60 }), cb = net.connect('b1', 'bob', { station: 'kestrel', rttMs: 60 });
+  const ca = net.connect('a1', 'ada', { station: 'kestrel', rttMs: 60 }), cb = net.connect('b1', 'bob', { station: o.bobAt ?? 'kestrel', rttMs: 60 });
   const cc = o.two ? net.connect('c1', 'cy', { station: 'kestrel', rttMs: 60 }) : null;
   const ada = a.seat('a1')!, bob = a.seat('b1')!, cy = o.two ? a.seat('c1')! : null;
   ada.driver.startDuty('patrol'); cy?.driver.startDuty('patrol');
   const seg = a.sim.net.roads.find((r) => r.name === 'Polar Express')!.f[0];
   put(ada.driver, seg, 8000, 1, 200, 4); ada.driver.veh.beacons = true;
-  put(bob.driver, seg, 2000, 0, 0, 3); bob.driver.st.braking = true;
+  if (!o.bobAt) { put(bob.driver, seg, 2000, 0, 0, 3); bob.driver.st.braking = true; }
   if (cy) { put(cy.driver, seg, 3000, 1, 0, 0); cy.driver.st.braking = true; cy.driver.veh.beacons = true; }
   net.run(0.5);
   return { a, net, ca, cb, cc, ada, bob, cy, seg };
@@ -231,6 +231,59 @@ describe('the checks', () => {
     // the driver is told whether each check was clear, and nothing of what was found or missed
     expect(drv(hidden.w)).toEqual({ stop: 1, role: 'driver', running: null, done: [{ check: 'papers', clear: true }, { check: 'cargo', clear: true }, { check: 'scan', clear: false }, { check: 'deep', clear: false }] });
   }, 240_000);
+});
+
+describe('a stopped driver’s load', () => {
+  /** bob with a real black market load under forged papers, ordered to stop */
+  const smuggler = () => {
+    const w = world({ bobAt: 'harbor' }), job = w.bob.shady.find((j) => j.illegal!.source === 'market' && !j.locked)!;
+    expect(send(w, w.cb, { k: 'accept', job: job.id, illegal: true })).toBe(true);
+    expect(w.a.freight.contractOf('b1')).toMatchObject({ status: 'loaded', illicit: { manifest: 'forged' } });
+    return { w, job };
+  };
+  it('cannot be given up from the order on, whichever check is under way, and is found', () => {
+    const { w, job } = smuggler();
+    const refused = () => {
+      expect(send(w, w.cb, { k: 'cancel', loaded: true })).toBe(false);
+      expect(refusal(w.cb)).toMatch(/cannot give the job up now/);
+      expect(w.a.freight.contractOf('b1')?.status).toBe('loaded');
+    };
+    put(w.bob.driver, w.seg, 8300, 1, 200, 3); put(w.ada.driver, w.seg, 8040, 1, 200, 4); w.net.run(0.1);
+    expect(send(w, w.ca, { k: 'stop', ship: w.bob.driver.veh.id, dir: 'nearest' })).toBe(true);
+    refused(); // ordered, not stopped yet
+    put(w.bob.driver, w.seg, rec(w).place!.s0 + 200, w.seg.lanes, 0, 0); w.bob.driver.st.braking = true;
+    park(w, w.bob.driver.veh); w.net.run(0.4);
+    check(w, 'papers'); refused();
+    expect(send(w, w.ca, { k: 'check', check: 'cargo' })).toBe(true);
+    refused(); // during the check
+    w.net.run(INSPECT.seconds.cargo);
+    expect(off(w)).toMatchObject({ grounds: true, declared: { cargo: `${job.illegal!.declared.label} ×${job.illegal!.declared.qty}` }, discrepancies: [`Not on the papers: ${job.illegal!.truth.label} ×${job.illegal!.truth.qty}`] });
+    refused();
+    // let go, the job is the driver's own to give up again
+    expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
+    expect(send(w, w.cb, { k: 'cancel', loaded: true })).toBe(true);
+    expect(w.a.freight.contractOf('b1')).toBeNull();
+  }, 120_000);
+
+  it('does not run out of time during a stop, but does when it ends', () => {
+    const { w } = smuggler();
+    put(w.bob.driver, w.seg, 8300, 1, 200, 3); w.net.run(0.3);
+    halt(w, w.bob.driver.veh);
+    const job = w.bob.driver.st.job!;
+    job.elapsed = job.target * 2 + 5; w.net.run(1);
+    check(w, 'papers');
+    expect(check(w, 'cargo')).toMatchObject({ code: 'other' });
+    expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
+    w.net.run(1);
+    expect(w.a.freight.contractOf('b1')).toBeNull();
+  }, 120_000);
+
+  it('an empty rig’s reading is for that stop only', () => {
+    const w = world({ reading: 0.1 });
+    rig(w, null);
+    expect(check(w, 'scan')).toMatchObject({ code: 'heavy' });
+    expect(w.a.inspect.checkpoint().readings.map(([k]) => k)).toEqual(['none:1']);
+  }, 60_000);
 });
 
 describe('driving up to it', () => {

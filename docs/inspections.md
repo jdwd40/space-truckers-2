@@ -16,7 +16,7 @@ The officer chooses which to run, one at a time, standing still within 60 of the
 | `deep`: an inspection unit's scanner | 12 s | clear | clear | clear | **compartment, with its goods** |
 
 - **Only a finding in bold supports an arrest** (`grounds`). A heavy reading says it is inconclusive. It is a reason to call for a better scanner, and never evidence. Neither is speed, a sighting, nerves or a refused order.
-- **A load has one reading.** It is drawn once and kept, so scanning or stopping the ship again cannot average it out. A driver's or a haulier's reading is kept in the save; that of an ordinary AI ship lasts as long as the ship.
+- **A load has one reading.** It is drawn once and kept, so scanning or stopping the ship again cannot average it out. A driver's or a haulier's reading is kept in the save; that of an ordinary AI ship lasts as long as the ship. An empty rig's is for that stop only.
 - **`deep` needs an inspection unit at the vehicle:** the officer's own vehicle if its scanner can (`FleetVehicle.deepScan`, the Inspection unit), or an AI backup unit (#62) standing within 300. Until officers are promoted (#73) that means calling for backup.
 - **Papers name what is declared**, a true manifest or not. An empty rig, a job not yet collected and a passenger ship declare "No cargo".
 - **AI ships:** half of the guilty ones carry more of what they declare. The others carry contraband, in a compartment if the driver is calculating or experienced and in the open if not. Honest AI manifests run from nearly empty to full, so a small figure does not mark a false one.
@@ -26,6 +26,10 @@ The officer chooses which to run, one at a time, standing still within 60 of the
 A check stands still, and both parties are told why, while the officer is off the road, further than 60 away or moving, while the driver is disconnected, and while the backup unit is gone. It goes on from there. A finished check is never repeated.
 
 Time spent on checks counts as time held (`StopRecord.heldMs`). An officer who stays more than 1500 away for 3 minutes still loses the stop, whatever check was begun.
+
+## The load stays as it is
+
+From the order to stop until the stop ends, a driver cannot give their job up (`cancel` is refused, with the reason) and the contract does not time out. Otherwise the load would be gone before the cargo check, or before an arrest (#68). A driver who has refused the order is no longer under a stop; pursuits are #69.
 
 ## Handing over
 

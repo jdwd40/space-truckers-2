@@ -657,7 +657,8 @@ export class Authority {
   /** the contract clock has run far past its deadline: the contract fails, and whatever it held is released or lost */
   private checkContractClock(seat: Seat) {
     const d = seat.driver, job = d.st.job, id = seat.contractId;
-    if (!job || !id || job.elapsed <= job.target * FREIGHT.timeoutFactor) return;
+    // (a load does not run out from under an inspection: the contract is judged when the driver is let go)
+    if (!job || !id || job.elapsed <= job.target * FREIGHT.timeoutFactor || this.underStop(seat.key)) return;
     const r = this.freight.fail(id, 'timeout', this.worldMs());
     this.endContract(seat, id, 'failed', 'timeout');
     d.dropJob(r === 'lost' ? `Contract failed — far past its deadline. The load aboard is written off.` : `Contract failed — far past its deadline. The goods stay at the depot.`, '#ffb4b4');
@@ -766,6 +767,7 @@ export class Authority {
       case 'cancel': {
         const id = seat.contractId;
         if (st.mode !== 'drive' || !st.job || !id) { why = 'no contract to cancel'; break; }
+        if (this.underStop(seat.key)) { why = 'an officer has ordered you to stop: you cannot give the job up now'; break; }
         if (a.loaded !== undefined && a.loaded !== (this.freight.contract(id)?.status === 'loaded')) { why = 'your load has changed since you were asked: check the cost again'; break; }
         const r = this.freight.cancel(id, this.worldMs());
         this.endContract(seat, id, r === 'lost' ? 'failed' : 'cancelled', r === 'lost' ? 'lost' : 'cancelled');
@@ -910,10 +912,9 @@ export class Authority {
     }
     return why;
   }
-  /**
-   * Why `seat` may not use an officer-only control (#61): only an officer on duty, in the department vehicle issued at
-   * HQ, on the road. Null when they may.
-   */
+  /** whether an officer's order to stop, or the stop itself, is open on this driver (#66): their load stays as it is until it ends */
+  private underStop(key: string): boolean { const r = this.stops.openFor(key); return !!r && r.officer !== key; }
+
   /**
    * What a stopped vehicle's papers say and what it really carries (#67). Asked for only by `Inspect` when a check has
    * run its time; nothing of it goes any further than what that check could find.
@@ -922,7 +923,7 @@ export class Authority {
     const none = { cargo: 'No cargo', to: null };
     if (r.target.kind === 'driver') {
       const c = this.freight.contractOf(r.target.key);
-      if (!c || c.status !== 'loaded') return { declared: none, kind: 'genuine', found: null, load: `${r.target.key}:none` };
+      if (!c || c.status !== 'loaded') return { declared: none, kind: 'genuine', found: null, load: `none:${r.id}` };
       const { cargo, to } = declarationOf(c), x = c.illicit, declared = { cargo, to };
       if (!x) return { declared, kind: 'genuine', found: null, load: c.id };
       const kind = x.compartment ? 'hidden' : x.manifest === 'short' ? 'short' : 'other', n = kind === 'short' ? x.truth.qty - x.declared.qty : x.truth.qty;
@@ -937,6 +938,10 @@ export class Authority {
     return { declared, kind, found: id.hidden?.label ?? null, load: c?.id ?? id };
   }
 
+  /**
+   * Why `seat` may not use an officer-only control (#61): only an officer on duty, in the department vehicle issued at
+   * HQ, on the road. Null when they may.
+   */
   private patrolBlocker(seat: Seat): string | null {
     const d = seat.driver;
     if (!d.duty) return 'only an officer on duty can use police controls';
