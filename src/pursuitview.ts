@@ -75,6 +75,8 @@ export function chaseCard(v: PursuitView): PursuitCard {
 /** the officer's two lines on the driving screen for a pursuit that is on */
 export const pursuitStrip = (v: PursuitView, away: number): string => `Wanted: ${levelText(v)}${v.away ? ' · away' : v.ship !== null ? ' · in sight' : ''}\n${seenText(v)}${v.ship !== null ? '' : `, ${about(away)}`}`;
 /** and for one that has just ended */
+/** the pursuit whose end an officer is told of; not once a newer one runs, such as a driver who stopped and drove off again */
+export const endedFor = (list: readonly PursuitView[]): PursuitView | null => list.find((v) => v.role === 'officer' && v.state === 'ended' && !list.some((o) => o.state === 'wanted' && o.id > v.id)) ?? null;
 export const endedStrip = (v: PursuitView): string => `Pursuit over\n${v.end === 'escaped' ? 'The suspect got away' : v.end === 'surrendered' ? 'The suspect gave up' : v.end === 'stopped' ? 'The suspect was stopped' : v.end === 'complied' ? 'The driver stopped in time' : v.end === 'cancelled' ? 'Warning called off' : 'Nobody is after it now'}`;
 /** its row in the officer's list on the map */
 export const pursuitRow = (v: PursuitView, away: number): string => `Wanted ship, ${levelText(v)} · ${about(away)}${v.away ? ' · away' : ''}\n${seenText(v)}`;

@@ -40,8 +40,8 @@ export function supportLines(s: SupportView | undefined): string[] {
 /** why something cannot be asked for, in the few letters a button has; the whole reason is told when it is pressed */
 export function shortWhy(why: string): string {
   const wait = /(\d+) s$/.exec(why);
-  if (wait) return `ready in ${wait[1]} s`;
-  for (const [has, says] of [['Heavy response', 'from level 4'], ['Interceptor', 'wrong car'], ['wanted level 3', 'from level 3'], ['has been used', 'used already'], ['get closer', 'get closer'], ['no room', 'no room ahead'], ['away', 'driver away']]) if (why.includes(has)) return says;
+  if (wait) return `wait ${wait[1]} s`;
+  for (const [has, says] of [['Heavy response', 'at level 4'], ['Interceptor', 'wrong car'], ['wanted level 3', 'at level 3'], ['has been used', 'used'], ['get closer', 'get closer'], ['no room', 'no room'], ['away', 'away']]) if (why.includes(has)) return says;
   return 'not now';
 }
 /** how wide a support button is beside the words: its lines are longer than those of the other cards */

@@ -1,7 +1,7 @@
 /** Pursuit support on both parties' screens (#70): every line and button at each stage, that they fit, and that every refusal the authority has gets a short reason. */
 import { describe, expect, it } from 'vitest';
 import supportSource from './support.ts?raw';
-import { chaseCard, pursuitCard, pursuitNear, suspectCard } from './pursuitview';
+import { chaseCard, endedFor, pursuitCard, pursuitNear, suspectCard } from './pursuitview';
 import { SUPPORT_KEY, blockLine, engineLine, shortWhy, supportFace, supportRefusal } from './supportview';
 import { blockWord } from './roadblock';
 import { partDone } from './callview';
@@ -52,7 +52,7 @@ describe('the officer', () => {
     const reasons = [...body.matchAll(/(?:return|\?|:) (['`])((?:(?!\1).){12,})\1/g)].map((m) => m[2].replace(/\$\{SUPPORT\.blockLevel\}/, '4').replace(/\$\{SUPPORT\.immobLevel\}/, '3').replace(/\$\{[^}]*\}/, '120'));
     expect(reasons.length).toBeGreaterThanOrEqual(12);
     const said = reasons.filter((r) => !/is up for|is on its way|is in use|not on the road|no such pursuit/.test(r)); // (those show their time instead, or have no card)
-    for (const r of said) { expect(shortWhy(r), r).not.toBe('not now'); expect(shortWhy(r).length).toBeLessThanOrEqual(15); }
+    for (const r of said) { expect(shortWhy(r), r).not.toBe('not now'); expect(shortWhy(r).length, r).toBeLessThanOrEqual(10); /* one row of a button at 844 by 390 */ }
     expect(supportRefusal('immobilise', view(can(null, 'needs the Interceptor')))).toBe('Immobiliser: needs the Interceptor');
     expect(supportRefusal('roadblock', view(can(null, 'needs the Interceptor')))).toBeNull();
   });
@@ -64,6 +64,12 @@ describe('the officer', () => {
     expect(pursuitNear([v], me)?.id).toBe(1);
     expect(pursuitNear([v], { x: 9000, y: 0 })).toBeNull();
     expect(pursuitNear([{ ...v, ship: 5 }], { x: 9000, y: 0 })?.id).toBe(1);
+  });
+  it('is not told that a pursuit ended while a newer one runs', () => {
+    const over = view(undefined, { role: 'officer', state: 'ended', end: 'stopped' }), on = view(sup(), { id: 2, role: 'officer' });
+    expect(endedFor([over])?.id).toBe(1);
+    expect(endedFor([over, on])).toBeNull();
+    expect(endedFor([{ ...over, id: 3 }, on])?.id).toBe(3);
   });
   it('has keys of its own', () => expect(Object.values(SUPPORT_KEY).filter((k) => 'abdeghijklmnopqrstuvwxy0123456789'.includes(k))).toEqual([]));
 });

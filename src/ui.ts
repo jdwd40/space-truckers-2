@@ -7,7 +7,7 @@ import { ANSWER_MS, CHECK_KEY, INTEL_KEY, NEWS_MS, answerLines, descText } from 
 import { END_GUARD_MS, FOLLOW_KEY, NEXT_SHIP_KEY, PLACE_KEYS, SHIP_CHOICES, STOP_KEY, choiceGrid, openStop, placeFace, shipChoiceLayout, shipName, stopCard, stopCardLayout, type ShipChoice, cardWords } from './stopview';
 import { INSPECT_CHOICES, INSPECT_KEY, arrestAsk, arrestCost, choiceFace, choiceLive, driverCard, pagesOf, recordCard, recordLayout, takeOverCard, type InspectChoice } from './inspectview';
 import type { OfficerInspection } from './sim/inspection';
-import { SURRENDER_KEY, endedStrip, ownPursuit, ownWarning, pursuitStrip, suspectCard, wantedList, warningCard, chaseCard, pursuitNear, type PursuitCard } from './pursuitview';
+import { SURRENDER_KEY, endedFor, endedStrip, ownPursuit, ownWarning, pursuitStrip, suspectCard, wantedList, warningCard, chaseCard, pursuitNear, type PursuitCard } from './pursuitview';
 import { SUPPORT_KEY, SUPPORT_W, supportFace } from './supportview';
 import { SUPPORT_DOS, type SupportDo } from './sim/pursuit';
 import { ASSIST_KEY, CALL_KEY, CALL_NEWS_MS, HANDBACK_KEY, canAssist, mineStrip, newsStrip, sceneCard, waitingStrip, type SceneButton } from './callview';
@@ -998,7 +998,7 @@ export class UIScene extends Phaser.Scene {
     const more = this.patrolBtns.more ? ' ▸' : `  (${INTEL_KEY.toUpperCase()})`;
     if (w.checked && now - w.checked.at < ANSWER_MS) { const a = answerLines(w.checked.reg, list); return { ways: a.ship.map((x) => `${x}\n${a.fit}${more}`), open: 'answer', tone: 0xffffff }; }
     const jump = this.patrolBtns.more ? ' ▸' : `  (${CALL_KEY.toUpperCase()})`, told = (text: string, id: number | null) => ({ ways: [text.replace('\n', `${jump}\n`)], open: { call: id }, tone: CYAN });
-    const wanted = wantedList(w.pursuits)[0], over = w.pursuits.find((v) => v.role === 'officer' && v.state === 'ended');
+    const wanted = wantedList(w.pursuits)[0], over = endedFor(w.pursuits);
     if (over) return { ways: [endedStrip(over)], open: { call: null }, tone: over.end === 'escaped' || over.end === 'gone' ? 0xffb04a : 0x4fd68a };
     if (call) return told(newsStrip(call, w.callDistance(call)), call.id);
     const s = this.news && now - this.news.at < NEWS_MS ? list.find((x) => x.id === this.news!.id) : null;
