@@ -5,6 +5,8 @@
  * missed: a clear check is told as clear, and no more.
  */
 import { ARREST } from './arrest';
+import { DUTY } from './duty';
+import { money } from './sim/rules';
 import { TOUCH_MIN, type Rect } from './patrolhud';
 import type { StopCard } from './stopview';
 import { CHECK_LABEL, GROUNDS, doneLine, type CheckKind, type DriverInspection, type OfficerInspection, type TakeOver } from './sim/inspection';
@@ -70,7 +72,7 @@ export const takeOverCard = (t: TakeOver): StopCard => ({ title: 'Stop to take o
 /** the question before an arrest: what it rests on, and what it does */
 export const arrestAsk = (v: OfficerInspection): string[] => (v.grounds
   ? ['Arrest this driver?', `Evidence: ${v.discrepancies.join('; ')}.`, 'The illegal load is confiscated.']
-  : ['Arrest without evidence?', 'No finding supports an arrest.', `It would be a wrongful arrest: the driver goes free, you lose ${ARREST.wrongful} professional reputation, and it goes on your record.`]);
+  : ['Arrest without evidence?', 'No finding supports an arrest.', `It would be a wrongful arrest: the driver goes free, you lose ${ARREST.wrongful} professional reputation and up to ${money(DUTY.wrongful.pay)} of your pay, and it goes on your record.`]);
 
 /** what an arrest cost its driver, as the two lines on the depot's board */
 export const arrestCost = (fine: string): [string, string] => [`Arrested: fined ${fine}, back at the depot`, `Load confiscated · contract unpaid · reputation −${ARREST.legit}`];

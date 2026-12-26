@@ -59,7 +59,7 @@ it('the question before an arrest says what it rests on, and what it costs witho
   const no = arrestAsk(off()).join(' ');
   // and what one cost its driver, on the board they come back to
   expect(arrestCost('¢250')).toEqual(['Arrested: fined ¢250, back at the depot', 'Load confiscated · contract unpaid · reputation −10']);
-  expect(no).toContain('without evidence'); expect(no).toContain('wrongful arrest'); expect(no).toContain('lose 5 professional reputation');
+  expect(no).toContain('without evidence'); expect(no).toContain('wrongful arrest'); expect(no).toContain('lose 5 professional reputation and up to ¢150 of your pay');
 });
 
 it('the driver sees the check under way and only whether each finished one was clear', () => {
