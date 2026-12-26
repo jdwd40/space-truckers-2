@@ -46,11 +46,12 @@ export function roadClass(seg: Seg): RoadClass {
 }
 /**
  * Why a ship keeps its identity however far from every driver it is (#53): part of an incident (a casualty or crew),
- * the subject of a patrol case, carrying freight somebody is waiting for, or the subject of a mission. A durable ship
+ * the subject of a patrol case, carrying freight somebody is waiting for, the subject of a mission, or a named AI patrol
+ * unit (#62). A durable ship
  * is never recycled for being out of view; it leaves the world only by arriving where it was going. Freight and
  * missions are future systems: these are the hooks, nothing here creates them.
  */
-export type Durable = 'incident' | 'case' | 'freight' | 'mission';
+export type Durable = 'incident' | 'case' | 'freight' | 'mission' | 'patrol';
 /** vehicles in a lane that is about to be dropped start merging this far before the section ends */
 export const MERGE_ZONE = 2200;
 /** seconds of travel AI traffic allows itself per lane change on the way to a planned exit: the change, its wait for a gap and the lateral move (#52) */
@@ -129,6 +130,13 @@ export class Veh {
   incidentResponder = false;
   /** pinned by name: kept alive out of view until it arrives (see `Durable`); incidents and patrol cases are implied without it */
   durable: Durable | null = null;
+  /**
+   * a place on the road this ship drives to instead of a station (#62: an AI patrol unit on its way to a call); it is
+   * routed there like any other ship and drives on past it unless whoever set it stops it
+   */
+  target: Goal | null = null;
+  /** how far over the posted limit this ship may go, as a multiple of it: a patrol unit answering a call (#62) */
+  haste = 1;
   /** dock gate currently holding this ship, and the one it was last waved through */
   gate: Gate | null = null; gateDone: Gate | null = null;
   /** the segment this ship was on before its current one, where it left it and where it joined this one: the trailers may still be back there */
@@ -289,6 +297,11 @@ export class Traffic {
   /** keep `v` alive wherever it goes until it arrives: the hook for freight, dispatch and missions (#53) */
   pin(v: Veh, why: Durable) { v.durable = why; }
   unpin(v: Veh) { v.durable = null; }
+  /**
+   * whether police ships are drawn at random with the rest of the traffic. A world with a patrol roster (#62,
+   * src/patrols.ts) turns this off: every police ship on its roads is then a named unit or an incident's crew
+   */
+  ambientPolice = true;
   onAdd: (v: Veh) => void = () => {};
   onRemove: (v: Veh) => void = () => {};
   onCollide: (a: Veh, b: Veh, rv: number) => void = () => {};
@@ -344,7 +357,7 @@ export class Traffic {
   private randType(seg: Seg, hub = false): VType {
     const r = this.rng.next();
     if (seg.kind === 'avenue') return r < 0.23 ? 'mite' : r < 0.40 ? 'taxi' : r < 0.52 ? 'pod' : r < 0.65 ? 'van' : r < 0.83 ? 'shuttle' : r < 0.95 ? 'bus' : 'tow';
-    if (r < 0.025 && this.policeN < TRAFFIC_CFG.maxPolice) return 'police';
+    if (r < 0.025 && this.ambientPolice && this.policeN < TRAFFIC_CFG.maxPolice) return 'police';
     if (r < 0.08) return 'tow';
     // Passenger services have a real presence at hubs; industrial corridors remain predominantly freight.
     const passengerEnd = seg.trucky ? 0.17 : hub ? 0.30 : 0.21;
@@ -483,6 +496,7 @@ export class Traffic {
     this.reroute(v);
   }
   goalsFor(v: Veh): Goal[] {
+    if (v.target) return [v.target];
     if (v.svcTarget) return [{ seg: v.svcTarget.seg, s: v.svcTarget.pumpS }];
     if (!v.dest) return [];
     return this.net.stationGoals(this.net.byId[v.dest]);
@@ -922,7 +936,7 @@ export class Traffic {
     let vd: number;
     if (v.isPlayer) vd = this.ctlOf(v).desired(v);
     else {
-      vd = Math.min(v.vDes, SPEEDS[seg.limitAt(v.s)] * (FAST[v.type] ?? 1));
+      vd = Math.min(v.vDes, SPEEDS[seg.limitAt(v.s)] * (FAST[v.type] ?? 1) * v.haste);
       if (v.emergency) vd = v.vDes;
       if (v.state === 'parked' || v.state === 'fuel' || v.state === 'held') vd = 0;
       const onShoulder = v.lane >= seg.lanes && Math.abs(v.lat - seg.laneLat(seg.lanes)) < 3;

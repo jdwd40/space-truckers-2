@@ -31,6 +31,22 @@ export interface IncHooks {
   bump(rig: Veh, fee: number, atFault: boolean, other: Veh, saved: boolean): void;
 }
 
+/**
+ * Who attends a scene when the world keeps a roster of patrol units (#62, src/patrols.ts). Without one (solo play) a
+ * police ship is brought in out of sight for every scene, as before.
+ */
+export interface Responders {
+  /**
+   * A scene has settled and wants police by `inc.policeAt`: the unit sent to it, already driving there from where it
+   * was, or null when none can be there about as soon as a crew brought in would be.
+   */
+  alert(inc: Incident): Veh | null;
+  /** no unit was sent, or the one sent could not get there: `v` is the crew brought in instead, the scene's one police assignment */
+  crew(inc: Incident, v: Veh): void;
+  /** the scene is finished with police ship `v`: true if it is a roster unit, which goes back to its own work */
+  released(inc: Incident, v: Veh): boolean;
+}
+
 /** Incident tuning: seconds between breakdown/accident attempts, cap on simultaneous AI incidents, seconds between police stops. */
 export const INC_CFG = {
   interval: [18, 34] as [number, number],
@@ -48,6 +64,8 @@ export class Incidents {
   stopT = 12;
   /** whose road the next breakdown or crash is put on: the drivers take turns */
   private turn = 0;
+  /** the patrol roster that attends scenes (#62); null where there is none */
+  responders: Responders | null = null;
   constructor(public net: Network, public tr: Traffic, public hooks: IncHooks) {
     tr.onCollide = (a, b, rv) => this.collision(a, b, rv);
   }
@@ -85,6 +103,7 @@ export class Incidents {
         if (w.done || w.phase === 'clear') {
           // the crews have finished next door and are already in the area, so they get here quicker than a cold call
           inc.waitFor = null; inc.t = 0; inc.policeAt = this.rng.rand(4, 7); inc.towAt = inc.policeAt + this.rng.rand(6, 9);
+          if (!inc.police) inc.police = this.responders?.alert(inc) ?? null;
         } else { inc.t = 0; return; }
       }
       if (!inc.police && inc.t >= inc.policeAt) this.dispatch(inc, 'police');
@@ -136,12 +155,26 @@ export class Incidents {
     inc.phase = 'wait'; inc.t = 0;
     inc.policeAt = inc.withPlayer ? this.rng.rand(8, 11) : this.rng.rand(9, 14);
     inc.towAt = inc.policeAt + (inc.withPlayer ? this.rng.rand(9, 13) : this.rng.rand(10, 16));
+    // a roster unit near enough sets off now from where it is (#62); otherwise a crew is brought in at `policeAt`
+    if (!inc.waitFor) inc.police = this.responders?.alert(inc) ?? null;
+  }
+
+  /** where the police ship parks: in front of the casualties, measured as `front` is */
+  policeStop(inc: Incident): number { return inc.front + 24 + 28; }
+
+  /**
+   * A roster unit that has reached the scene's carriageway behind it makes the rest of the way as a crew brought in
+   * does: lights and siren, past the cones, to its parking place in front of the casualties.
+   */
+  approach(inc: Incident, v: Veh) {
+    v.emergency = true; v.ignoreBlock = true; v.siren = true; v.vDes = 400; v.resp = inc;
+    v.stopAt = this.policeStop(inc) - this.net.offset(inc.seg, v.seg)!;
   }
 
   private dispatch(inc: Incident, type: 'police' | 'tow') {
     const seg = inc.seg, net = this.net;
     // park nose-to-tail in front of the casualties: police first, repair truck beyond it
-    const stopAt = inc.front + (type === 'police' ? 24 + 28 : CREW_AHEAD);
+    const stopAt = type === 'police' ? this.policeStop(inc) : inc.front + CREW_AHEAD;
     const at0 = net.place(seg, inc.front), q0 = at0.seg.path.at(at0.s), vw = this.tr.nearestView(q0.x, q0.y), head = net.chainStart(seg);
     // the crew starts out of sight behind the scene, which can be on an earlier section; all of this is measured as front/rear are
     const onRoad = (at: number) => net.place(seg, at);
@@ -164,7 +197,7 @@ export class Incidents {
     v.incidentResponder = true;
     v.emergency = true; v.ignoreBlock = true; v.siren = true; v.vDes = 400; v.local = false; v.resp = inc;
     v.stopAt = stopAt - net.offset(seg, start.seg)!;
-    if (type === 'police') inc.police = v; else inc.tow = v;
+    if (type === 'police') { inc.police = v; this.responders?.crew(inc, v); } else inc.tow = v;
   }
 
   private release(inc: Incident) {
@@ -177,7 +210,10 @@ export class Incidents {
     for (const r of [inc.police, inc.tow]) {
       if (!r || r.dead) continue;
       r.stopAt = null; r.emergency = false; r.siren = false; r.resp = null;
-      r.dest = this.rng.pick(this.net.stations).id; r.state = 'drive'; r.decideT = 0.5;
+      r.state = 'drive'; r.decideT = 0.5;
+      // a roster unit goes back to its beat (#62); a crew brought in drives off to a station
+      if (r === inc.police && this.responders?.released(inc, r)) continue;
+      r.dest = this.rng.pick(this.net.stations).id;
       this.tr.reroute(r);
     }
     inc.phase = 'clear'; inc.clearT = 7;
@@ -313,7 +349,7 @@ export class Incidents {
   /** a patrol car picks on a speeding ship near the player and pulls it over onto the hard shoulder */
   private tryTrafficStop() {
     const tr = this.tr;
-    const cops = tr.vs.filter((v) => v.type === 'police' && !v.emergency && v.state === 'drive' && !v.isPlayer && v.seg.kind === 'motorway' && v.lane >= 0 && v.lane < v.seg.lanes && v.age > 6);
+    const cops = tr.vs.filter((v) => v.type === 'police' && !v.emergency && !v.resp && v.state === 'drive' && !v.isPlayer && v.seg.kind === 'motorway' && v.lane >= 0 && v.lane < v.seg.lanes && v.age > 6);
     for (let i = cops.length - 1; i > 0; i--) { const j = Math.floor(this.rng.next() * (i + 1)); [cops[i], cops[j]] = [cops[j], cops[i]]; }
     for (const cop of cops) {
       const vw = tr.nearestView(cop.x, cop.y);
@@ -434,7 +470,7 @@ export class Incidents {
 
   // ------------------------------------------------------------ drawing the scene
   /** the lane below n nearest the closed ones that is itself open */
-  private openLane(inc: Incident, n = inc.seg.lanes): number {
+  openLane(inc: Incident, n = inc.seg.lanes): number {
     const l0 = inc.lanes[0];
     let best = -1, bd = 99;
     for (let l = 0; l < n; l++) if (!inc.lanes.includes(l) && Math.abs(l - l0) < bd) { bd = Math.abs(l - l0); best = l; }
