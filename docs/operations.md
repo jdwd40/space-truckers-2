@@ -1,6 +1,10 @@
 # Running the shared world: deployment, limits and recovery (#74)
 
-How to build, run, watch, back up and restore the multiplayer server, what it needs, and what was rehearsed. Nothing here has been put on the live host: the deploy workflow still publishes only the static solo game, and going live is a separate decision. Hosts, paths and domains below are examples.
+How to build, run, watch, back up and restore the multiplayer server, what it needs, and what was rehearsed. The multiplayer world is live on the same site as the solo game (open it with `?mp`). The lead put it up by hand on 26 December 2026, from `7044255`. Hosts, paths and domains below are examples.
+
+**The deploy workflow publishes only the static page. The server is updated by hand, so any change to the protocol or the roads must update the server at the same time.**
+
+The live server runs on a shared one-core machine, with a limit of 6 drivers and `MemoryMax` 450M. With two test drivers there, p99 tick was 4.8 to 14 ms. Six drivers have not been measured.
 
 Settings are listed in [server/README.md](../server/README.md), the world's rules for empty spells and restarts in [multiplayer.md](multiplayer.md#the-persistent-world-49) and [ADR 0002](adr/0002-persistent-world.md).
 
@@ -193,4 +197,4 @@ What it does not cover:
 ## Not done, and not to be assumed
 
 - **The driving trial by hand** at 50, 100 and 200 ms ([#43](https://github.com/jdwd40/space-truckers-2/issues/43)) is still open. It is the operator's to do. Scripted drivers cannot say how it feels.
-- **The live host:** nothing was run there. The example web server file was not run at all; the service files pass `systemd-analyze verify` only.
+- **The live host:** the recovery rehearsal and the load runs were not made there. The example web server file has not been checked as written; the example service files pass `systemd-analyze verify` only.
