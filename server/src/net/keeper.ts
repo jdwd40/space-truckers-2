@@ -42,6 +42,19 @@ export interface KeeperStats {
   maxCheckpointMs: number;
 }
 
+/** What an outcome does to underworld standing (#63), as a ledger entry of the same settlement; none for legal work. */
+function standingEntry(accountId: number, o: { readonly standing?: number; readonly contractId: string | null; readonly reason: string }): LedgerEntryInput[] {
+  if (!o.standing) return [];
+  return [{
+    accountId,
+    career: "trucker",
+    balance: "underworld_reputation",
+    amount: o.standing,
+    reason: o.reason,
+    ...(o.contractId ? { ref: { kind: "contract" as const, id: o.contractId } } : {}),
+  }];
+}
+
 /** The account a seat key ("a<id>") belongs to. */
 export function accountOf(key: string): number {
   const m = /^a(\d+)$/.exec(key);
@@ -93,7 +106,8 @@ export class WorldKeeper implements WorldKeeping {
       } else if (careers.role === "officer" && careers.officer.issuedVehicle && duty?.vehicle !== careers.officer.issuedVehicle) {
         duty = { vehicle: careers.officer.issuedVehicle, truckFuel: duty?.truckFuel ?? (typeof st["fuel"] === "number" ? st["fuel"] : 1) };
       }
-      seats.push({ ...ss, contractId, st, duty });
+      // standing, like money, is as the ledger has it (#63)
+      seats.push({ ...ss, contractId, st, duty, underworld: careers.trucker.underworldReputation });
     }
     const base: EngineWorldState = world ?? { v: 1, tick: 0, clk: 0, quietCarryMs: 0, signals: [], pax: [], systems: {} };
     // seats saved before any checkpoint (a crash in the first interval) come back in a world of the configured seed
@@ -194,6 +208,7 @@ export class WorldKeeper implements WorldKeeping {
         eventId: o.eventId,
         worldTimeMs,
         transitions: [{ entity: "contract", id: o.contractId, from: "accepted", to: o.to }],
+        entries: standingEntry(accountId, o),
       }).status;
     }
     if (o.t === "role") {
@@ -209,6 +224,7 @@ export class WorldKeeper implements WorldKeeping {
         cargo: c.commodity ?? c.cargo,
         quantity: c.quantity ?? 1,
         quotedPay: Math.max(0, Math.round(c.pay)),
+        ...(c.illegal ? { legality: "underworld" as const } : {}),
         offeredWorldMs: worldTimeMs,
         deadlineWorldMs: worldTimeMs + Math.round(c.targetSeconds * 1000),
       });
@@ -229,6 +245,7 @@ export class WorldKeeper implements WorldKeeping {
           ...(o.contractId ? { ref: { kind: "contract" as const, id: o.contractId } } : {}),
         }]
       : [];
+    entries.push(...standingEntry(accountId, o));
     if (!transitions.length && !entries.length) return "already-applied";
     return this.#p.settlement.settleInTransaction({ eventId: o.eventId, worldTimeMs, transitions, entries }).status;
   }

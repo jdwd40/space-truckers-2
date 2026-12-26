@@ -25,6 +25,7 @@ import type { Incident, Block } from '../incidents';
 import { lingerSeconds } from './interest';
 import type { BoardGate } from '../boardgate';
 import type { MarketWire } from '../market';
+import type { UnderworldRec } from './protocol';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
   type Action, type ClientMsg, type EvWire, type IncRec, type MetaTuple, type SelfRec, type ServerMsg, type Snap, type Welcome,
@@ -108,6 +109,8 @@ export class NetClient {
   private choosing(): boolean { return this.pending.some((x) => x.a.k === 'accept' || x.a.k === 'toHQ'); }
   /** the colony market as the authority last sent it (#58), or null before the first */
   market: MarketWire | null = null;
+  /** this driver's own standing with the underworld (#63), or null before the first snapshot */
+  underworld: UnderworldRec | null = null;
   /** what decides whether a job board that waited its turn still opens */
   boardGate(): BoardGate { return { mode: this.driver.st.mode, authorityMode: this.authorityMode, choosing: this.choosing() }; }
   /** the latest job board the authority showed this driver */
@@ -353,7 +356,7 @@ export class NetClient {
       case 'board': {
         const st = net.byId[e.station];
         if (!st) return null;
-        this.lastBoard = { kind: 'board', station: st, jobs: e.jobs as Job[], result: e.result as never };
+        this.lastBoard = { kind: 'board', station: st, jobs: e.jobs as Job[], ...(e.illegal && { illegal: e.illegal as Job[] }), result: e.result as never };
         // a board that crossed with the player's own choice (an accept or leaving for HQ still on its way), or that
         // comes with a rig the authority already has off the board, is kept but not shown: shown, it would cover the
         // road, and every click on it would be refused (#57)
@@ -386,6 +389,7 @@ export class NetClient {
       if (st.mode !== 'title') st.mode = me.st.mode;
     }
     this.authorityMode = me.st.mode;
+    if (me.underworld) this.underworld = me.underworld;
     st.money = me.st.money; st.earned = me.st.earned; st.deliveries = me.st.deliveries; st.fuel = me.st.fuel;
     st.job = me.st.job as Job | null; st.fines = me.st.fines; st.warned = me.st.warned; st.pax = me.st.pax; st.paxFrom = me.st.paxFrom;
     Object.assign(st.up, me.st.up);

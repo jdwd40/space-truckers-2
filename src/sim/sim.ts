@@ -83,7 +83,7 @@ export type SimEvent =
   | { kind: 'sfx'; name: 'click' | 'whoosh' | 'warn' | 'chime' | 'coin' | 'dock' | 'crash' | 'bump' | 'siren' | 'fuel' }
   | { kind: 'shake'; dur: number; amount: number }
   /** docked at a station with nothing to do but pick a contract: the job board */
-  | { kind: 'board'; station: Station; jobs: Job[]; result: { cargo: string; pay: number; bonus: number; rankUp: string | null } | null }
+  | { kind: 'board'; station: Station; jobs: Job[]; illegal?: Job[]; result: { cargo: string; pay: number; bonus: number; rankUp: string | null } | null }
   | { kind: 'police'; reason: string; fine: number }
   | { kind: 'repairQuote'; quote: RepairQuote }
   /** parked at the Police HQ desk (#60): start or end a shift, or drive on. The authority adds the career's choices */
@@ -797,7 +797,9 @@ export class Driver implements PlayerCtl {
       const bonus = job.elapsed <= job.target ? Math.round(job.pay * 0.2) : 0;
       const total = job.pay + bonus;
       const oldRank = rankOf(s.earned);
-      s.money += total; s.earned += total; s.deliveries++;
+      s.money += total; s.deliveries++;
+      // crime pays, but does nothing for a trucker's rank (#63)
+      if (!job.illegal) s.earned += total;
       this.track('levelComplete', { levelId: job.id });
       s.job = null;
       this.dropChoices();

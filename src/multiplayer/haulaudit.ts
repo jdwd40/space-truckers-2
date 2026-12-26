@@ -22,7 +22,7 @@ export class HaulAudit {
   readonly errors: string[] = [];
   /** the longest any haulier has gone without its trip ending, world milliseconds */
   longestTripMs = 0;
-  readonly start: { held: number; made: number; used: number };
+  readonly start: { held: number; made: number; used: number; diverted: number };
   private readonly open = new Map<string, Shortage>();
   private readonly tripFrom = new Map<string, { key: string; ms: number }>();
   private last: number;
@@ -38,7 +38,7 @@ export class HaulAudit {
   /** units lost with loads that were aboard when their contract failed */
   writtenOff(): number {
     let n = 0;
-    for (const c of this.closed.values()) if (c.status === 'failed' && c.loadedMs !== null && c.backed) n += c.qty;
+    for (const c of this.closed.values()) if (c.status === 'failed' && c.loadedMs !== null && c.backed && !c.illicit) n += c.qty;
     return n;
   }
 
@@ -53,8 +53,8 @@ export class HaulAudit {
     for (const col of COLONIES) for (const commodity of [col.exports, ...col.needs]) {
       const k = eco.stock(col.station, commodity), at = `${col.station} ${commodity}`;
       const reserved = sum((c) => c.status === 'accepted' && c.from === col.station && c.commodity === commodity);
-      const claimed = sum((c) => c.status === 'accepted' && c.to === col.station && c.commodity === commodity);
-      const incoming = sum((c) => c.status === 'loaded' && c.to === col.station && c.commodity === commodity);
+      const claimed = sum((c) => !c.illicit && c.status === 'accepted' && c.to === col.station && c.commodity === commodity);
+      const incoming = sum((c) => !c.illicit && c.status === 'loaded' && c.to === col.station && c.commodity === commodity);
       if (k.reserved !== reserved) bad(`${at} has ${k.reserved} reserved, contracts hold ${reserved}`);
       if (k.claimed !== claimed) bad(`${at} has ${k.claimed} claimed, contracts hold ${claimed}`);
       if (k.incoming !== incoming) bad(`${at} has ${k.incoming} incoming, contracts carry ${incoming}`);
@@ -66,7 +66,7 @@ export class HaulAudit {
       else if (was && !k.incoming && !k.claimed && states.some((h) => h.phase === 'idle')
         && COLONIES.some((c) => c.exports === commodity && eco.stock(c.station, commodity).spare - HAUL.leaveSpare >= HAUL.minLot)) was.idleMs += dt;
     }
-    const t = eco.totals(), moved = (t.held - t.made + t.used) - (this.start.held - this.start.made + this.start.used);
+    const t = eco.totals(), of = (x: typeof t) => x.held - x.made + x.used + x.diverted, moved = of(t) - of(this.start);
     const lost = (this.writtenOff() - this.writtenOffBefore) * 1000;
     if (moved !== -lost) bad(`the unit balance moved by ${moved} thousandths, write-offs explain ${-lost}`);
     // every haulier with a contract is the one the market says holds it, and one that is driving gets somewhere

@@ -12,13 +12,15 @@
  * claims room for it at the destination (`Economy.claim`), both or neither. Loading dispatches the units into transit
  * (`incoming` at the destination); delivery lands them (`arrive`). A contract cancelled or failed before loading gives
  * both back; after loading its units are lost (`writeOff`), never returned to a shelf they are not on and never
- * recreated. Pay is fixed at acceptance and settled by the authority's money outcome, once, by the contract id.
+ * recreated. An illegal load (#63, src/underworld.ts) is the same contract with a private part and other goods: `secure`,
+ * `ship`, `giveBack` and `lose` are the only places that tell them apart. Pay is fixed at acceptance and settled by the authority's money outcome, once, by the contract id.
  */
 import { COLONIES, type Commodity } from './colonies';
 import type { Economy, StockView } from './economy';
 import type { WorldSystem } from './multiplayer/lifecycle';
 import { CLASSES, type Job } from './sim/rules';
 import { Rng } from './sim/rng';
+import type { Illicit } from './underworld';
 
 export const FREIGHT_VERSION = 1;
 
@@ -92,8 +94,13 @@ export interface Contract {
   loadedMs: number | null;
   closedMs: number | null;
   reason: FailReason | 'cancelled' | null;
-  /** the reservation and claim were made (false only for a contract adopted on restore whose units could not be found) */
+  /**
+   * the reservation and claim were made: false for a contract adopted on restore whose units could not be found, and for
+   * contraband (#63), which no colony's books hold
+   */
   backed: boolean;
+  /** the private part of an illegal load (#63); absent on a legal one. Never sent to anyone but its holder */
+  illicit?: Illicit;
 }
 
 export interface FreightCheckpoint {
@@ -207,15 +214,23 @@ export class Freight implements WorldSystem {
     }
   }
 
-  private issue(from: string, to: string, commodity: Commodity, qty: number, cls: number, dest: StockView, nowMs: number): Offer {
+  /** an id for a contract: the same form for every load, so an id says nothing about what it is for */
+  newId(): string { return this.ids(); }
+
+  /** the run from one dock to another for a rig of class `cls`: its length, its deadline and the base pay */
+  price(from: string, to: string, cls: number): Pick<Offer, 'distance' | 'legalTime' | 'deadline' | 'base'> {
     const legal = this.roads.legal[`${from}>${to}`];
     const rule = this.roads.corridor(from, to) ? this.roads.corridorDeadline : this.roads.deadline;
-    const urgency = urgencyOf(dest);
-    const base = round5((80 + (legal.distance / 1000) * 15) * CLASSES[cls].mult);
+    return {
+      distance: legal.distance, legalTime: legal.time, deadline: (legal.time + rule.startStop) * rule.slack + rule.grace,
+      base: round5((80 + (legal.distance / 1000) * 15) * CLASSES[cls].mult),
+    };
+  }
+
+  private issue(from: string, to: string, commodity: Commodity, qty: number, cls: number, dest: StockView, nowMs: number): Offer {
+    const urgency = urgencyOf(dest), { base, ...run } = this.price(from, to, cls);
     const o: Offer = {
-      id: this.ids(), from, to, commodity, qty, cls,
-      distance: legal.distance, legalTime: legal.time,
-      deadline: (legal.time + rule.startStop) * rule.slack + rule.grace,
+      id: this.ids(), from, to, commodity, qty, cls, ...run,
       pay: round5(base * (1 + FREIGHT.shortagePayMax * urgency)), base, urgency,
       issuedMs: nowMs, expiresMs: nowMs + FREIGHT.offerTtlMs,
     };
@@ -305,18 +320,45 @@ export class Freight implements WorldSystem {
     const o = this.offers.get(offerId);
     if (!o || o.expiresMs <= nowMs) { if (o) this.offers.delete(o.id); return null; }
     if (this.contractOf(holder)) return null;
-    const eco = this.economy;
-    // only what the depot has above its own target is for sale: the last units go to the first claim
-    if (eco.stock(o.from, o.commodity).spare < o.qty || !eco.reserve(o.from, o.commodity, o.qty)) { this.offers.delete(o.id); return null; }
-    if (!eco.claim(o.to, o.commodity, o.qty)) { eco.release(o.from, o.commodity, o.qty); this.offers.delete(o.id); return null; }
-    const q = this.quote(o, at, rank);
     this.offers.delete(o.id);
+    return this.open(o, holder, at, nowMs, undefined, rank);
+  }
+
+  /**
+   * Turn terms into `holder`'s contract: what it needs is secured as one action, or null and nothing changes. Legal
+   * offers come here through `accept`; illegal ones (#63) bring their private part with them.
+   */
+  open(o: Offer, holder: string, at: string, nowMs: number, illicit?: Illicit, rank = 99): Contract | null {
+    if (this.contracts.has(o.id) || this.contractOf(holder)) return null;
+    // only what the depot has above its own target is for sale: the last units go to the first claim
+    if (illicit?.goods !== 'contraband' && this.economy.stock(o.from, o.commodity).spare < o.qty) return null;
+    const secured = this.secure({ from: o.from, to: o.to, commodity: o.commodity, qty: o.qty, illicit });
+    if (secured === 'refused') return null;
+    const q = this.quote(o, at, rank);
     const c: Contract = {
       id: o.id, holder, status: 'accepted', from: o.from, to: o.to, commodity: o.commodity, qty: o.qty, cls: o.cls,
-      pay: q.pay, target: q.target, remote: !!q.remote, acceptedMs: nowMs, loadedMs: null, closedMs: null, reason: null, backed: true,
+      pay: q.pay, target: q.target, remote: !!q.remote, acceptedMs: nowMs, loadedMs: null, closedMs: null, reason: null,
+      backed: secured === 'held', ...(illicit && { illicit }),
     };
     this.contracts.set(c.id, c);
     return c;
+  }
+
+  /**
+   * Set aside what a contract needs, all of it or none. A legal load: goods at the depot and room at the destination. A
+   * diverted one: the goods only, since they never arrive in any colony's stores. Contraband: nothing the books know.
+   */
+  private secure(c: Pick<Contract, 'from' | 'to' | 'commodity' | 'qty' | 'illicit'>): 'held' | 'nothing' | 'refused' {
+    if (c.illicit?.goods === 'contraband') return 'nothing';
+    const eco = this.economy;
+    if (!eco.reserve(c.from, c.commodity, c.qty)) return 'refused';
+    if (c.illicit || eco.claim(c.to, c.commodity, c.qty)) return 'held';
+    eco.release(c.from, c.commodity, c.qty);
+    return 'refused';
+  }
+  /** the goods leave the depot: on the road to the colony that wants them, or (diverted) out of circulation for good */
+  private ship(c: Pick<Contract, 'from' | 'to' | 'commodity' | 'qty' | 'illicit'>): boolean {
+    return c.illicit ? this.economy.divert(c.from, c.commodity, c.qty) : this.economy.dispatch(c.from, c.to, c.commodity, c.qty);
   }
 
   contract(id: string): Contract | null { return this.contracts.get(id) ?? this.closedList.find((c) => c.id === id) ?? null; }
@@ -334,7 +376,7 @@ export class Freight implements WorldSystem {
   load(id: string, nowMs: number): boolean {
     const c = this.contracts.get(id);
     if (!c || c.status !== 'accepted') return false;
-    if (c.backed && !this.economy.dispatch(c.from, c.to, c.commodity, c.qty)) return false;
+    if (c.backed && !this.ship(c)) return false;
     c.status = 'loaded'; c.loadedMs = nowMs;
     return true;
   }
@@ -343,7 +385,8 @@ export class Freight implements WorldSystem {
   deliver(id: string, nowMs: number): number | null {
     const c = this.contracts.get(id);
     if (!c || c.status !== 'loaded') return null;
-    const landed = c.backed ? this.economy.arrive(c.to, c.commodity, c.qty) : 0;
+    // an illegal load lands nowhere a colony counts: whoever it was for has it
+    const landed = c.backed && !c.illicit ? this.economy.arrive(c.to, c.commodity, c.qty) : 0;
     this.close(c, 'delivered', null, nowMs);
     return landed;
   }
@@ -372,9 +415,10 @@ export class Freight implements WorldSystem {
   private giveBack(c: Contract) {
     if (!c.backed) return;
     this.economy.release(c.from, c.commodity, c.qty);
-    this.economy.unclaim(c.to, c.commodity, c.qty);
+    if (!c.illicit) this.economy.unclaim(c.to, c.commodity, c.qty);
   }
-  private lose(c: Contract) { if (c.backed) this.economy.writeOff(c.to, c.commodity, c.qty); }
+  /** (an illegal load left the books when it was loaded: losing it or having it confiscated changes nothing more) */
+  private lose(c: Contract) { if (c.backed && !c.illicit) this.economy.writeOff(c.to, c.commodity, c.qty); }
   private close(c: Contract, status: ContractStatus, reason: Contract['reason'], nowMs: number) {
     c.status = status; c.reason = reason; c.closedMs = nowMs;
     this.contracts.delete(c.id);
@@ -393,14 +437,12 @@ export class Freight implements WorldSystem {
     const existing = this.contracts.get(c.id);
     if (existing) return existing;
     this.offers.delete(c.id); // the kept market may still show the offer it became
-    const eco = this.economy;
-    let backed = eco.reserve(c.from, c.commodity, c.qty);
-    if (backed && !eco.claim(c.to, c.commodity, c.qty)) { eco.release(c.from, c.commodity, c.qty); backed = false; }
-    if (backed && c.loaded) backed = eco.dispatch(c.from, c.to, c.commodity, c.qty);
+    let backed = this.secure(c) === 'held';
+    if (backed && c.loaded) backed = this.ship(c);
     const k: Contract = {
       id: c.id, holder: c.holder, status: c.loaded ? 'loaded' : 'accepted', from: c.from, to: c.to, commodity: c.commodity, qty: c.qty, cls: c.cls,
       pay: c.pay, target: c.target, remote: c.remote, acceptedMs: c.acceptedMs, loadedMs: c.loaded ? c.loadedMs ?? c.acceptedMs : null,
-      closedMs: null, reason: null, backed,
+      closedMs: null, reason: null, backed, ...(c.illicit && { illicit: c.illicit }),
     };
     this.contracts.set(k.id, k);
     return k;
