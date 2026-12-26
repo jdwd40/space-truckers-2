@@ -288,6 +288,17 @@ export class Intel implements WorldSystem {
     return true;
   }
 
+  /**
+   * Ship `v` got clean away from a pursuit (#69): the sightings of it, with whoever had pinned them, are gone, and so
+   * are reports of it still on their way. Its registry entry stays: fines already settled remain recorded.
+   */
+  clear(v: Veh): void {
+    const n = this.open.length + this.due.length;
+    this.open = this.open.filter((s) => s.ship !== v);
+    this.due = this.due.filter((d) => d.s.ship !== v);
+    if (this.open.length + this.due.length !== n) this.v++;
+  }
+
   // ---------- kept ----------
 
   checkpoint(): IntelCheckpoint {

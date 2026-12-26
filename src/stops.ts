@@ -173,9 +173,11 @@ export class Stops implements WorldSystem {
     if (this.recordOf(t)) return 'that vehicle is already being stopped';
     let place: StopPlace | null = null;
     if (dir === 'place') {
-      const options = this.places(t);
-      if (choice === undefined || !options[choice]) return 'that stopping place cannot be used';
-      place = options[choice];
+      // the place the officer was shown and tapped, not whatever stands at that position in the list by now
+      const shown = this.offered.get(officerKey), picked = shown?.ship === shipId && choice !== undefined ? shown.places[choice] : undefined;
+      if (!picked) return 'ask for the stopping places again';
+      if (!this.usable(picked, t) || !this.brakeRoomTo(t, picked)) return 'that stopping place cannot be used any more';
+      place = picked;
     } else if (dir === 'nearest') place = this.places(t)[0] ?? null;
     this.ordered.set(officerKey, now);
     // a ship that refused before is engaged afresh: its old engagement no longer runs out under this stop
@@ -224,9 +226,14 @@ export class Stops implements WorldSystem {
   /** the safe places ahead of ship `shipId` that an officer could choose from; empty when it cannot be stopped by them */
   options(officerKey: string, shipId: number): StopPlace[] {
     const o = this.world.officers().find((x) => x.key === officerKey), t = this.world.traffic.vs.find((v) => v.id === shipId && !v.dead);
+    this.offered.delete(officerKey);
     if (!o || !o.road || !t || t === o.veh || this.unfit(o.veh, t)) return [];
-    return this.places(t);
+    const places = this.places(t);
+    this.offered.set(officerKey, { ship: shipId, places });
+    return places;
   }
+  /** the places each officer was last offered, and for which ship: a choice names one of those, wherever it is in the list by now */
+  private offered = new Map<string, { ship: number; places: StopPlace[] }>();
 
   /** why `t` is not a vehicle `officer` can stop from where they are; null when it is */
   private unfit(officer: Veh, t: Veh): string | null {
@@ -284,6 +291,12 @@ export class Stops implements WorldSystem {
     }
     if (layby) out.push(layby);
     return out;
+  }
+
+  /** whether `v` can still pull up in `p` from where it is: its start is no nearer than the room it needs */
+  private brakeRoomTo(v: Veh, p: StopPlace): boolean {
+    const d = this.along(v, this.world.net.segs[p.seg], p.s0);
+    return d !== null && d >= this.brakeRoom(v);
   }
 
   /** whether `p` can still be used by `v`: clear, and not behind it */
@@ -582,6 +595,40 @@ export class Stops implements WorldSystem {
     this.closed = trimmed(this.closed);
     this.v++;
     this.world.ended(r, vehicle);
+  }
+
+  // ---------- for a pursuit (#69) ----------
+
+  /** a refused AI ship is the pursuit's to keep engaged from now: it is no longer let go here after a while */
+  claim(ship: Veh): void { this.loose = this.loose.filter((l) => l.ship !== ship); }
+  /** let a ship go that `claim` took: its engagement is over */
+  release(ship: Veh, key: string | null): void { this.letGo(ship, key); }
+  /** why a driver cannot fairly be expected to stop just now, in plain words; null when they can */
+  holdUp(v: Veh): string | null { return this.busy(v) ?? (this.places(v).length || this.safeRest(v) ? null : 'no safe place to stop yet'); }
+  /** whether `v` is at rest somewhere safe, off the running lanes */
+  safeRest(v: Veh): boolean { return this.atRest(v, null); }
+  /**
+   * A stop that ended as refused is open again, with the same record and whatever was found at it: `stopped` for a
+   * vehicle already at rest, `complying` for an AI driver that gives itself up and has still to pull over. It counts as
+   * ordered afresh, so it is a stop of its own to end (`stopKey`). False when it cannot be: no such refusal, or
+   * `officer` has a stop already.
+   */
+  reopen(id: number, officer: string, v: Veh, state: 'stopped' | 'complying'): boolean {
+    const r = this.closed.find((x) => x.id === id && x.state === 'refused');
+    if (!r || this.openFor(officer) || this.recordOf(v)) return false;
+    const now = this.nowMs();
+    this.closed = this.closed.filter((x) => x !== r);
+    Object.assign(r, { officer, state, why: '', orderedMs: now, decidedMs: now, endedMs: null, stoppedMs: null, waiting: false, absentMs: 0, heldMs: 0, restS: null, led: null, chance: false });
+    if (r.target.kind === 'ai') {
+      this.loose = this.loose.filter((l) => l.ship !== v);
+      if (!this.world.traffic.durableOf(v)) this.world.traffic.pin(v, 'case');
+      this.held.set(v.id, v); r.target = { ...r.target, ship: v.id };
+      r.dir = 'nearest'; r.place = this.places(v)[0] ?? null;
+    }
+    if (state === 'stopped') { r.place = null; r.stoppedMs = now; r.restS = v.s; } else this.allow(r, v);
+    this.open.push(r);
+    this.v++;
+    return true;
   }
 
   // ---------- what is shown and kept ----------

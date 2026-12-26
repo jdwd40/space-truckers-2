@@ -135,7 +135,9 @@ describe('giving the order', () => {
     expect(w.a.stops.order('a1', broken.id, 'nearest')).toMatch(/cannot be stopped now/);
     expect(w.a.stops.order('a1', w.A.id, 'nearest')).toMatch(/no such vehicle/);
     // a place that is not on offer
-    expect(w.a.stops.order('a1', t.id, 'place', 9)).toMatch(/cannot be used/);
+    expect(w.a.stops.order('a1', t.id, 'place', 9)).toMatch(/ask for the stopping places again/);
+    expect(w.a.stops.options('a1', t.id).length).toBeGreaterThan(0);
+    expect(w.a.stops.order('a1', t.id, 'place', 9)).toMatch(/ask for the stopping places again/);
     expect(w.a.stops.records()).toEqual([]);
     // and now it is given
     expect(send(w, w.ca, { k: 'stop', ship: t.id, dir: 'nearest' })).toBe(true);
@@ -612,13 +614,17 @@ describe('review corrections', () => {
     expect(n1).toBeGreaterThan(5); expect(n2).toBeGreaterThan(5);
   }, 120_000);
 
-  it('a ship that refused and is ordered again stays engaged through the second stop', () => {
+  it('a ship that refused cannot be ordered afresh while it is warned (#69); once that is called off it can, and stays engaged through the second stop', () => {
     const w = world();
     const t = target(w, { personality: 'reckless', nerve: 0.2, guilty: true, hidden: { label: 'Blank permits ×3', qty: 3 }, value: 2500 });
     expect(send(w, w.ca, { k: 'stop', ship: t.id, dir: 'nearest' })).toBe(true);
     expect(runUntil(w, 12, () => rec(w).state === 'refused', tail(w, t))).toBe(true);
     // it thinks better of it
     Object.assign(w.a.crime.identityOf(t)!, { personality: 'nervous', guilty: false, hidden: null, value: 0 });
+    w.net.run(3.2, 1 / 30, tail(w, t));
+    expect(send(w, w.ca, { k: 'stop', ship: t.id, dir: 'nearest' })).toBe(false);
+    expect(refusal(w.ca)).toMatch(/refused already/);
+    expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
     w.net.run(3.2, 1 / 30, tail(w, t));
     expect(send(w, w.ca, { k: 'stop', ship: t.id, dir: 'nearest' })).toBe(true);
     const second = w.a.stops.openFor('a1')!;
@@ -633,6 +639,34 @@ describe('review corrections', () => {
     expect(w.a.crime.identityOf(t)!.known).toBe(true);
     expect(w.a.sim.traffic.durableOf(t)).toBe('case');
   }, 240_000);
+
+  it('an order for an offered place means the place that was shown, not whatever stands at that position by then', () => {
+    const w = world();
+    const t = target(w, { personality: 'experienced' });
+    const shown = w.a.stops.options('a1', t.id);
+    expect(shown.length).toBeGreaterThanOrEqual(2);
+    // the ship drives on past the first place: the list an officer would be offered now begins further on
+    w.net.run(6, 1 / 30, tail(w, t));
+    const now = w.a.stops.places(t);
+    expect(now[0].s0).toBeGreaterThan(shown[0].s0);
+    // tapping the second place shown is an order for that place
+    expect(w.a.stops.order('a1', t.id, 'place', 1)).toBeNull();
+    expect(rec(w).place).toMatchObject({ seg: shown[1].seg, s0: shown[1].s0 });
+    expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
+    // the first place shown is behind the ship by now: it cannot be ordered, and nothing else is ordered in its stead
+    w.net.run(4, 1 / 30, tail(w, t));
+    const again = w.a.stops.options('a1', t.id);
+    put(w.ada.driver, w.seg, again[0].s0 + 100, 1, 200, 4); w.ada.driver.veh.beacons = true;
+    // (the ship is moved past the place it was offered)
+    t.s = again[0].s0 + 400;
+    w.net.run(0.3);
+    expect(w.a.stops.order('a1', t.id, 'place', 0)).toMatch(/cannot be used any more/);
+    expect(w.a.stops.openFor('a1')).toBeNull();
+    // a place offered for one ship is not an order for another
+    const u = target(w, {}, w.A.s + 200, 2);
+    expect(w.a.stops.options('a1', t.id).length).toBeGreaterThan(0);
+    expect(w.a.stops.order('a1', u.id, 'place', 0)).toMatch(/ask for the stopping places again/);
+  }, 120_000);
 
   it('cancelled orders cannot push a refusal out of the records', () => {
     const w = world();

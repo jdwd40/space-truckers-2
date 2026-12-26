@@ -11,6 +11,7 @@
 
 import { STOP_DIRS, type StopDir, type StopPlaceView, type StopView } from '../sim/stop';
 import { CHECKS, type CheckKind, type InspectView, type TakeOver } from '../sim/inspection';
+import type { PursuitView } from '../sim/pursuit';
 import { ROUTE_POLICIES, type RoutePolicy } from '../network';
 import { PATROL_MOVES, type PatrolMove } from '../sim/patrol';
 
@@ -108,7 +109,9 @@ export type Action =
   /** officer-only (#67): take over the stop of ship `ship`, offered or left by the officer who had it */
   | { k: 'takeOver'; ship: number }
   /** officer-only (#68): arrest the driver of the officer's own stopped vehicle, on what the inspection has found. Without that it is a wrongful arrest */
-  | { k: 'arrest' };
+  | { k: 'arrest' }
+  /** a wanted driver gives themselves up where they stand (#69, src/sim/pursuit.ts): only at rest */
+  | { k: 'surrender' };
 
 /**
  * `in`: one control. `seq` numbers a connection's inputs from 1 upwards; `tick` is the authority tick the client's
@@ -194,6 +197,7 @@ function parseAction(a: unknown): Action | string {
     case 'handOver': return extra(['on']) ?? (typeof a.on === 'boolean' ? { k: 'handOver', on: a.on } : 'handOver on must be true or false');
     case 'takeOver': return extra(['ship']) ?? (isInt(a.ship, 1, LIMITS.maxSeq) ? { k: 'takeOver', ship: a.ship } : 'takeOver needs a ship id');
     case 'arrest': return extra([]) ?? { k: 'arrest' };
+    case 'surrender': return extra([]) ?? { k: 'surrender' };
     default: return `unknown control ${String(a.k).slice(0, 20)}`;
   }
 }
@@ -293,6 +297,11 @@ export interface SelfRec {
   inspect?: InspectView | null;
   /** a stopped vehicle beside this on-duty officer that they may take over now (#67): in every snapshot while it can be, absent otherwise */
   takeOver?: TakeOver;
+  /**
+   * pursuits (#69): the driver's own as its suspect, and for an on-duty officer every one that is on. On joining, then
+   * only in a snapshot after it changed; an empty list when there is none any more
+   */
+  pursuit?: PursuitView[];
 }
 
 /** a driver's standing with the underworld, and the contacts who deal with them: told to nobody else */

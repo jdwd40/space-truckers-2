@@ -24,6 +24,7 @@ import { Crime } from '../crime';
 import { Intel } from '../intel';
 import { STOP, stopKey, Stops, type StopRecord } from '../stops';
 import { Inspect, type Aboard } from '../inspect';
+import { Pursuits, type Pursuit, type PursuitEnd } from '../pursuit';
 import { CAMERA } from '../sim/sightings';
 import { SPEEDS } from '../speeds';
 import { declarationOf, contactsFor, Underworld, type Load, type ShadyViewer } from '../underworld';
@@ -117,6 +118,8 @@ export class Seat {
   intelV = 0; intelSig = '';
   /** the inspection as last sent (#67) */
   inspectSig = '';
+  /** the pursuits as last sent (#69); null before the first */
+  pursuitSig: string | null = null;
   /** the traffic stop this connection was last shown (#66), and the tick until which it is still shown once ended */
   stopId = 0; stopUntil = 0;
   /** the last speed camera fine (see `SeatState.camera`), and those of this tick not yet settled */
@@ -190,6 +193,8 @@ export class Authority {
   readonly stops: Stops;
   /** roadside inspections (#67): kept as `inspect` */
   readonly inspect: Inspect;
+  /** pursuit and escape (#69): kept as `pursuits` */
+  readonly pursuits: Pursuits;
 
   readonly seed: number;
 
@@ -248,6 +253,21 @@ export class Authority {
       aboard: (r, v) => this.aboard(r, v), registration: (v) => this.intel.registrationOf(v),
     }, () => this.worldMs(), opts.inspectEntropy);
     this.addSystem(this.inspect);
+    this.pursuits = new Pursuits({
+      net, traffic: this.sim.traffic, crime: this.crime, stops: this.stops, officers: () => this.officers(),
+      units: () => this.patrols.states().map((u) => this.patrols.vehOf(u.id)).filter((v): v is Veh => !!v && !v.dead),
+      // (a driver who is not connected is away: a rig braking to a stand because its driver dropped out is nobody giving up)
+      drivers: () => [...this.seats.values()].map((s) => {
+        const d = s.driver, v = d.veh;
+        return { key: s.key, veh: v, road: s.connected && !d.held && d.st.mode === 'drive' && d.pstate !== 'docked', officer: !!d.duty, stuck: v.state === 'crashed' || v.state === 'broken' || d.st.fuel <= 0 };
+      }),
+      holdsSlot: (key) => this.holdsSlot(key),
+      found: (stop) => this.inspect.groundsOf(stop).length > 0,
+      over: (key, target) => target.kind === 'driver' && !!this.seats.get(target.key)?.ended.some((e) => e.id === key),
+      ended: (p, how, charge, v, stopped) => this.pursuitEnded(p, how, charge, v, stopped),
+    }, () => this.worldMs());
+    this.addSystem(this.pursuits);
+    this.sim.onCollision = (d, atFault) => { if (atFault) { const s = [...this.seats.values()].find((x) => x.driver === d); if (s) this.pursuits.collided(s.key); } };
     if (opts.populate !== false) this.sim.populate();
     // every job board a driver sees here is the market's: real spare stock to real room, quoted at the stocks of the day
     this.sim.jobs = (d, st) => this.freight.board(st.id, {
@@ -301,7 +321,7 @@ export class Authority {
     seat.standing ??= standingOf(profile.underworld);
     seat.standingSent = null;
     seat.connected = true; seat.ready = false; seat.graceUntil = null; seat.rev++;
-    seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = ''; seat.marketV = 0; seat.intelV = 0; seat.intelSig = ''; seat.inspectSig = '';
+    seat.lastSeq = 0; seat.acked = 0; seat.queue = []; seat.lastTick = 0; seat.replies = []; seat.known.clear(); seat.routeSig = ''; seat.marketV = 0; seat.intelV = 0; seat.intelSig = ''; seat.inspectSig = ''; seat.pursuitSig = null;
     seat.tokens = LIMITS.inputBurst; seat.refusals = 0;
     // a board still open is shown again to the new connection; so is the HQ desk the rig is standing at
     if (seat.driver.st.mode === 'board' && seat.driver.station && !seat.ev.some((e) => e.kind === 'board')) {
@@ -426,6 +446,7 @@ export class Authority {
     this.hauliers.wake();
     this.patrols.wake();
     this.stops.wake();
+    this.pursuits.wake();
     this.sim.populate();
   }
 
@@ -546,7 +567,12 @@ export class Authority {
       for (const x of due) this.apply(seat, x);
     }
     const before = new Map<Seat, { deliveries: number; fines: number }>();
-    for (const seat of this.seats.values()) before.set(seat, { deliveries: seat.driver.st.deliveries, fines: seat.driver.st.fines });
+    for (const seat of this.seats.values()) {
+      before.set(seat, { deliveries: seat.driver.st.deliveries, fines: seat.driver.st.fines });
+      // warned or wanted (#69): no dock takes the ship, so it keeps its load and nothing is both delivered and taken
+      const p = this.pursuits.suspect(seat.key);
+      seat.driver.noDock = !p ? null : p.state === 'warning' ? 'The dock will not take you: the police have ordered you to stop' : 'The dock will not take you: you are wanted by the police';
+    }
     this.sim.step(STEP);
     this.tick++;
     for (const sys of this.systems) sys.step?.(STEP * 1000);
@@ -773,6 +799,8 @@ export class Authority {
    * go has the time they were kept standing added to their delivery clock, whatever they carry.
    */
   private stopEnded(r: StopRecord, v: Veh | null): void {
+    // a refusal is warned, and may become a pursuit (#69)
+    if (r.state === 'refused') this.pursuits.refused(r, v);
     const id = stopKey(r), free = r.state === 'released' || r.state === 'cancelled', held = Math.round(r.heldMs / 1000);
     const first = (key: string): Seat | null => {
       const seat = this.seats.get(key);
@@ -791,6 +819,28 @@ export class Authority {
       if (h?.contractId) this.freight.extend(h.contractId, held);
     }
   }
+  /**
+   * A pursuit is over (#69). The suspect's seat keeps that it is, so a restart from an older save cannot bring it back;
+   * fleeing is charged once; and a clean escape clears what the police held about the ship. Nobody is told anything
+   * about a load, and no officer earns anything.
+   */
+  private pursuitEnded(p: Readonly<Pursuit>, how: PursuitEnd, charge: number, v: Veh | null, stopped: boolean): void {
+    if (how === 'escaped' && v) this.intel.clear(v);
+    const seat = p.target.kind === 'driver' ? this.seats.get(p.target.key) : null;
+    if (!seat) return;
+    if (!seat.ended.some((e) => e.id === p.key)) { seat.ended = [{ id: p.key, state: 'cancelled' as const, why: how }, ...seat.ended].slice(0, ARREST.endedKept); seat.rev++; }
+    const d = seat.driver, st = d.st, fine = Math.min(charge, Math.max(0, Math.floor(st.money)));
+    if (charge) {
+      st.money -= fine; st.fines += fine; seat.moneySeen -= fine;
+      if (fine) this.outcomes.push({ t: 'money', key: seat.key, eventId: `${p.key}:charge`, tick: this.tick, amount: -fine, reason: 'fine', contractId: null });
+      d.toast(`Fleeing the police: ${money(fine)} charged (wanted level ${p.level})`, '#ffb4b4', 6000);
+    }
+    if (how === 'escaped') d.toast('You got away: you are no longer wanted', '#7ff0c0', 6000);
+    else if (how === 'cancelled') d.toast('The officer called it off: you are free to go', '#9fe9ff', 5000);
+    else if (how !== 'gone' && !stopped) d.toast('No officer could come to you: you are free to go', '#9fe9ff', 6000);
+    this.collect(seat);
+  }
+
   /** after a restart: what the seats know of stops that ended since the world was saved */
   private reconcileStops(): void {
     this.stops.reconcile((r) => {
@@ -917,8 +967,14 @@ export class Authority {
         if (!why) seat.ev.push({ kind: 'lookup', ship: a.ship, reg: this.intel.lookup(seat.key, p, a.ship) });
         break;
       }
-      case 'stop': why = this.patrolBlocker(seat) ?? this.stops.order(seat.key, a.ship, a.dir, a.place); break;
-      case 'stopEnd': why = this.patrolBlocker(seat) ?? this.stops.end(seat.key); break;
+      case 'stop': why = this.patrolBlocker(seat) ?? (this.pursuits.ofShip(a.ship) ? 'that driver has refused already: they have to stop, or get away' : this.stops.order(seat.key, a.ship, a.dir, a.place)); break;
+      case 'stopEnd': {
+        why = this.patrolBlocker(seat);
+        // with no stop open, it calls off the warning this officer's refused order became (#69)
+        if (!why) why = this.stops.openFor(seat.key) ? this.stops.end(seat.key) : this.pursuits.cancel(seat.key);
+        break;
+      }
+      case 'surrender': why = this.pursuits.surrender(seat.key); break;
       case 'check': why = this.patrolBlocker(seat) ?? this.inspect.start(seat.key, a.check); break;
       case 'handOver': why = this.patrolBlocker(seat) ?? this.inspect.handOver(seat.key, a.on); break;
       case 'arrest': {
@@ -1005,6 +1061,7 @@ export class Authority {
     if (d.duty) return ['already on duty'];
     if (!d.atHQDesk()) return ['start a shift at the Police HQ desk, with the rig parked'];
     if (this.sim.inc.playerIncident(d.veh)) why.push('not while your rig is part of an incident');
+    if (this.pursuits.suspect(seat.key)) why.push('not while you are wanted by the police');
     // ADR 0002: trucker to officer is refused while a contract is accepted or cargo is aboard
     if (st.job) why.push(st.job.stage === 'deliver' ? `deliver your ${st.job.cargo} first: a shift never starts with cargo aboard` : `finish or hand back your ${st.job.cargo} contract first`);
     if (st.pax > 0) why.push('drop your passengers at a station first');
@@ -1016,7 +1073,7 @@ export class Authority {
     return why;
   }
   /** whether an officer's order to stop, or the stop itself, is open on this driver (#66): their load stays as it is until it ends */
-  private underStop(key: string): boolean { const r = this.stops.openFor(key); return !!r && r.officer !== key; }
+  private underStop(key: string): boolean { const r = this.stops.openFor(key); return (!!r && r.officer !== key) || !!this.pursuits.suspect(key); }
 
   /**
    * What a stopped vehicle's papers say and what it really carries (#67). Asked for only by `Inspect` when a check has
@@ -1230,6 +1287,7 @@ export class Authority {
     for (const sys of this.systems) if (sys.restore && cp.systems[sys.name] !== undefined) sys.restore(cp.systems[sys.name]);
     this.reconcileFreight(settled);
     this.reconcileStops();
+    this.pursuits.reconcile();
     this.trafficStale = true;
   }
 
@@ -1366,6 +1424,9 @@ export class Authority {
     if (seenSig !== seat.inspectSig) { seat.inspectSig = seenSig; rec.inspect = seen; }
     const free = d.duty && !stop ? this.inspect.offeredTo(seat.key) : null;
     if (free) rec.takeOver = free;
+    // pursuits (#69), when what this driver is shown of them has changed
+    const chases = this.pursuits.viewFor(seat.key, !!d.duty), chaseSig = JSON.stringify(chases);
+    if (chaseSig !== seat.pursuitSig) { seat.pursuitSig = chaseSig; rec.pursuit = chases; }
     if (!d.duty) { seat.intelV = 0; seat.intelSig = ''; }
     else if (seat.intelV !== this.intel.v) {
       seat.intelV = this.intel.v;
