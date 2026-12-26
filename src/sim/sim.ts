@@ -9,6 +9,7 @@ import type { CallType } from './dispatch';
 import type { StopPlaceView } from './stop';
 import { Network, Seg, Trans, Services, Station, Stop, LW, Route, Layby, Goal, PASS_THROUGH_DWELL, ROUTE_POLICIES, type RouteOption, type RoutePolicy, type PoliceHQ } from '../network';
 import { Traffic, Veh, isAcross, type PlayerCtl, type View } from '../traffic';
+import { berth } from '../parking';
 import { Incidents, type Incident } from '../incidents';
 import { Roadworks } from '../roadworks';
 import { calculateHandling, calculateServiceBrake } from '../handling';
@@ -981,10 +982,13 @@ export class Driver implements PlayerCtl {
       // and a driver an officer has ordered to stop (#66) keeps the shoulder they pulled onto until they are let go
       if (keepsStrip(p) || (p.goShoulder && p.lane === seg.lanes)) { /* stays where it is */ }
       else if (z && z.type === 'layby' && this.pstate === 'drive' && !this.leavingLayby && !p.emergency) {
-        this.pstate = 'park';
-        this.laybySlot = z.slots!.find((sl) => !sl.occ && sl.s > p.s + 40) ?? null;
-        if (this.laybySlot) this.laybySlot.occ = p;
-        this.toast('Pulling into the lay-by', '#9fe9ff', 1800);
+        // the first berth the whole rig fits, with room to get straight on the way to it (#126); with none it pulls out again
+        const b = berth(z, p.totLen, p.s, { inBay: true, prefer: 'near', self: p });
+        if (b) {
+          this.pstate = 'park';
+          this.laybySlot = z.slots![b.slot]; this.laybySlot.occ = p;
+          this.toast('Pulling into the lay-by', '#9fe9ff', 1800);
+        } else { this.leavingLayby = true; this.toast('No room for your rig in this lay-by', '#ffd27a', 2200); }
         // a slip road can join the last stretch before a gate (Kestrel Link), so a rig already slowing to dock still merges
       } else if ((this.pstate === 'drive' || this.pstate === 'docking') && !(z && z.type === 'exit') && p.pend === null) {
         traffic.ask(p, side > 0 ? seg.lanes - 1 : 0, true);
@@ -995,7 +999,8 @@ export class Driver implements PlayerCtl {
       // back in the running lanes with no strip asked for: the manoeuvre is over (#61)
       if (p.emergency && (p.pend === null || (p.pend >= 0 && p.pend < seg.lanes))) p.emergency = false;
     }
-    if (this.pstate === 'park' && p.v < 3 && this.extraGap(p) < 30) {
+    // (parked with all of it in the bay: a rig still askew rolls on to its berth)
+    if (this.pstate === 'park' && p.v < 3 && this.extraGap(p) < 30 && !p.swing.length) {
       this.pstate = 'parked'; s.braking = true; s.speedSet = 0;
       const lb = net.laybys.find((l) => l.seg === seg && p.s >= l.aux.s0 - 20 && p.s <= l.aux.s1 + 20);
       if (!lb || !this.boardPassengers(lb)) this.toast('Taking a break. Pick a speed when you are ready to pull out.', '#9fe9ff', 4000);

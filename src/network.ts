@@ -560,7 +560,8 @@ export class Network {
     // keep clear of exits, merges and other lay-bys on the same side
     if (seg.aux.some((a) => a.side === 1 && s0 < a.s1 + 70 && s0 + 540 > a.s0 - 70)) return;
     const aux: Aux = { side: 1, s0, s1: s0 + 540, type: 'layby', slots: [] };
-    for (let i = 0; i < 3; i++) aux.slots!.push({ s: s0 + 130 + i * 78, occ: null });
+    // three berths, a long rig apart, with room before the first to turn in and after the last to move out (#126)
+    for (let i = 0; i < 3; i++) aux.slots!.push({ s: s0 + 200 + i * 120, occ: null });
     seg.aux.push(aux);
     const p = seg.path.at(s0 + 270, seg.laneLat(seg.lanes));
     const name = `${seg.road} lay-by ${this.laybys.filter((l) => l.seg.road === seg.road).length + 1}`;
