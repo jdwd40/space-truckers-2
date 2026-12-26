@@ -14,6 +14,7 @@ import { G } from './state';
 import { PATROL_MOVES } from './sim/patrol';
 import type { BackupRec, BackupState } from './sim/backup';
 import { MOVE_KEY, MOVE_LABEL, PATROL_HELP, TOGGLE_WAIT_MS, askBackup, backupFace, TOUCH_MIN, moveDimmed, patrolCompact, patrolKey, patrolPhoneLayout, patrolStatus, rigArea, type Rect } from './patrolhud';
+import { SHIP_CHOICES, shipChoiceLayout, stopCardLayout } from './stopview';
 import { Authority } from './multiplayer/authority';
 import { LocalNet } from './multiplayer/link';
 
@@ -80,7 +81,8 @@ describe('the patrol controls on a phone', () => {
       controls.splice(0, controls.length, ...bar.speeds, bar.brake, ...bar.lanes, bar.limit, bar.readout, { x: x - R, y: y - R, w: 2 * R, h: 2 * R });
       bottom = bar.patrolBottom; navLeft = x - R;
     }
-    return { controls, cards, L: patrolPhoneLayout(W, H, { bottom, navLeft, top: W < H ? banner.y + banner.h : 170 * u, banner: banner.y }) };
+    const room = { bottom, navLeft, top: W < H ? banner.y + banner.h : 170 * u, banner: banner.y };
+    return { controls, cards, banner, L: patrolPhoneLayout(W, H, room), S: shipChoiceLayout(W, H, room) };
   };
   const sizes: [number, number][] = [[320, 568], [568, 320], [600, 400], [360, 640], [390, 844], [430, 932], [667, 375], [844, 390], [932, 430]];
 
@@ -103,6 +105,32 @@ describe('the patrol controls on a phone', () => {
     }
     // the manoeuvres close in an accident; the three that stay keep clear of that view too
     for (const b of always) expect(hit(b, rigArea(W, H, true))).toBe(false);
+  });
+
+  it.each(sizes)('at %i by %i: the choices for a stop are a finger wide and clear of the car, the controls and each other', (W, H) => {
+    const { S, L, controls, cards, banner } = hud(W, H), all = SHIP_CHOICES.map((k) => S[k]), tiny = Math.min(W, H) <= 320;
+    // an officer has no job, so the card at the top left is the short one
+    const u = Math.max(0.55, Math.min(1.6, Math.min(W / 1280, H / 720))); cards[1].h = 134 * u;
+    for (const b of all) {
+      // the road ahead and the ship on it stay in view: upright, the sat-nav banner gives its place; on its side, they are left of the road
+      expect(W < H ? b.y >= banner.y && b.y + b.h <= banner.y + banner.h : b.x + b.w <= Math.max(292, W * 0.37)).toBe(true);
+      expect(Math.min(b.w, b.h)).toBeGreaterThanOrEqual(TOUCH_MIN);
+      expect(b.x >= 0 && b.y >= 0 && b.x + b.w <= W && b.y + b.h <= H).toBe(true);
+      for (const o of [rigArea(W, H, false), ...controls, L.lights, L.siren, L.more, L.backup, ...all.filter((x) => x !== b), ...(tiny ? [] : cards.filter((c) => W > H || c !== banner))]) expect(hit(b, o), JSON.stringify([b, o])).toBe(false);
+    }
+  });
+
+  it.each([...sizes, [1280, 720], [1024, 768], [768, 1024]] as [number, number][])('at %i by %i: the guidance card is on screen, and its button a finger wide and clear of the car and the controls', (W, H) => {
+    const { banner, controls, L } = hud(W, H);
+    // three or four lines of text, as narrow as the card makes them
+    for (const lines of [3, 4]) for (const button of [true, false]) {
+      const l = stopCardLayout(W, H, banner, (w) => Math.ceil((lines * 170) / Math.min(w, 170)) * 15, button), inside = (r: Rect) => r.x >= l.box.x && r.y >= l.box.y && r.x + r.w <= l.box.x + l.box.w + 0.01 && r.y + r.h <= l.box.y + l.box.h + 0.01;
+      expect(l.box.x >= 0 && l.box.y >= 0 && l.box.x + l.box.w <= W && l.box.y + l.box.h <= H).toBe(true);
+      for (const o of [...controls, ...(patrolCompact(W, H) ? [L.lights, L.siren, L.more, L.backup] : [])]) expect(hit(l.box, o), JSON.stringify([l.box, o])).toBe(false);
+      if (W < H) expect(hit(l.box, rigArea(W, H, false))).toBe(false);
+      expect(!!l.button).toBe(button);
+      if (l.button) { expect(Math.min(l.button.w, l.button.h)).toBeGreaterThanOrEqual(TOUCH_MIN); expect(inside(l.button)).toBe(true); expect(hit(l.button, { x: l.text.x, y: l.text.y, w: l.text.w, h: 10 })).toBe(false); }
+    }
   });
 
   it('leaves the desktop panel as it was', () => {
