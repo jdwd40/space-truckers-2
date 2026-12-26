@@ -23,3 +23,7 @@ export function refusedJob(code: string, why: string): string {
   if (code === 'stale') return 'The connection was slow and your choice did not get through. Please choose again.';
   return 'Your choice did not get through. Please choose again.';
 }
+
+/** what a player is told when a control was refused: the authority's reason when a rule forbade it, and never the network's own words */
+export const plainRefusal = (msg: { code: string; why: string }): string =>
+  msg.code === 'illegal' ? msg.why : 'That did not get through. Please try again.';

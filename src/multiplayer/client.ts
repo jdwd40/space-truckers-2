@@ -26,7 +26,7 @@ import { lingerSeconds } from './interest';
 import type { BoardGate } from '../boardgate';
 import type { MarketWire } from '../market';
 import type { IntelRec, StopView, UnderworldRec } from './protocol';
-import { refusedJob } from '../boardgate';
+import { plainRefusal, refusedJob } from '../boardgate';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
   type Action, type BackupRec, type ClientMsg, type EvWire, type IncRec, type MetaTuple, type SelfRec, type ServerMsg, type Snap, type Welcome,
@@ -65,6 +65,9 @@ export class MirrorSim extends Sim {
 }
 
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
+
+/** an officer's controls (#61, #62, #65, #66): a refusal is shown as a message, and the screen keeps showing the authority's state */
+const PATROL_ASKS: ReadonlySet<string> = new Set(['lights', 'siren', 'move', 'backup', 'lookup', 'pin', 'dismiss', 'stop', 'stopEnd', 'stopPlaces']);
 
 export class NetClient {
   readonly sim: MirrorSim;
@@ -297,17 +300,17 @@ export class NetClient {
           // a job that was not to be had, or no leaving for HQ (#60): back to the board (the page closed it when the player chose)
           // a job, whatever the refusal: say so in plain words, legal or not (#63)
           if (was?.a.k === 'accept' && this.authorityMode === 'board') this.driver.events.push({ kind: 'toast', msg: refusedJob(msg.code, msg.why), color: '#ffb4a0', dur: 4500 });
-          if (was?.a.k === 'toHQ') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
+          if (was?.a.k === 'toHQ') this.driver.events.push({ kind: 'toast', msg: plainRefusal(msg), color: '#ffb4a0', dur: 4000 });
           // only while the authority still has the rig at a board: a choice refused because an earlier one went through
           // (a late board clicked while already driving) must never bring the board back over the road (#57)
           if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard && this.authorityMode === 'board' && !this.choosing()) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
           // giving a job up (#104)
-          if (was?.a.k === 'cancel') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
+          if (was?.a.k === 'cancel') this.driver.events.push({ kind: 'toast', msg: plainRefusal(msg), color: '#ffb4a0', dur: 3500 });
           // a patrol control the authority refused (#61, backup #62): say why; the lights and siren keep showing its state
-          if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move' || was?.a.k === 'backup' || was?.a.k === 'lookup' || was?.a.k === 'pin' || was?.a.k === 'dismiss' || was?.a.k === 'stop' || was?.a.k === 'stopEnd' || was?.a.k === 'stopPlaces') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
+          if (was && PATROL_ASKS.has(was.a.k)) this.driver.events.push({ kind: 'toast', msg: plainRefusal(msg), color: '#ffb4a0', dur: 3500 });
           // a shift the desk would not start or end: say why, and show the desk again (#60)
           if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
-            this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
+            this.driver.events.push({ kind: 'toast', msg: plainRefusal(msg), color: '#ffb4a0', dur: 4000 });
             if (this.lastDesk && this.driver.pstate === 'hq') this.driver.events.push(this.lastDesk);
           }
         }

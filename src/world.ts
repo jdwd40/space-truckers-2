@@ -20,7 +20,9 @@ import { nextCarriagewayExit } from './guidance';
 import { SectorView } from './sectorview';
 import type { SectorMapScene } from './sectormap';
 import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type RepairQuote, type RouteComparison, type RoutePlans } from './sim/sim';
-import { cameraLine } from './sim/sightings';
+import { cameraLine, type Registration } from './sim/sightings';
+import { canCheck, openStop, shipChosen, shipsAhead } from './stopview';
+import type { StopDir, StopPlaceView } from './sim/stop';
 import { STATION_R } from './sim/dock';
 import { mpSession, createClient } from './multiplayer/session';
 import type { NetClient } from './multiplayer/client';
@@ -191,6 +193,7 @@ export class WorldScene extends Phaser.Scene {
     this.fxTop = this.add.graphics().setDepth(DEPTH.fxTop).setBlendMode(Phaser.BlendModes.ADD); this.layer.add(this.fxTop);
     this.glowTop = new GlowLayer(this, this.layer, DEPTH.fxTop);
     this.guide = this.add.graphics(); this.layer.add(this.guide);
+    this.checkG = this.add.graphics().setDepth(DEPTH.fxTop); this.layer.add(this.checkG);
     this.sigG = this.add.graphics().setDepth(DEPTH.sign + 0.2); this.layer.add(this.sigG);
 
     // ships get their images lazily, the first frame they come near the view (see updateVisuals)
@@ -594,6 +597,8 @@ export class WorldScene extends Phaser.Scene {
       // a shared drive's first board waits behind the title screen until the player starts (openFirstBoard)
       case 'board': if (!(this.mp && G.mode === 'title')) bus.emit('board', e.station, e.jobs, e.result, e.illegal); break;
       case 'police': bus.emit('police', e.reason, e.fine); this.showEscort(); break;
+      case 'lookup': this.checked = e.reg ? { ship: e.ship, reg: e.reg, at: performance.now() } : this.checked; bus.emit('lookup', e.reg); break;
+      case 'stopPlaces': this.stopPlaces = { ship: e.ship, places: e.places }; break;
       case 'camera': toast(cameraLine(e), '#ffd27a', 5000); break;
       case 'repairQuote': bus.emit('repairQuote', e.quote); break;
       // like the board, the desk waits behind the title screen, so a key pressed there never answers it (openFirstBoard)
@@ -675,6 +680,67 @@ export class WorldScene extends Phaser.Scene {
   patrolControl(a: { k: 'lights'; on: boolean } | { k: 'siren'; on: boolean } | { k: 'backup'; on: boolean } | { k: 'move'; m: PatrolMove }) {
     if (!this.onPatrol || !this.mp) return;
     this.mp.control(a); this.drainEvents();
+  }
+  /** the last ship this officer checked (#65), and when the answer came (browser time) */
+  checked: { ship: number; reg: Registration; at: number } | null = null;
+  /** the ship a check would ask about now: bracketed on the road, so the officer knows which it is */
+  get checkTarget(): Veh | null {
+    if (!this.onPatrol) return null;
+    const s = this.stop;
+    // with a stop open there is only the one vehicle
+    if (openStop(s)) return this.traffic.vs.find((v) => v.id === s!.ship && !v.dead) ?? null;
+    return shipChosen(this.player, this.traffic.vs, this.chosen);
+  }
+  /** whether that ship can be looked up: cargo ships and drivers' rigs can */
+  get checkable(): boolean { const v = this.checkTarget; return !!v && canCheck(v); }
+  /** the traffic stop this driver is party to (#66), from either side; null with none */
+  get stop() { return this.mp?.stop ?? null; }
+  /** the ship the officer picked themselves; it stands while that ship is still ahead */
+  private chosen: number | null = null;
+  /** the safe places last offered for a ship */
+  stopPlaces: { ship: number; places: StopPlaceView[] } | null = null;
+  /** go on to the next ship ahead; false when there is no other */
+  nextShip(): boolean {
+    const list = shipsAhead(this.player, this.traffic.vs), i = list.findIndex((v) => v.id === this.checkTarget?.id);
+    if (!this.onPatrol || openStop(this.stop) || list.length < 2) return false;
+    this.chosen = list[(i + 1) % list.length].id;
+    return true;
+  }
+  /** pick the ship under a tap on the road, `reach` screen pixels around it */
+  chooseShipAt(x: number, y: number, reach: number): boolean {
+    if (!this.onPatrol || openStop(this.stop)) return false;
+    const cam = this.cameras.main, at = cam.getWorldPoint(x, y);
+    const near = shipsAhead(this.player, this.traffic.vs).map((v) => ({ v, d: Math.hypot(v.x - Math.cos(v.h) * v.totLen / 2 - at.x, v.y - Math.sin(v.h) * v.totLen / 2 - at.y) - v.totLen / 2 }))
+      .filter((o) => o.d * cam.zoom < reach).sort((a, b) => a.d - b.d)[0];
+    if (!near) return false;
+    this.chosen = near.v.id;
+    return true;
+  }
+  /** order the ship to stop, ask where it could, or end the stop (#66) */
+  stopControl(a: { k: 'stop'; ship: number; dir: StopDir; place?: number } | { k: 'stopPlaces'; ship: number } | { k: 'stopEnd' }) {
+    if (!this.onPatrol || !this.mp) return;
+    this.mp.control(a); this.drainEvents();
+  }
+  /** ask for a ship's registration, or keep or drop a sighting (#65) */
+  intelControl(a: { k: 'lookup'; ship: number } | { k: 'pin'; id: number; on: boolean } | { k: 'dismiss'; id: number }) {
+    if (!this.onPatrol || !this.mp) return;
+    this.mp.control(a); this.drainEvents();
+  }
+  private drawCheckTarget() {
+    const g = this.checkG;
+    if (!g) return;
+    g.clear();
+    if (!this.onPatrol) { this.checked = null; this.chosen = null; this.stopPlaces = null; }
+    // a driver told to stop sees the same corners round the patrol car
+    const st = this.stop, v = this.onPatrol ? this.checkTarget : openStop(st) ? this.traffic.vs.find((o) => o.id === st!.ship && !o.dead) : null;
+    if (!v || v.alpha < 0.3) return;
+    // four corners round the cab, white on a dark edge so they read on any road
+    const L = 46, W = v.w / 2 + 7, k = 11, c = Math.cos(v.h), s = Math.sin(v.h);
+    const at = (a: number, b: number) => ({ x: v.x + a * c - b * s, y: v.y + a * s + b * c });
+    for (const [w, col] of [[5, 0x0a1128], [2.5, 0xffffff]]) {
+      g.lineStyle(w, col, 0.95);
+      for (const a of [8, -L]) for (const b of [W, -W]) g.strokePoints([at(a - Math.sign(a) * k, b), at(a, b), at(a, b - Math.sign(b) * k)]);
+    }
   }
   chooseBay(sv: Services, bay: boolean) { this.driver.chooseBay(sv, bay); this.drainEvents(); }
   openFirstBoard() {
@@ -919,7 +985,9 @@ export class WorldScene extends Phaser.Scene {
     });
     return { units, lvl };
   }
+  private checkG: Phaser.GameObjects.Graphics | null = null;
   private updateVisuals(dt: number) {
+    this.drawCheckTarget();
     const cam = this.cameras.main;
     const cx = cam.midPoint.x, cy = cam.midPoint.y;
     const r = Math.hypot(cam.width, cam.height) / 2 / this.zoomCur + 150;

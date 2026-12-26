@@ -3,6 +3,9 @@ import { CARD_EXTRA, MARK, REVIEW, TAKE_DELAY, cardLine, listLayout, mayTake, re
 import { GIVE_UP_KEY, GIVE_YES_KEY, giveRow, giveTextWidth, giveUpBox, giveUpLines } from './giveup';
 import type { UnderworldRec } from './multiplayer/protocol';
 import { backupButton, backupLine } from './sim/backup';
+import { ANSWER_MS, CHECK_KEY, INTEL_KEY, NEWS_MS, answerLines, descText } from './intelview';
+import { END_GUARD_MS, FOLLOW_KEY, NEXT_SHIP_KEY, PLACE_KEYS, SHIP_CHOICES, STOP_KEY, openStop, placeFace, shipChoiceLayout, shipName, stopCard, stopCardLayout, type ShipChoice } from './stopview';
+import { LOOKUP, type Registration } from './sim/sightings';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
 import Phaser from 'phaser';
 import { boardStillWanted } from './boardgate';
@@ -20,7 +23,7 @@ import { fleetVehicle, type HQDesk } from './sim/fleet';
 import { satNavGuidance, InsteadCache, type SatNavGuidance, type GuidanceTone } from './guidance';
 import type { Trans } from './network';
 import { PATROL_MOVES, type PatrolMove } from './sim/patrol';
-import { MOVE_KEY, MOVE_LABEL, LIGHTS_KEY, SIREN_KEY, PATROL_HELP, moveDimmed, patrolCompact, BACKUP_KEY, BACKUP_TONE, askBackup, backupFace, patrolKey, patrolPhoneLayout, patrolStatus, toggle, type Rect, type PatrolAction, type ToggleWait } from './patrolhud';
+import { TOUCH_MIN, MOVE_KEY, MOVE_LABEL, LIGHTS_KEY, SIREN_KEY, PATROL_HELP, moveDimmed, patrolCompact, BACKUP_KEY, BACKUP_TONE, askBackup, backupFace, patrolKey, patrolPhoneLayout, patrolStatus, toggle, type Rect, type PatrolAction, type ToggleWait } from './patrolhud';
 
 const PANEL = 0x111a33, EDGE = 0x3c5a9a, CYAN = 0x5ad8ff;
 /** sat-nav title colour and side bar by urgency (#54) */
@@ -41,7 +44,7 @@ export class UIScene extends Phaser.Scene {
   laneBtns: Btn[] = [];
   /** patrol controls (#61): shown only on a shift in a department car */
   patrolC!: Phaser.GameObjects.Container; patrolT!: Phaser.GameObjects.Text; patrolU = 1;
-  patrolBtns: { lights?: Btn; siren?: Btn; /** on a phone: opens and closes the manoeuvres */ more?: Btn; backup?: Btn; moves: Partial<Record<PatrolMove, Btn>> } = { moves: {} };
+  patrolBtns: { lights?: Btn; siren?: Btn; /** on a phone: opens and closes the manoeuvres */ more?: Btn; backup?: Btn; check?: Btn; /** desktop: orders or ends a stop */ stop?: Btn; /** the choices for the ship ahead (#66) */ ship?: Partial<Record<ShipChoice, Btn>>; moves: Partial<Record<PatrolMove, Btn>> } = { moves: {} };
   /** on a phone, whether the manoeuvres are open */
   patrolOpen = false;
   /** the backup status line (#62): its text and, on a phone, the chip behind it */
@@ -114,7 +117,10 @@ export class UIScene extends Phaser.Scene {
     bus.on('zone', (z: ZoneDef) => { this.pendingZone = z; });
     // the sector map covers the whole screen: hide the HUD under it and bring it back as it was
     bus.on('sectormap', (open: boolean) => this.root.setVisible(!open));
+    bus.on('lookup', (reg: Registration | null) => { if (!reg) this.showToast('No answer: that ship is out of reach now', '#ffd27a', 3000); });
     bus.on('police', (reason: string, fine: number) => this.showToast(fine > 0 ? `🚓 Pulled over: ${reason} — fined ${money(fine)}` : `🚓 Pulled over: ${reason} — just a warning this time!`, '#ffb4b4', 5000));
+    // a tap on a ship on the road picks it, for an officer
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer, over: unknown[]) => { if (!over.length && !this.modal && !this.world.sectorOpen && this.world.chooseShipAt(p.x, p.y, TOUCH_MIN / 2)) { sfx.click(); this.askPlaces(); } });
     const kb = this.input.keyboard!;
     kb.on('keydown', (e: KeyboardEvent) => this.onKey(e));
     this.showTitle();
@@ -167,6 +173,9 @@ export class UIScene extends Phaser.Scene {
       const a = patrolKey(k, this.world, this.patrolWait, this.time.now);
       if (a) { this.patrol(a); return; }
       if (k === LIGHTS_KEY || k === SIREN_KEY) return;
+      if (this.shipKey(k, e.repeat)) return;
+      if (k === CHECK_KEY) { if (!e.repeat) this.checkShip(); return; }
+      if (k === INTEL_KEY) { this.openIntel(); return; }
     }
     if (k >= '1' && k <= '5') bus.emit('speed', Number(k));
     else if (k === 'b' || k === ' ') bus.emit('brake');
@@ -453,7 +462,7 @@ export class UIScene extends Phaser.Scene {
     const W = this.scale.width, H = this.scale.height, u = this.u;
     const pu = this.patrolU = W < H * 0.8 ? Math.max(u, 0.85) : u;
     const pad = 8 * pu, pw = 236 * pu, x0 = 20 * u, rowH = 46 * pu, gap = 6 * pu, headH = 26 * pu;
-    const lineH = 34 * pu, ph = pad * 2 + headH + rowH + 8 * pu + 3 * rowH + 2 * gap + gap + rowH + lineH, y0 = bottom - ph;
+    const lineH = 34 * pu, ph = pad * 2 + headH + rowH + 8 * pu + 3 * rowH + 2 * gap + 2 * (gap + rowH) + lineH, y0 = bottom - ph;
     const c = this.patrolC = this.add.container(0, 0);
     const phone = patrolCompact(W, H);
     if (!phone) c.add(this.panel(x0, y0, pw, ph, 0.92));
@@ -466,6 +475,7 @@ export class UIScene extends Phaser.Scene {
     if (phone) {
       // no panel on a phone: the buttons alone, clear of the car and the road beside it, and each says its own state
       const portrait = W < H, L = patrolPhoneLayout(W, H, { bottom: bottom - (portrait && !uprightPhone(W, H) ? 14 : 0), navLeft: this.navC.x - this.navC.R, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y });
+      const S = shipChoiceLayout(W, H, { bottom, navLeft: 0, top: portrait ? this.banner.y + this.banner.h : 170 * u, banner: this.banner.y });
       const at = (q: Rect, label: string, size: number, run: () => void) => {
         const b = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, label, size, run);
         b.t.setAlign('center').setWordWrapWidth(q.w - 8);
@@ -476,11 +486,14 @@ export class UIScene extends Phaser.Scene {
       this.backupR = L.status;
       this.backupG = this.add.graphics(); c.add(this.backupG);
       this.backupT = this.txt(L.status.x + 6, L.status.y + L.status.h / 2, '', 11, '#ffffff', true, [0, 0.5]).setFontSize(11).setWordWrapWidth(L.status.w - 12); c.add(this.backupT);
+      this.stripZone(c, L.status.x, L.status.y, L.status.w, L.status.h);
       this.patrolBtns = {
         backup: at(L.backup, backupFace(this.world.backup), 12, () => this.patrolBackup()),
         lights: at(L.lights, 'LIGHTS\nOFF', 12, () => this.patrolToggle('lights')),
         siren: at(L.siren, 'SIREN\nOFF', 12, () => this.patrolToggle('siren')),
-        more: at(L.more, 'MOVES\n•••', 12, () => { sfx.click(); this.patrolOpen = !this.patrolOpen; }),
+        more: at(L.more, 'MOVES\n•••', 12, () => { sfx.click(); if (this.shipOpen) this.shipOpen = false; else this.patrolOpen = !this.patrolOpen; }),
+        check: at(L.check, 'Ship ahead', 13, () => { this.patrolOpen = false; if (openStop(this.world.stop)) this.checkShip(); else this.openShip(); }),
+        ship: Object.fromEntries(SHIP_CHOICES.map((k) => [k, at(S[k], k === 'nearest' ? 'Nearest place' : k === 'follow' ? 'Follow me' : k === 'check' ? 'Check plate' : k === 'next' ? 'Next ship' : 'No other\nplace', 12, () => this.shipChoice(k))])),
         moves: Object.fromEntries(PATROL_MOVES.map((m, i) => [m, at(L.moves[i], MOVE_LABEL[m], 13, () => { this.patrolOpen = false; this.patrol({ k: 'move', m }); })])),
       };
       c.setVisible(false); this.root.add(c);
@@ -503,10 +516,16 @@ export class UIScene extends Phaser.Scene {
       const b = fit(this.btn(bx, by, bw, rowH, `${MOVE_LABEL[m]}  ${MOVE_KEY[m]}`, 12, () => this.patrol({ k: 'move', m })), 12);
       this.patrolBtns.moves[m] = b; c.add(b.c);
     });
-    const by = y + 3 * (rowH + gap);
+    const cy = y + 3 * (rowH + gap), by = cy + rowH + gap;
+    this.patrolBtns.check = fit(this.btn(cx(0), cy + rowH / 2, half, rowH, '', 12, () => this.checkShip()), 12); c.add(this.patrolBtns.check.c);
+    this.patrolBtns.stop = fit(this.btn(cx(1), cy + rowH / 2, half, rowH, '', 12, () => this.stopPress()), 12); c.add(this.patrolBtns.stop.c);
+    // the choices for a stop open over the manoeuvres
+    const labels: [ShipChoice, string][] = [['nearest', `Nearest  ${STOP_KEY.toUpperCase()}`], ['follow', `Follow me  ${FOLLOW_KEY.toUpperCase()}`], ['place0', ''], ['place1', ''], ['place2', ''], ['next', `Next ship  ${NEXT_SHIP_KEY.toUpperCase()}`]];
+    this.patrolBtns.ship = Object.fromEntries(labels.map(([k, l], i) => { const b = fit(this.btn(cx(i % 2), y + Math.floor(i / 2) * (rowH + gap) + rowH / 2, half, rowH, l, 12, () => this.shipChoice(k), 0x1d3a5c, CYAN), 12); c.add(b.c); return [k, b]; }));
     this.patrolBtns.backup = fit(this.btn(x0 + pw / 2, by + rowH / 2, pw - pad * 2, rowH, '', 13, () => this.patrolBackup()), 13); c.add(this.patrolBtns.backup.c);
     this.backupG = null;
     this.backupT = this.txt(x0 + pw / 2, by + rowH + lineH / 2, '', 12, '#ffffff', true, [0.5, 0.5]).setFontSize(Math.round(12 * pu)).setAlign('center').setWordWrapWidth(pw - pad * 2); c.add(this.backupT);
+    this.stripZone(c, x0 + pad, by + rowH, pw - pad * 2, lineH);
     c.setVisible(false); this.root.add(c);
   }
   private patrolToggle(k: 'lights' | 'siren') { const a = toggle(k, this.world, this.patrolWait, this.time.now); if (a) this.patrol(a); }
@@ -518,6 +537,118 @@ export class UIScene extends Phaser.Scene {
     if (a.k !== 'move') this.patrolWait = { k: a.k, was: a.k === 'lights' ? this.world.beacons : a.k === 'siren' ? this.world.siren : !!this.world.backup, at: this.time.now };
     this.world.patrolControl(a);
   }
+  // ------------------------------------------------------------------ traffic stops (#66)
+  /** the choices for the ship ahead are open: where to order it, and on a phone the plate check */
+  private shipOpen = false;
+  private stopAt = -Infinity; private placesAt = -Infinity; private placesFor = -1;
+  private openShip() { sfx.click(); this.patrolOpen = false; this.shipOpen = true; this.placesFor = -1; this.askPlaces(); }
+  /** where the ship ahead could stop: asked when the choices open, for another ship, and again as it drives on */
+  private askPlaces() {
+    const v = this.shipOpen ? this.world.checkTarget : null, now = performance.now();
+    if (!v || (v.id === this.placesFor && now - this.placesAt < 3000) || now - this.placesAt < 400) return;
+    this.placesFor = v.id; this.placesAt = now;
+    this.world.stopControl({ k: 'stopPlaces', ship: v.id });
+  }
+  /** the stop button and its key: open the choices, or end the stop there is */
+  private stopPress() {
+    if (!openStop(this.world.stop)) { if (this.shipOpen) this.shipOpen = false; else this.openShip(); return; }
+    if (performance.now() - this.stopAt < END_GUARD_MS) return;
+    sfx.click(); this.world.stopControl({ k: 'stopEnd' });
+  }
+  private shipChoice(k: ShipChoice) {
+    const w = this.world, v = w.checkTarget;
+    if (k === 'check') { this.shipOpen = false; this.checkShip(); return; }
+    if (k === 'next') { sfx.click(); if (!w.nextShip()) this.showToast('No other ship ahead', '#ffd27a', 2000); this.askPlaces(); return; }
+    if (!v) { this.showToast('No ship close enough ahead on this road', '#ffd27a', 2500); return; }
+    const place = k.startsWith('place') ? Number(k[5]) : undefined;
+    if (place !== undefined && !(w.stopPlaces?.ship === v.id && w.stopPlaces.places[place])) return;
+    // said here, so that the choices stay open while the officer puts the lights on
+    if (!w.beacons) { this.showToast('Put your lights on first', '#ffb4a0', 2500); return; }
+    sfx.click(); this.shipOpen = false; this.stopAt = performance.now();
+    w.stopControl(place === undefined ? { k: 'stop', ship: v.id, dir: k as 'nearest' | 'follow' } : { k: 'stop', ship: v.id, dir: 'place', place });
+  }
+  /** the keys of a stop; true when the key was one of them */
+  private shipKey(k: string, repeat: boolean): boolean {
+    const p = (PLACE_KEYS as readonly string[]).indexOf(k), open = this.shipOpen;
+    if (k !== STOP_KEY && k !== NEXT_SHIP_KEY && !(open && (k === FOLLOW_KEY || k === 'escape' || p >= 0))) return false;
+    if (repeat) return true;
+    if (k === NEXT_SHIP_KEY) this.shipChoice('next');
+    else if (k === 'escape') this.shipOpen = false;
+    else if (k === FOLLOW_KEY) this.shipChoice('follow');
+    else if (p >= 0) this.shipChoice(`place${p}` as ShipChoice);
+    else if (open) this.shipChoice('nearest');
+    else this.stopPress();
+    return true;
+  }
+  private stopC: Phaser.GameObjects.Container | null = null; private stopState = '';
+  /** the guidance card, over the sat-nav banner while there is a stop to show, for the officer and the driver alike */
+  private drawStop() {
+    const v = G.mode === 'drive' ? this.world.stop : null, card = v && stopCard(v), key = card ? JSON.stringify(card) : '';
+    if (this.last.stop === key && (!key || this.stopC?.active)) return;
+    const was = this.stopState, now = v ? `${v.id}:${v.state}` : '';
+    if (now && now !== was) { if (v!.role === 'driver' && v!.state === 'ordered') sfx.warn(); else sfx.click(); }
+    this.last.stop = key; this.stopState = now;
+    this.stopC?.destroy(true); this.stopC = null;
+    if (!card) return;
+    const W = this.scale.width, H = this.scale.height, b = this.banner, c = this.stopC = this.add.container(0, 0), size = Math.max(11, Math.round(13 * this.bu));
+    const t = [card.title, ...card.lines, card.clock].map((s, i, all) => this.txt(0, 0, s, 13, i === 0 ? '#ffffff' : i === all.length - 1 ? '#ffe27a' : '#cfe6ff', i === 0 || i === all.length - 1).setFontSize(i === 0 ? size + 3 : size).setLineSpacing(1)).filter((x) => x.text || (x.destroy(), false));
+    const height = (w: number) => t.reduce((h, x) => h + x.setWordWrapWidth(w).height + 3, -3);
+    const l = stopCardLayout(W, H, b, height, !!card.button), g = this.add.graphics();
+    g.fillStyle(PANEL, 1); g.fillRoundedRect(l.box.x, l.box.y, l.box.w, l.box.h, 12);
+    g.lineStyle(3, card.tone, 1); g.strokeRoundedRect(l.box.x, l.box.y, l.box.w, l.box.h, 12);
+    c.add(g);
+    let y = l.text.y;
+    for (const x of t) { x.setPosition(l.text.x, y); y += x.height + 3; c.add(x); }
+    if (l.button) { const q = l.button, e = this.btn(q.x + q.w / 2, q.y + q.h / 2, q.w, q.h, card.button!, 12, () => this.stopPress(), 0x5a1f28, 0xff6b6b); e.t.setFontSize(12).setAlign('center'); c.add(e.c); }
+    this.root.add(c);
+  }
+
+  // ------------------------------------------------------------------ registration checks and sightings (#65)
+  /** when the last check was asked (browser time): the authority takes one every two seconds */
+  private checkAt = -Infinity;
+  private checkWait() { return performance.now() - this.checkAt < LOOKUP.everyMs + 200; }
+  private checkShip() {
+    if (this.checkWait()) return;
+    const w = this.world, v = w.checkTarget;
+    sfx.click();
+    if (!v) { this.showToast('No ship close enough ahead on this road', '#ffd27a', 2500); return; }
+    if (!w.checkable) { this.showToast(`Only cargo ships have a registration to check: this is a ${shipName(v)}`, '#ffd27a', 3000); return; }
+    this.checkAt = performance.now();
+    this.world.intelControl({ k: 'lookup', ship: v.id });
+  }
+  /** the map, on the last answer while it shows, or else on the sightings */
+  private openIntel() {
+    const w = this.world, strip = this.strip();
+    if (strip?.open === 'ship') { this.openShip(); return; }
+    if (this.modal || !w.openSectorMap()) return;
+    if (strip?.open === 'answer') w.sectorMap?.intel.compare(); else if (strip) w.sectorMap?.intel.show(strip.open as number); else w.sectorMap?.intel.next();
+  }
+  private sightingsSeen = new Set<number>(); private news: { id: number; at: number } | null = null;
+  /** what stands in the status line's place for a moment: the answer to a check, or a new sighting; tapped, it opens on the map */
+  private strip(): { ways: string[]; open: 'answer' | 'ship' | number; tone: number } | null {
+    const w = this.world, now = performance.now(), list = (w.onPatrol && w.mp?.intel?.sightings) || [];
+    if (!w.onPatrol) { this.sightingsSeen.clear(); this.news = null; return null; }
+    for (const s of list) if (!this.sightingsSeen.has(s.id)) { this.sightingsSeen.add(s.id); if (!this.news || s.id > this.news.id) this.news = { id: s.id, at: now }; }
+    const more = this.patrolBtns.more ? ' ▸' : `  (${INTEL_KEY.toUpperCase()})`;
+    if (w.checked && now - w.checked.at < ANSWER_MS) { const a = answerLines(w.checked.reg, list); return { ways: a.ship.map((x) => `${x}\n${a.fit}${more}`), open: 'answer', tone: 0xffffff }; }
+    const s = this.news && now - this.news.at < NEWS_MS ? list.find((x) => x.id === this.news!.id) : null;
+    if (!s) {
+      // on a phone, with nothing else to say there: the ship ahead, a tap away from its choices
+      const v = this.patrolBtns.more && !w.backup && !openStop(w.stop) && !this.shipOpen ? w.checkTarget : null;
+      return v ? { ways: [`Ship ahead: ${shipName(v)} ▸\nCheck it or order a stop`], open: 'ship', tone: EDGE } : null;
+    }
+    const d = { ...s.desc, trailers: null };
+    return { ways: [`New sighting ${s.id}${more}\n${descText(d)}`, `New sighting ${s.id}${more}\n${descText({ ...d, colour: null })}`], open: s.id, tone: 0xffc23c };
+  }
+  private stripZ: Phaser.GameObjects.Zone | null = null;
+  /** the status line's press area, a finger high; live only while it has something to open */
+  private stripZone(c: Phaser.GameObjects.Container, x: number, y: number, w: number, h: number) {
+    const zh = Math.max(TOUCH_MIN, h);
+    const z = this.stripZ = this.add.zone(x, y - (zh - h) / 2, w, zh).setOrigin(0).setInteractive();
+    z.on('pointerdown', (_p: unknown, _x: unknown, _y: unknown, ev: Phaser.Types.Input.EventData) => { ev?.stopPropagation?.(); this.openIntel(); });
+    z.input!.enabled = false; c.add(z);
+  }
+
   /** the patrol panel follows the duty and the authority's lights and siren */
   private updatePatrol() {
     const w = this.world, on = w.onPatrol, lit = on && w.beacons, siren = on && w.siren, rec = on ? w.backup : null;
@@ -529,12 +660,17 @@ export class UIScene extends Phaser.Scene {
       this.patrolSeen = seen;
     }
     // the manoeuvres close with the shift, and in an accident, where the camera brings the car up the screen
-    if (!on || w.player.state === 'crashed') this.patrolOpen = false;
-    const key = `${on}:${lit}:${siren}:${wait}:${this.patrolOpen}:${rec?.state}:${backupLine(rec)}`;
+    if (!on || w.player.state === 'crashed') this.patrolOpen = this.shipOpen = false;
+    if (openStop(w.stop)) this.shipOpen = false;
+    this.askPlaces();
+    const strip = this.strip(), check = !on ? '' : this.checkWait() ? 'wait' : w.checkable ? 'ready' : w.checkTarget ? 'other' : 'none';
+    const ends = on && openStop(w.stop) ? (w.stop!.state === 'stopped' ? 'Release' : 'Cancel stop') : '';
+    const places = this.shipOpen && w.stopPlaces && w.stopPlaces.ship === w.checkTarget?.id ? w.stopPlaces.places : [];
+    const key = `${on}:${lit}:${siren}:${wait}:${this.patrolOpen}:${rec?.state}:${backupLine(rec)}:${strip?.ways[0]}:${check}:${ends}:${this.shipOpen}:${places.map(placeFace).join()}`;
     if (this.last.patrol === key) return;
     this.last.patrol = key;
     this.patrolC.setVisible(on);
-    if (this.patrolOpen) this.root.bringToTop(this.patrolC); // over a hint, while open
+    if (this.patrolOpen || this.shipOpen) this.root.bringToTop(this.patrolC); // over a hint, while open
     if (!on) return;
     this.patrolT.setText(patrolStatus(lit, siren)).setColor(lit ? '#9fe9ff' : '#bcd2ff');
     const { lights, siren: sb, more, moves } = this.patrolBtns;
@@ -546,28 +682,48 @@ export class UIScene extends Phaser.Scene {
     sb!.draw(siren ? 0xb8282f : 0x1c2a52, siren ? 0xffffff : EDGE);
     for (const m of PATROL_MOVES) {
       const b = moves[m]!, dim = moveDimmed(m, lit);
-      if (more) b.c.setVisible(this.patrolOpen);
+      b.c.setVisible(more ? this.patrolOpen : !this.shipOpen);
       b.draw(dim ? 0x161c30 : 0x1c2a52, dim ? 0x2a3456 : EDGE);
       b.t.setColor(dim ? '#8fa6d8' : '#ffffff');
     }
-    this.drawBackup(rec, wait === 'backup', !!more);
-    more?.t.setText(this.patrolOpen ? 'MOVES\n✕' : 'MOVES\n•••');
-    more?.draw(this.patrolOpen ? 0x1d3a5c : 0x1c2a52, this.patrolOpen ? CYAN : EDGE);
+    this.drawBackup(rec, wait === 'backup', !!more, strip);
+    const cb = this.patrolBtns.check!, ready = check === 'ready';
+    const lamp = (b: Btn, live: boolean) => { b.t.setColor(live ? '#ffffff' : '#8fa6d8'); b.draw(live ? 0x1c2a52 : 0x161c30, live ? 0xffffff : 0x2a3456); };
+    cb.t.setText(more ? (ends ? 'Check plate' : 'Ship ahead') : `${check === 'wait' ? 'Checking …' : 'Check plate'}  ${CHECK_KEY.toUpperCase()}`);
+    lamp(cb, more ? check !== 'none' : ready);
+    if (more) cb.c.setVisible(this.patrolOpen);
+    const stop = this.patrolBtns.stop, ahead = !!w.checkTarget;
+    if (stop) { stop.t.setText(`${ends || (this.shipOpen ? 'Close' : 'Order a stop')}  ${ends || !this.shipOpen ? STOP_KEY.toUpperCase() : 'Esc'}`); lamp(stop, !!ends || ahead || this.shipOpen); }
+    for (const k of SHIP_CHOICES) {
+      const b = this.patrolBtns.ship?.[k];
+      if (!b) continue;
+      b.c.setVisible(this.shipOpen);
+      const i = k.startsWith('place') ? Number(k[5]) : -1;
+      if (i >= 0) b.t.setText(`${placeFace(places[i])}${more || !places[i] ? '' : `  ${PLACE_KEYS[i].toUpperCase()}`}`);
+      lamp(b, i >= 0 ? !!places[i] : k === 'check' ? ready : ahead);
+    }
+    const opened = this.patrolOpen || this.shipOpen;
+    more?.t.setText(opened ? 'CLOSE\n✕' : 'MOVES\n•••');
+    more?.draw(opened ? 0x1d3a5c : 0x1c2a52, opened ? CYAN : EDGE);
   }
 
   /** the backup button says what it will do now, and the line under it (on a phone, under the job card) where the call is */
-  private drawBackup(rec: WorldScene['backup'], waiting: boolean, phone: boolean) {
-    const b = this.patrolBtns.backup!, line = backupLine(rec), tone = rec ? BACKUP_TONE[rec.state] : EDGE;
+  private drawBackup(rec: WorldScene['backup'], waiting: boolean, phone: boolean, strip: ReturnType<UIScene['strip']>) {
+    const b = this.patrolBtns.backup!, line = strip?.ways[0] ?? backupLine(rec), tone = rec ? BACKUP_TONE[rec.state] : EDGE;
     b.t.setText(phone ? (waiting ? 'BACKUP\n…' : backupFace(rec)) : `${waiting ? 'Backup …' : backupButton(rec).label}  ${BACKUP_KEY.toUpperCase()}`);
     if (phone) for (let px = 12; px >= 9; px--) { b.t.setFontSize(px); if (b.t.width <= b.w - 6) break; }
     b.draw(rec ? 0x1d3a5c : 0x1c2a52, tone);
-    this.backupT.setText(line);
+    const size = phone ? 11 : Math.round(12 * this.patrolU), t = this.backupT, room = this.stripZ!.width - (phone ? 12 : 0);
+    t.setWordWrapWidth(strip ? 0 : room).setFontSize(size).setText(line);
+    // two lines, said shorter and then printed smaller until they fit
+    if (strip) for (let px = size, i = 0; t.width > room && (i < strip.ways.length - 1 || px > 9);) { if (i < strip.ways.length - 1) t.setText(strip.ways[++i]); else t.setFontSize(--px); }
+    this.stripZ!.input!.enabled = !!strip && !(phone && (this.patrolOpen || this.shipOpen));
     const g = this.backupG, r = this.backupR;
     if (!g) return;
-    g.clear(); this.backupT.setVisible(!!line && !this.patrolOpen);
-    if (!line || this.patrolOpen) return;
+    g.clear(); this.backupT.setVisible(!!line && !this.patrolOpen && !this.shipOpen);
+    if (!line || this.patrolOpen || this.shipOpen) return;
     g.fillStyle(PANEL, 0.94); g.fillRoundedRect(r.x, r.y, r.w, r.h, 8);
-    g.lineStyle(2, tone, 1); g.strokeRoundedRect(r.x, r.y, r.w, r.h, 8);
+    g.lineStyle(2, strip?.tone ?? tone, 1); g.strokeRoundedRect(r.x, r.y, r.w, r.h, 8);
   }
 
   /** the radio panel grows downwards while a caption is showing */
@@ -651,13 +807,14 @@ export class UIScene extends Phaser.Scene {
   private showToast(msg: string, color = '#ffffff', dur = 3200) {
     if (!this.toastT) return;
     const u = this.u;
-    this.toastT.setText(msg).setColor(color);
-    const w = this.toastT.width + 40 * u, h = 40 * u;
+    // a message wider than the screen goes on to a second line
+    this.toastT.setWordWrapWidth(this.scale.width - 40 * u - 16).setAlign('center').setText(msg).setColor(color);
+    const w = this.toastT.width + 40 * u, h = Math.max(40 * u, this.toastT.height + 16 * u);
     this.toastG.clear();
     this.toastG.fillStyle(0x0b1230, 0.92); this.toastG.fillRoundedRect(-w / 2, -h / 2, w, h, 20 * u);
     this.toastG.lineStyle(2 * u, CYAN, 0.8); this.toastG.strokeRoundedRect(-w / 2, -h / 2, w, h, 20 * u);
     this.toastBox.setVisible(true).setAlpha(1);
-    this.toastBox.y = (G.job ? 30 : 30) * u + 0 * h;
+    this.toastBox.y = 10 * u + h / 2;
     this.toastBox.x = this.scale.width / 2;
     this.toastTimer = dur / 1000; this.toastAt = this.time.now;
   }
@@ -831,6 +988,7 @@ export class UIScene extends Phaser.Scene {
     // between an upright phone's controls there is only room for it on two lines (#97)
     set('sp', uprightPhone(this.scale.width, this.scale.height) ? sp.replace(' · ', '\n') : sp, this.speedT);
     this.updatePatrol();
+    this.drawStop();
     // mute
     const mk = G.muted ? 'm' : 'u';
     if (this.last.mute !== mk) { this.last.mute = mk; this.muteBtn.t.setText(G.muted ? '✕' : '♪'); }
