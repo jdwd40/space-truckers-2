@@ -23,6 +23,7 @@ import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type R
 import { STATION_R } from './sim/dock';
 import { mpSession, createClient } from './multiplayer/session';
 import type { NetClient } from './multiplayer/client';
+import { PATROL_LAMP, patrolLampLit, roofLamp, sirenLevel, type PatrolMove } from './sim/patrol';
 
 // the rules behind these moved to the simulation; the names stay for the code that imports them from here
 export { STATION_R } from './sim/dock';
@@ -657,6 +658,18 @@ export class WorldScene extends Phaser.Scene {
     else this.mp.control({ k: 'leaveHQ' });
     this.drainEvents();
   }
+  /**
+   * On a police shift, in a department car, on the road (#61): the officer-only controls apply. Online only, as shifts are.
+   * The lights and siren read here are the authority's confirmed state (the client copies them from its own record).
+   */
+  get onPatrol(): boolean { return !!this.mp && !!this.driver.duty && this.driver.veh.livery === 'patrol' && G.mode === 'drive'; }
+  get beacons(): boolean { return this.driver.veh.beacons; }
+  get siren(): boolean { return this.driver.veh.siren; }
+  /** ask the authority to switch the lights or siren, or for a patrol manoeuvre: it answers with the new state or a refusal */
+  patrolControl(a: { k: 'lights'; on: boolean } | { k: 'siren'; on: boolean } | { k: 'move'; m: PatrolMove }) {
+    if (!this.onPatrol || !this.mp) return;
+    this.mp.control(a); this.drainEvents();
+  }
   chooseBay(sv: Services, bay: boolean) { this.driver.chooseBay(sv, bay); this.drainEvents(); }
   openFirstBoard() {
     if (this.mp) { const board = this.mp.start(), desk = this.mp.heldDesk(); if (board) this.handle(board); if (desk) this.handle(desk); this.drainEvents(); return; }
@@ -743,7 +756,7 @@ export class WorldScene extends Phaser.Scene {
     // a frame in a shared drive covers the wall-clock time it took, however slow, or the page would fall behind the world
     const dt = this.mp ? this.mp.frameDt() : Math.min(0.05, dms / 1000);
     // a shared world never pauses: behind the pause menu or the sector map the rig drives on, and the page keeps up
-    if (G.paused) { if (this.mp) this.advance(dt); return; }
+    if (G.paused) { sfx.patrolSiren(0); if (this.mp) this.advance(dt); return; }
     this.blink += dt;
     this.upcomingT -= dt;
     const p = this.player;
@@ -781,6 +794,8 @@ export class WorldScene extends Phaser.Scene {
     this.updateMap(dt);
     sfx.engine(p.v, p.braking);
     sfx.tick(dt, p.sig !== 0 && G.mode === 'drive');
+    // patrol sirens the authority has switched on: the officer's own, and other officers' within earshot (#61)
+    sfx.patrolSiren(G.mode === 'drive' ? sirenLevel(p, this.traffic.vs) : 0);
   }
 
   private updateCamera(dt: number) {
@@ -941,11 +956,28 @@ export class WorldScene extends Phaser.Scene {
         gl.dot(fx + fnx * hw * sd, fy + fny * hw * sd, 2.6, 0xffa51f, v.alpha); gl.dot(rx + nx * hw * sd, ry + ny * hw * sd, 2.6, 0xffa51f, v.alpha);
         gl.soft(fx + fnx * hw * sd, fy + fny * hw * sd, 8, 0xffa51f, 0.35 * v.alpha); gl.soft(rx + nx * hw * sd, ry + ny * hw * sd, 8, 0xffa51f, 0.35 * v.alpha);
       }
-      if (v.type === 'police') {
+      // the roof lamp: a patrol AI ship's always, an officer's car's while its emergency lights are on (#61)
+      const lamp = roofLamp(v);
+      if (lamp?.kind === 'police' && v.type !== 'police') {
+        // an officer's car: a red and a blue lamp side by side on the roof, flashing in turn, each throwing its colour
+        // onto the road; brighter and wider with the siren (never faster: `PATROL_LAMP_SWITCH_HZ`), and plain to see at driving zoom
+        const b = patrolLampLit(this.clk, v.id), off = hw * 0.6;
+        const glow = lamp.strong ? PATROL_LAMP.sirenGlow : PATROL_LAMP.glow;
+        for (const side of [-1, 1]) {
+          const on = (side > 0 ? 1 : 0) === b, col = side < 0 ? 0xff1a2e : 0x2a66ff;
+          const lx = c0.x + fnx * off * side, ly = c0.y + fny * off * side;
+          // the colour thrown on the road, out to the lamp's own side; the lamp that is off keeps a faint wash
+          const gx = lx + fnx * glow * 0.45 * side, gy = ly + fny * glow * 0.45 * side;
+          gl.soft(gx, gy, glow, col, (on ? (lamp.strong ? 1 : 0.85) : 0.18) * v.alpha);
+          if (on) { gl.soft(gx, gy, glow * 0.6, col, 0.9 * v.alpha); gl.soft(lx, ly, glow * 0.3, 0xffffff, 0.55 * v.alpha); }
+          gl.dot(lx, ly, PATROL_LAMP.r, on ? col : 0x1a1f33, (on ? 1 : 0.85) * v.alpha);
+          if (on) gl.dot(lx, ly, PATROL_LAMP.r * 0.5, 0xffffff, 0.95 * v.alpha);
+        }
+      } else if (lamp?.kind === 'police') {
         const b = Math.floor(this.clk * 5 + v.id) % 2;
         gl.dot(c0.x, c0.y, v.siren ? 5 : 6, b ? 0xff3344 : 0x3366ff, v.siren ? 0.9 : 0.45);
         if (v.siren) gl.soft(c0.x, c0.y, 18, b ? 0xff3344 : 0x3366ff, 0.35);
-      } else if (v.siren || v.type === 'tow') {
+      } else if (lamp) {
         if (blinkOn) { gl.dot(c0.x, c0.y, 4, 0xffb020, 0.85); gl.soft(c0.x, c0.y, 14, 0xffb020, 0.3); }
       }
       if (v.hazard && blinkOn) {

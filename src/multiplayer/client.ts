@@ -16,6 +16,7 @@
  *
  * Nothing in this module touches Phaser or the browser: the same client runs in Node tests over an in-memory link.
  */
+import { keepsStrip } from '../sim/patrol-rules';
 import { Sim, STEP, type Driver, type DriverState, type SimEvent, type RepairQuote } from '../sim/sim';
 import type { Job } from '../sim/rules';
 import type { Seg, Station } from '../network';
@@ -239,6 +240,7 @@ export class NetClient {
     const d = this.driver, p = d.veh, seg = p.seg;
     if (seg.kind !== 'motorway' || p.pend !== null || (p.lane < seg.lanes && p.lane >= 0) || Math.abs(p.lat - p.targetLat()) >= 2) return;
     if (d.pstate !== 'drive' && d.pstate !== 'docking') return;
+    if (keepsStrip(p)) return; // a patrol car holding a reserved strip (#61)
     const side = p.lane < 0 ? -1 : 1, z = seg.auxAt(p.s, side);
     if (z && (z.type === 'exit' || z.type === 'layby')) return;
     this.sim.traffic.ask(p, side > 0 ? seg.lanes - 1 : 0, true);
@@ -274,6 +276,8 @@ export class NetClient {
             // only while the authority still has the rig at a board: a choice refused because an earlier one went through
             // (a late board clicked while already driving) must never bring the board back over the road (#57)
             if ((was?.a.k === 'accept' || was?.a.k === 'toHQ') && this.lastBoard && this.authorityMode === 'board' && !this.choosing()) { this.driver.st.mode = 'board'; this.driver.events.push(this.lastBoard); }
+            // a patrol control the authority refused (#61): say why; the lights and siren keep showing its state
+            if (was?.a.k === 'lights' || was?.a.k === 'siren' || was?.a.k === 'move') this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 3500 });
             // a shift the desk would not start or end: say why, and show the desk again (#60)
             if (was?.a.k === 'duty' || was?.a.k === 'leaveHQ') {
               this.driver.events.push({ kind: 'toast', msg: msg.why, color: '#ffb4a0', dur: 4000 });
@@ -389,6 +393,10 @@ export class NetClient {
     p.aMax = me.aMax; p.bComf = me.bComf; p.maxBrake = me.maxBrake;
     const state = VSTATES[me.state] ?? 'drive';
     p.state = state; p.hazard = !!(me.flags & FLAG.hazard); p.smoke = !!(me.flags & FLAG.smoke);
+    // a patrol car's lights and siren are the authority's to switch (#61): shown as it says
+    p.beacons = !!(me.flags & FLAG.beacons); p.siren = !!(me.flags & FLAG.siren);
+    // on a reserved strip or against the traffic by the authority's leave: the mirror must not merge it back
+    if (this.driver.duty || p.emergency) p.emergency = !!(me.flags & FLAG.emergency);
     if (state === 'crashed') { p.pend = null; }
     const held = this.routeHeld && this.routeHeld.routeV <= me.routeV ? this.routeHeld : null;
     if (held) {
@@ -416,6 +424,9 @@ export class NetClient {
       return;
     }
     if (seg !== h.seg) {
+      // a patrol car the authority has turned round where it stood (#61) is on the carriageway opposite, at the same
+      // place on the ground: taken at once, and not a correction
+      if (this.sim.traffic.opposite(h.seg).includes(seg)) { this.hardSnap(me, ta, null); return; }
       this.segMis += dT;
       if (this.segMis > 0.4) this.hardSnap(me, ta, 'road');
       return;
@@ -541,7 +552,7 @@ export class NetClient {
       v.latVel = same && dt > 0 ? (lat - v.lat) / dt : 0;
       v.seg = seg; v.s = s; v.lat = lat; v.v = L.v; v.lane = L.lane; v.pend = L.pend === NO_PEND ? null : L.pend; v.sig = L.sig;
       v.braking = !!(L.flags & FLAG.braking); v.hazard = !!(L.flags & FLAG.hazard); v.siren = !!(L.flags & FLAG.siren);
-      v.smoke = !!(L.flags & FLAG.smoke); v.emergency = !!(L.flags & FLAG.emergency);
+      v.smoke = !!(L.flags & FLAG.smoke); v.emergency = !!(L.flags & FLAG.emergency); v.beacons = !!(L.flags & FLAG.beacons);
       v.state = VSTATES[L.state] ?? 'drive'; v.alpha = L.alpha; v.crashAng = L.crashAng;
       v.dead = false;
       const pose = seg.path.at(s, lat);

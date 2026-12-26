@@ -17,8 +17,9 @@ import { Freight, FREIGHT } from '../freight';
 import { HAUL, Hauliers } from '../hauliers';
 import { rankOf, type Job } from '../sim/rules';
 import { fleetFor, fleetVehicle, lockedReason, rankName, type OfficerStanding } from '../sim/fleet';
+import { needsLights } from '../sim/patrol';
 import type { Seg } from '../network';
-import type { Veh } from '../traffic';
+import { isAcross, type Veh } from '../traffic';
 import type { Incident } from '../incidents';
 import { INTEREST, selectInterest } from './interest';
 import {
@@ -320,6 +321,9 @@ export class Authority {
     seat.rev++;
   }
 
+  /** the room a rig put back against the traffic keeps from any ship on its strip */
+  static readonly ROOM = 20;
+
   /** put a held rig back on the road for its returning driver, standing, clear of any ship at its place */
   private release(seat: Seat) {
     const d = seat.driver, p = d.veh;
@@ -327,6 +331,29 @@ export class Authority {
     if (d.pstate === 'docked' && d.station) { this.clearOfRigs(p, d.station.dep); return; }
     // standing at the HQ desk: it stays at the desk (#60)
     if (d.pstate === 'hq') return;
+    // against the traffic (#61) the car is on the opposite carriageway's ground: look at the space it really takes up
+    // there, and if a ship now stands in it, put the car back along its strip, the way it came, to the first clear place
+    if (isAcross(p)) {
+      const tr = this.sim.traffic, B = p.seg;
+      const free = (s: number) => {
+        const at = B.path.at(s, p.lat), q = tr.acrossAt(B, at.x, at.y);
+        if (!q) return false;
+        // the car covers q.s .. q.s + its length of that carriageway, with room to spare at either end
+        return !q.seg.veh.some((o) => {
+          if (o === p || o.dead) return false;
+          const [b0, b1] = tr.spanOf(o, true);
+          return q.lat - p.w / 2 < b1 && q.lat + p.w / 2 > b0 && o.s > q.s - Authority.ROOM && o.s - o.totLen < q.s + p.totLen + Authority.ROOM;
+        });
+      };
+      if (free(p.s)) return;
+      for (let back = 4; back <= 400 && p.s - back > p.totLen; back += 4) {
+        if (!free(p.s - back)) continue;
+        p.s -= back; p.prevSeg = B; p.prevS = p.s; p.enterS = p.s; p.resetTrail();
+        seat.epoch++;
+        return;
+      }
+      return;
+    }
     const clear = (seg: Seg, s: number, lane: number) => !seg.veh.some((o) => o !== p && !o.dead && o.lane === lane && s > o.s - o.totLen - 40 && s - p.totLen < o.s + 40);
     if (clear(p.seg, p.s, p.lane)) return;
     for (let ahead = 0; ahead <= 6; ahead++) for (let lane = p.seg.lanes - 1; lane >= 0; lane--) {
@@ -559,6 +586,27 @@ export class Authority {
       }
       case 'policy': if (st.mode !== 'drive' || !st.job) why = 'no contract to route'; else if (!d.setRoutePolicy(a.p)) why = 'unknown route policy'; break;
       case 'unpolicy': if (d.routePolicy === null) why = 'no route policy chosen'; else d.setRoutePolicy(null); break;
+      // officer-only controls (#61): who may is checked here, what the road allows by the gameplay layer's rules
+      case 'lights':
+        why = this.patrolBlocker(seat) ?? (a.on === p.beacons ? `the lights are already ${a.on ? 'on' : 'off'}` : null);
+        if (!why) { p.beacons = a.on; if (!a.on) p.siren = false; }
+        break;
+      case 'siren':
+        why = this.patrolBlocker(seat) ?? (a.on && !p.beacons ? 'turn the lights on first' : a.on === p.siren ? `the siren is already ${a.on ? 'on' : 'off'}` : null);
+        if (!why) p.siren = a.on;
+        break;
+      case 'move': {
+        why = this.patrolBlocker(seat);
+        if (why) break;
+        const rules = this.sim.patrolMoves;
+        if (st.mode !== 'drive' || d.pstate !== 'drive') why = 'not driving';
+        else if (p.state === 'crashed') why = 'not while crashed';
+        else if (needsLights(a.m) && !p.beacons) why = 'turn the lights on first';
+        else if (!rules) why = 'patrol manoeuvres are not available yet';
+        else why = rules.check(d, a.m) || null;
+        if (!why) rules!.apply(d, a.m);
+        break;
+      }
     }
     if (why) { seat.replies.push({ t: 'refused', seq: x.seq, code: 'illegal', why }); seat.refusals++; }
     seat.acked = Math.max(seat.acked, x.seq);
@@ -615,6 +663,17 @@ export class Authority {
       else { const locked = lockedReason(v, seat.officer); if (locked) why.push(`${v.name} is locked: ${locked}`); }
     }
     return why;
+  }
+  /**
+   * Why `seat` may not use an officer-only control (#61): only an officer on duty, in the department vehicle issued at
+   * HQ, on the road. Null when they may.
+   */
+  private patrolBlocker(seat: Seat): string | null {
+    const d = seat.driver;
+    if (!d.duty) return 'only an officer on duty can use police controls';
+    if (!fleetVehicle(d.duty.vehicle) || d.veh.livery !== 'patrol') return 'not in a department vehicle';
+    if (d.held) return 'the patrol car is not on the road';
+    return null;
   }
   /** why the shift under way cannot end here now: empty when it can */
   private endBlockers(seat: Seat): string[] {
@@ -683,12 +742,28 @@ export class Authority {
     return {
       key, name: seat.name, rev: seat.rev, connected: seat.connected, graceUntil: seat.graceUntil, contractId: seat.contractId,
       pstate: d.pstate, station: d.station?.id ?? null,
-      place: { seg: this.segOf(p), s: p.s, lane: p.lane, lat: p.lat },
+      place: this.placeOf(p),
       st: JSON.parse(JSON.stringify(d.st)) as DriverState,
       waypoint: d.waypoint ? [d.waypoint.x, d.waypoint.y] : null,
       odo: seat.odo, epoch: seat.epoch,
       duty: d.duty ? { ...d.duty } : null, hqDone: d.hqDone,
     };
+  }
+
+  /**
+   * Where a rig is, to keep. A patrol car against the traffic (#61) is kept as standing on its own carriageway, on
+   * the ground it takes up (turned within its length), in the strip it is on: a restart puts it back there facing the
+   * traffic, never on the carriageway it was only indexed on.
+   */
+  private placeOf(p: Veh): SeatState['place'] {
+    if (isAcross(p)) {
+      const at = p.seg.path.at(p.s - p.totLen, p.lat), q = this.sim.traffic.acrossAt(p.seg, at.x, at.y);
+      if (q) {
+        const lane = Math.max(-1, Math.min(q.seg.lanes, Math.round(q.lat / q.seg.laneW + (q.seg.lanes - 1) / 2)));
+        return { seg: this.sim.net.segs.indexOf(q.seg), s: q.s, lane, lat: q.seg.laneLat(lane) };
+      }
+    }
+    return { seg: this.segOf(p), s: p.s, lane: p.lane, lat: p.lat };
   }
 
   /** the world apart from its seats */
@@ -753,6 +828,10 @@ export class Authority {
         if (seg) {
           const p = d.veh;
           p.seg = seg; p.s = Math.max(0, Math.min(seg.len, ss.place.s)); p.lane = Math.max(0, Math.min(seg.lanes - 1, ss.place.lane));
+          // a patrol car kept on a reserved strip (#61) comes back on it; with its lights off it then rejoins by itself
+          const strip = Math.round(ss.place.lane), kind = seg.stripAt(strip);
+          // (a slip lane or lay-by at that position is not a strip: there the car comes back in the running lane, as any rig)
+          if (d.duty && (kind === 'shoulder' || kind === 'emergency') && !seg.auxAt(p.s, strip < 0 ? -1 : 1)) { p.lane = strip; p.emergency = true; }
           p.lat = seg.laneLat(p.lane); p.pend = null; p.prevSeg = seg; p.prevS = p.s; p.enterS = p.s; p.resetTrail();
         }
         d.pstate = 'drive'; d.station = null;
@@ -800,7 +879,7 @@ export class Authority {
 
   private segOf(v: Veh): number { return this.segIndex.get(v.seg)!; }
   private flags(v: Veh): number {
-    return (v.braking ? FLAG.braking : 0) | (v.hazard ? FLAG.hazard : 0) | (v.siren ? FLAG.siren : 0) | (v.smoke ? FLAG.smoke : 0) | (v.emergency ? FLAG.emergency : 0);
+    return (v.braking ? FLAG.braking : 0) | (v.hazard ? FLAG.hazard : 0) | (v.siren ? FLAG.siren : 0) | (v.smoke ? FLAG.smoke : 0) | (v.emergency ? FLAG.emergency : 0) | (v.beacons ? FLAG.beacons : 0);
   }
 
   welcome(seat: Seat): Welcome {
