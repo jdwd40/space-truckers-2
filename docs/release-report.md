@@ -1,4 +1,4 @@
-# Highway Patrol expansion: release report (draft)
+# Highway Patrol expansion: release report
 
 > Most acceptance runs were **not** made on the final build. Each line says what was run, on which revision, and what was not.
 
@@ -102,7 +102,6 @@ Recorded during development and not known to be fixed. Each needs a check on the
 | The "8 together" load run had 19 hard corrections (a player's ship jumping) and 20 refused requests, against 5 or fewer and at most 1 in the other runs | low | review of #128 |
 | After the immobiliser, a driver who keeps steering away can still resist being brought to the edge | low | review of #137 |
 | After the immobiliser, where the lane beside is coned off, its message repeats every second | low | review of #137 |
-| A promotion the ledger refuses stays in the running world until restart | low | review of #120 |
 | Police can stop in a closed lane behind a wreck and wait out the 90 s limit | low | review of #101 |
 | With every lane shut by wrecks close together, crews can wait out the 90 s | low | review of #108 |
 | Choosing a backup unit can take longer than a 20 ms tick | low | review of #101 |
