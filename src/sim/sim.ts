@@ -5,9 +5,11 @@
  * waypoints); what the presentation should show comes out as `SimEvent`s on each driver, and the rest is read from the
  * driver's fields. The solo game wraps one `Sim` with one driver in `WorldScene`; a headless host adds as many as it likes.
  */
+import type { CallType } from './dispatch';
 import type { StopPlaceView } from './stop';
 import { Network, Seg, Trans, Services, Station, Stop, LW, Route, Layby, Goal, PASS_THROUGH_DWELL, ROUTE_POLICIES, type RouteOption, type RoutePolicy, type PoliceHQ } from '../network';
-import { Traffic, Veh, isAcross, type PlayerCtl, type View } from '../traffic';
+import { STANDOFF, Traffic, Veh, isAcross, type PlayerCtl, type View } from '../traffic';
+import { PARKING, berth } from '../parking';
 import { Incidents, type Incident } from '../incidents';
 import { Roadworks } from '../roadworks';
 import { calculateHandling, calculateServiceBrake } from '../handling';
@@ -93,6 +95,8 @@ export type SimEvent =
   | { kind: 'lookup'; ship: number; reg: Registration | null }
   /** shared worlds only (#66): the safe places an officer may order `ship` to */
   | { kind: 'stopPlaces'; ship: number; places: StopPlaceView[] }
+  /** shared worlds only (#71): a dispatch call this officer saw through */
+  | { kind: 'service'; call: number; type: CallType; tookS: number }
   | { kind: 'repairQuote'; quote: RepairQuote }
   /** parked at the Police HQ desk (#60): start or end a shift, or drive on. The authority adds the career's choices */
   | { kind: 'hqDesk'; hq: PoliceHQ; desk?: HQDesk }
@@ -128,6 +132,13 @@ export class Driver implements PlayerCtl {
    * traffic, does not drive and meets no incidents. Its contract's clock still runs in world time. See `Sim.holdDriver`.
    */
   held = false;
+  /** why the docks refuse this ship for now (wanted by the police, #69), in plain words; null when they do not */
+  /** the most the engine gives while the police's immobiliser has hold of it (#70); null otherwise */
+  capV: number | null = null;
+  noDock: string | null = null;
+  private dockTold = false;
+  /** standing at the door of a dock that refuses this ship */
+  atClosedDock(): boolean { const d = this.sim.dockS.get(this.veh.seg); return !!this.noDock && d !== undefined && this.veh.s > d - 80 && this.veh.v < 3; }
   station: Station | null = null;
   fuelTarget: Services | null = null;
   /** the Fuel & Repair facility whose repair bay the driver chose at the fork */
@@ -199,7 +210,8 @@ export class Driver implements PlayerCtl {
     if (st.speedSet === 0) this.emit({ kind: 'hintHide' });
     st.speedSet = k;
     if (st.braking) { st.braking = false; this.autoHold = false; }
-    if (this.pstate === 'parked') { this.pstate = 'drive'; this.leavingLayby = true; if (this.laybySlot) this.laybySlot.occ = null; this.laybySlot = null; this.toast('Pulling out of the lay-by'); }
+    // (the berth stays taken until the rig is out of the bay: it is still standing in it, #126)
+    if (this.pstate === 'parked') { this.pstate = 'drive'; this.leavingLayby = true; this.toast('Pulling out of the lay-by'); }
     this.sfx('click');
   }
   toggleBrake() {
@@ -238,14 +250,20 @@ export class Driver implements PlayerCtl {
     }
   }
 
+  /** on the way on to a lay-by or the shoulder with the body still across the lane (#126): a braking driver's rig rolls on until it is all across */
+  private rollsOn(v: Veh): boolean { return v.swing.length > 0 && (v.lane >= v.seg.lanes || v.lane < 0) && v.state !== 'crashed'; }
+
   // ----------------------------------------------------------- PlayerCtl: how the rig drives
   desired(v: Veh): number {
     const st = this.st;
     if (v.state === 'crashed') return 0;
     if (this.pstate === 'docked' || this.pstate === 'fuel' || this.pstate === 'pulled' || this.pstate === 'parked' || this.pstate === 'repair' || this.pstate === 'hq') return 0;
-    if (st.braking) return 0;
+    // braking on the way on to a lay-by or the shoulder: the rig rolls on until all of it is across, then stops (#126).
+    // Stopping at once left it astride the lane
+    if (st.braking) return this.rollsOn(v) ? PARKING.creep : 0;
     const cab = this.duty ? driveOf(this.duty.vehicle).speed : cabSpeedOf(st.up.cab);
     let vd = SPEEDS[st.speedSet] * cab;
+    if (this.capV !== null) vd = Math.min(vd, this.capV);
     // against the traffic (#61): slowly, and only with the lights on
     if (isAcross(v)) vd = v.beacons ? Math.min(vd, PATROL.contraSpeed) : 0;
     const seg = v.seg;
@@ -256,8 +274,10 @@ export class Driver implements PlayerCtl {
     return vd;
   }
   extraGap(v: Veh): number {
-    if (this.pstate === 'docking') { const d = this.sim.dockS.get(v.seg); if (d !== undefined) return d - v.s; }
-    if (this.pstate === 'park') { const z = v.seg.auxAt(v.s, 1); if (this.laybySlot) return this.laybySlot.s - v.s; if (z) return z.s1 - 20 - v.s; }
+    // (a dock that refuses the ship is a closed door: it pulls up there all the same, the road ends at it)
+    if (this.pstate === 'docking' || this.noDock) { const d = this.sim.dockS.get(v.seg); if (d !== undefined) return d - v.s; }
+    // (to the berth, and on past it by as much as the tail still needs to come in, #126)
+    if (this.pstate === 'park') { const z = v.seg.auxAt(v.s, 1); if (this.laybySlot) return Math.max(this.laybySlot.s - v.s, v.swing.length ? v.swingLeft() + STANDOFF : 0); if (z) return z.s1 - 20 - v.s; }
     if (v.seg.bay && !this.bayDone) return v.seg.bay.stopS - v.s;
     if (this.atHQLoop(v.seg) && !this.hqDone) return v.seg.hq!.stopS - v.s;
     // on a reserved strip (#61): no further than where it ends or a slip road joins, short of which it waits for a gap
@@ -268,6 +288,8 @@ export class Driver implements PlayerCtl {
   brakeMin(v: Veh): number | null {
     if (v.state === 'crashed') return v.v > 0 ? -430 : null;
     if (!this.st.braking) return null;
+    // (rolling on to finish pulling over, #126: the brake holds the rig at a crawl, not at rest astride the lane)
+    if (this.rollsOn(v)) return v.v > PARKING.creep ? calculateServiceBrake(v.v, v) : null;
     for (const st of v.seg.stops) { const d = st.s - v.s; if (d > -1 && d < 1000 && st.sig.state(st.group) !== 'G') return calculateServiceBrake(v.v, v, d); }
     return calculateServiceBrake(v.v, v);
   }
@@ -954,10 +976,15 @@ export class Driver implements PlayerCtl {
     // docking
     const dS = this.sim.dockS.get(seg);
     // (never against the traffic, #61: that section is only where the car is indexed, not the road it is on)
-    if (dS !== undefined && this.pstate === 'drive' && p.s > dS - DOCK_APPROACH && !isAcross(p)) {
+    // (a dock that refuses the ship says why once each time it comes, and the ship pulls up at its closed door)
+    if (this.noDock && this.pstate === 'docking') this.pstate = 'drive';
+    const atDock = dS !== undefined && this.pstate === 'drive' && p.s > dS - DOCK_APPROACH && !isAcross(p);
+    if (atDock && this.noDock) {
+      if (!this.dockTold) { this.dockTold = true; this.toast(this.noDock, '#ffb4b4', 5000); }
+    } else if (atDock) {
       this.pstate = 'docking';
       this.toast(`Docking at ${seg.arrStation!.name}…`, '#9fe9ff', 2500);
-    }
+    } else if (dS === undefined) this.dockTold = false;
     if (this.pstate === 'docking' && dS !== undefined && p.v < 4 && p.s > dS - 40 && p.state !== 'crashed') this.onDocked();
     // armed exit: move over as soon as the exit lane opens
     if (this.armed) {
@@ -978,10 +1005,13 @@ export class Driver implements PlayerCtl {
       // and a driver an officer has ordered to stop (#66) keeps the shoulder they pulled onto until they are let go
       if (keepsStrip(p) || (p.goShoulder && p.lane === seg.lanes)) { /* stays where it is */ }
       else if (z && z.type === 'layby' && this.pstate === 'drive' && !this.leavingLayby && !p.emergency) {
-        this.pstate = 'park';
-        this.laybySlot = z.slots!.find((sl) => !sl.occ && sl.s > p.s + 40) ?? null;
-        if (this.laybySlot) this.laybySlot.occ = p;
-        this.toast('Pulling into the lay-by', '#9fe9ff', 1800);
+        // the first berth the whole rig fits, with room to get straight on the way to it (#126); with none it pulls out again
+        const b = berth(z, p.totLen, p.s, { inBay: true, prefer: 'near', self: p, standing: traffic.standingIn(seg, z) });
+        if (b) {
+          this.pstate = 'park';
+          this.laybySlot = z.slots![b.slot]; this.laybySlot.occ = p;
+          this.toast('Pulling into the lay-by', '#9fe9ff', 1800);
+        } else { this.leavingLayby = true; this.toast('No room for your rig in this lay-by', '#ffd27a', 2200); }
         // a slip road can join the last stretch before a gate (Kestrel Link), so a rig already slowing to dock still merges
       } else if ((this.pstate === 'drive' || this.pstate === 'docking') && !(z && z.type === 'exit') && p.pend === null) {
         traffic.ask(p, side > 0 ? seg.lanes - 1 : 0, true);
@@ -989,10 +1019,12 @@ export class Driver implements PlayerCtl {
       }
     } else if (p.lane < seg.lanes && p.lane >= 0) {
       this.leavingLayby = false;
+      if (this.laybySlot && this.pstate === 'drive') { this.laybySlot.occ = null; this.laybySlot = null; }
       // back in the running lanes with no strip asked for: the manoeuvre is over (#61)
       if (p.emergency && (p.pend === null || (p.pend >= 0 && p.pend < seg.lanes))) p.emergency = false;
     }
-    if (this.pstate === 'park' && p.v < 3 && this.extraGap(p) < 30) {
+    // (parked with all of it in the bay: a rig still askew rolls on to its berth)
+    if (this.pstate === 'park' && p.v < 3 && this.extraGap(p) < 30 && !p.swing.length) {
       this.pstate = 'parked'; s.braking = true; s.speedSet = 0;
       const lb = net.laybys.find((l) => l.seg === seg && p.s >= l.aux.s0 - 20 && p.s <= l.aux.s1 + 20);
       if (!lb || !this.boardPassengers(lb)) this.toast('Taking a break. Pick a speed when you are ready to pull out.', '#9fe9ff', 4000);
@@ -1041,7 +1073,12 @@ export class Driver implements PlayerCtl {
     this.hazardMsg = '';
     if (seg.kind === 'motorway' && p.state !== 'crashed') {
       const hz = inc.hazardAhead(seg, p.s);
-      if (hz?.inc.kind === 'roadworks') {
+      // a police roadblock (#70) is a lane closure like roadworks, with its own words
+      const police = (hz?.inc as { kind?: string } | undefined)?.kind === 'roadblock' ? (hz!.inc as unknown as { dir: number; sign: string }) : null;
+      if (police) {
+        if (p.lane >= 0 && p.lane < seg.lanes && inc.laneBlockedAhead(seg, p.lane, p.s, 2200)) this.hazardMsg = `🚔 Police roadblock: your lane is closed ahead — press ${police.dir < 0 ? 'A to move left' : 'D to move right'}`;
+        else this.hazardMsg = `🚔 ${police.sign}`;
+      } else if (hz?.inc.kind === 'roadworks') {
         const site = hz.inc;
         if (p.lane >= 0 && p.lane < seg.lanes && inc.laneBlockedAhead(seg, p.lane, p.s, 2200)) this.hazardMsg = `🚧 Your lane closes ahead — press ${site.dir < 0 ? 'A to move left' : 'D to move right'}`;
         else this.hazardMsg = `🚧 Roadworks — ${site.sign}`;
@@ -1081,6 +1118,7 @@ export class Driver implements PlayerCtl {
     const hz = seg.kind === 'motorway' && p.state !== 'crashed' ? this.inc.hazardAhead(seg, p.s) : null;
     if (hz && hz.d < 2200 && (!next || d > hz.d + 500)) {
       const open = Array.from({ length: seg.lanes }, (_, i) => !hz.lanes.includes(i));
+      if ((hz.inc as { kind?: string }).kind === 'roadblock') return { title: 'Police roadblock ahead', sub: (hz.inc as unknown as { sign: string }).sign, dist: hz.d, arrow: 'warn', lanes: open, aux: 0, remain: total };
       if (hz.inc.kind === 'roadworks') return { title: 'Roadworks ahead', sub: hz.inc.sign, dist: hz.d, arrow: 'warn', lanes: open, aux: 0, remain: total };
       return { title: hz.inc.kind === 'accident' ? 'Accident ahead' : 'Breakdown ahead', sub: 'Police cordon — use an open lane', dist: hz.d, arrow: 'warn', lanes: open, aux: 0, remain: total };
     }
@@ -1139,6 +1177,8 @@ export class Sim {
   patrolMoves: PatrolMoveRules | null = null;
   /** a speed camera pulls a driver over, as in solo; a shared world fines them as they pass instead (#65) */
   cameraStops = true;
+  /** a driver crashed or bumped, and whether it was their fault: for whoever counts that (a pursuit, #69) */
+  onCollision: ((d: Driver, atFault: boolean) => void) | null = null;
   /**
    * whether a passing AI police ship pulls a speeding driver over, and a red light jumped is fined on the spot. Off in
    * multiplayer (#66): there only an officer's order stops a driver, and AI patrol units stop AI ships alone
@@ -1164,9 +1204,9 @@ export class Sim {
       for (const seg of st.dep) this.traffic.addGate(seg, edgeS(seg, st, STATION_R, false) + 170);
     }
     this.inc = new Incidents(this.net, this.traffic, {
-      playerCrashed: (rig, inc, atFault, other, fee) => { this.driverOf(rig)?.onCrashed(inc, atFault, other, fee); this.touched(rig, 'crash', atFault, other); },
+      playerCrashed: (rig, inc, atFault, other, fee) => { const d = this.driverOf(rig); if (d) { d.onCrashed(inc, atFault, other, fee); this.onCollision?.(d, atFault); } this.touched(rig, 'crash', atFault, other); },
       playerReleased: (rig, inc) => this.driverOf(rig)?.onReleased(inc),
-      bump: (rig, fee, atFault, other, saved) => { this.driverOf(rig)?.onBump(fee, atFault, saved); this.touched(rig, 'bump', atFault, other); },
+      bump: (rig, fee, atFault, other, saved) => { const d = this.driverOf(rig); if (d) { d.onBump(fee, atFault, saved); this.onCollision?.(d, atFault); } this.touched(rig, 'bump', atFault, other); },
     });
     this.computeCosts();
     // the road mechanics of patrol manoeuvres (#61); who may ask is the authority's to decide

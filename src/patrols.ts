@@ -63,7 +63,8 @@ export const PATROL_AI = {
 } as const;
 
 /** what a unit is doing: on its beat, driving to a call, or at one. A traffic stop is read from its ship (`busy`). */
-export type UnitTask = 'patrol' | 'assigned' | 'scene';
+/** `pursuit`: sent after a wanted suspect (#70, src/support.ts), which holds it until it gives it back */
+export type UnitTask = 'patrol' | 'assigned' | 'scene' | 'pursuit';
 
 /** a unit as it is kept in a checkpoint */
 export interface UnitState {
@@ -325,6 +326,11 @@ export class Patrols implements WorldSystem, Responders {
   step(ms: number): void {
     const now = this.nowMs();
     for (const u of this.units) {
+      // (a pursuit unit caught in a crash or stopped for good is no longer on it; one whose way leads through a station
+      // is out of sight there for a moment and still on it when it comes out)
+      // (its ship is cleared with it: left with its siren, its haste and its old destination, it drove on to a sighting
+      // long after the pursuit)
+      if (u.task === 'pursuit' && u.veh && !u.veh.dead && u.veh.state !== 'drive') this.giveBack(u.id);
       if (u.phase !== 'road') continue;
       if (u.veh) {
         if (u.veh.dead) this.offRoad(u, now);
@@ -460,6 +466,49 @@ export class Patrols implements WorldSystem, Responders {
     const u = this.units.find((x) => x.veh === v);
     if (call) { if (u) this.unassign(call, 'pending', ''); this.calls = this.calls.filter((c) => c !== call); }
     return !!u;
+  }
+
+  // ------------------------------------------------------------------ pursuits (#70)
+
+  /**
+   * Take the free unit that can reach `goal` soonest, within `PATROL_AI.reachS`, for a pursuit: its id, or null when
+   * there is none. A unit with an incident, a backup call or a stop is never taken, so no scene loses its police.
+   */
+  take(goal: Goal, skip: readonly string[] = []): string | null {
+    const best = this.nearest(goal, skip);
+    if (!best || best.eta > PATROL_AI.reachS) return null;
+    const u = best.u, v = u.veh!;
+    u.task = 'pursuit'; u.stuckMs = 0;
+    v.target = goal; v.siren = true; v.haste = PATROL_AI.haste;
+    this.world.traffic.reroute(v);
+    return u.id;
+  }
+  /** the units on a pursuit now */
+  onPursuit(): string[] { return this.units.filter((u) => u.task === 'pursuit').map((u) => u.id); }
+  /** whether the unit `id` is still on the pursuit it was taken for (it may be out of sight at a station for a moment) */
+  holds(id: string): boolean { const u = this.units.find((x) => x.id === id); return !!u && u.task === 'pursuit'; }
+  /**
+   * Send a pursuit unit somewhere else; `goal` null lets it drive on the way it is going, at `pace` times the limit
+   * when one is given (a unit waiting ahead of a suspect to be caught up). False when it is no longer on the pursuit,
+   * or has no ship on the road just now
+   */
+  retarget(id: string, goal: Goal | null, pace: number = PATROL_AI.haste): boolean {
+    const v = this.holds(id) ? this.units.find((x) => x.id === id)!.veh : null;
+    if (!v || v.dead) return false;
+    v.target = goal; v.siren = true; v.haste = pace;
+    this.world.traffic.reroute(v);
+    return true;
+  }
+  /** the pursuit is over for this unit: back to its beat */
+  giveBack(id: string): void {
+    const u = this.units.find((x) => x.id === id);
+    if (!u || u.task !== 'pursuit') return;
+    u.task = 'patrol'; u.stuckMs = 0;
+    const v = u.veh;
+    if (!v || v.dead) return;
+    v.target = null; v.haste = 1; v.siren = false;
+    v.dest = u.to; v.decideT = 0.3;
+    this.world.traffic.reroute(v);
   }
 
   // ------------------------------------------------------------------ backup

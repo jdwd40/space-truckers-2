@@ -17,6 +17,40 @@ const AMBER = 0xffb020, SIGN = 0xb8540f, RED = 0xe0332b, WHITE = 0xf4f6fa, GO = 
 /** how far before the closure the gantries stand, and the lane markings on the road */
 const GANTRIES = [2000, 1000, 300], MARKS = [1600, 1050, 500];
 
+type Line = (w: number, col: number, sa: number, la: number, sb: number, lb: number, alpha?: number) => void;
+/** draws straight lines between places on `seg`'s road surface */
+export const closureLine = (g: Phaser.GameObjects.Graphics, seg: Seg): Line => (w, col, sa, la, sb, lb, alpha = 1) => {
+  const p = seg.path.at(sa, la), q = seg.path.at(sb, lb);
+  g.lineStyle(w, col, alpha); g.lineBetween(p.x, p.y, q.x, q.y);
+};
+/** a flashing arrow to the open side in front of each closed lane */
+export function closureArrows(line: Line, fx: GlowLayer, { seg, s0, lanes, dir }: { seg: Seg; s0: number; lanes: number[]; dir: -1 | 1 }, flash: boolean) {
+  for (const lane of lanes) {
+    const lat = seg.laneLat(lane), tip = lat + dir * 9;
+    line(5, flash ? AMBER : 0x5a4a1a, s0 - 26, lat - dir * 9, s0 - 14, tip);
+    line(5, flash ? AMBER : 0x5a4a1a, s0 - 2, lat - dir * 9, s0 - 14, tip);
+    if (flash) { const q = seg.path.at(s0 - 14, tip); fx.soft(q.x, q.y, 18, AMBER, 0.5); }
+  }
+}
+/** on the approach every lane is marked: a green arrow if it stays open, a red cross if it closes */
+export function laneMarks(line: Line, seg: Seg, s0: number, lanes: number[]) {
+  for (const back of MARKS) {
+    const s = s0 - back;
+    if (s < 0) continue;
+    for (let lane = 0; lane < seg.lanes; lane++) {
+      const lat = seg.laneLat(lane);
+      if (lanes.includes(lane)) {
+        line(5, RED, s - 11, lat - 11, s + 11, lat + 11);
+        line(5, RED, s - 11, lat + 11, s + 11, lat - 11);
+      } else {
+        line(5, GO, s - 14, lat, s + 8, lat);
+        line(5, GO, s + 14, lat, s + 2, lat - 9);
+        line(5, GO, s + 14, lat, s + 2, lat + 9);
+      }
+    }
+  }
+}
+
 export interface Site {
   kind: 'roadworks'; seg: Seg; s0: number; s1: number;
   lanes: number[]; open: number[];
@@ -93,10 +127,7 @@ export class Roadworks {
       const { seg, s0, s1, lanes, dir } = site, g = decks[seg.level], fx = glows[seg.level];
       const mid = seg.path.at((s0 + s1) / 2);
       if (Math.hypot(mid.x - cx, mid.y - cy) > r + (s1 - s0) / 2 + MERGE_ZONE) continue;
-      const line = (w: number, col: number, sa: number, la: number, sb: number, lb: number, alpha = 1) => {
-        const p = seg.path.at(sa, la), q = seg.path.at(sb, lb);
-        g.lineStyle(w, col, alpha); g.lineBetween(p.x, p.y, q.x, q.y);
-      };
+      const line = closureLine(g, seg);
       const lat0 = seg.laneLat(lanes[0]) - LW / 2, lat1 = seg.laneLat(lanes[lanes.length - 1]) + LW / 2;
       const edge = dir < 0 ? lat0 : lat1, flash = Math.floor(time * 3) % 2 === 0;
       // the closed lanes are tinted, and a red and white barrier runs along the open lanes
@@ -106,11 +137,8 @@ export class Roadworks {
       for (const lane of lanes) {
         const lat = seg.laneLat(lane);
         for (const s of [s0, s1]) for (let i = 0; i < 4; i++) line(10, i % 2 ? WHITE : RED, s, lat - LW / 2 + i * 8, s, lat - LW / 2 + (i + 1) * 8);
-        const tip = lat + dir * 9;
-        line(5, flash ? AMBER : 0x5a4a1a, s0 - 26, lat - dir * 9, s0 - 14, tip);
-        line(5, flash ? AMBER : 0x5a4a1a, s0 - 2, lat - dir * 9, s0 - 14, tip);
-        if (flash) { const q = seg.path.at(s0 - 14, tip); fx.soft(q.x, q.y, 18, AMBER, 0.5); }
       }
+      closureArrows(line, fx, site, flash);
       // crews and their trucks behind the barriers
       for (let s = s0 + 300; s < s1 - 150; s += 600) {
         const lat = (lat0 + lat1) / 2;
@@ -118,21 +146,7 @@ export class Roadworks {
         line(14, 0x2b3142, s + 26, lat, s + 42, lat);
         if (flash) { const q = seg.path.at(s + 34, lat); fx.soft(q.x, q.y, 16, AMBER, 0.55); }
       }
-      // on the approach every lane is marked: a green arrow if it stays open, a red cross if it closes
-      for (const back of MARKS) {
-        const s = s0 - back;
-        for (let lane = 0; lane < seg.lanes; lane++) {
-          const lat = seg.laneLat(lane);
-          if (lanes.includes(lane)) {
-            line(5, RED, s - 11, lat - 11, s + 11, lat + 11);
-            line(5, RED, s - 11, lat + 11, s + 11, lat - 11);
-          } else {
-            line(5, GO, s - 14, lat, s + 8, lat);
-            line(5, GO, s + 14, lat, s + 2, lat - 9);
-            line(5, GO, s + 14, lat, s + 2, lat + 9);
-          }
-        }
-      }
+      laneMarks(line, seg, s0, lanes);
     }
   }
 }

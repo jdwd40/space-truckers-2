@@ -351,7 +351,8 @@ describe('driving the fixture', () => {
         // a visitor parked in the lay-by's first slot
         const z = lb.aux, slot = 0, at = z.slots![slot].s;
         const p = tr.add('van', seg, at, seg.lanes, 0);
-        p.state = 'parked'; p.slot = slot; p.wantLayby = z; z.slots![slot].occ = p; p.vDes = 0;
+        // (it pulls out as the test begins, and has to be able to roll to do it: a ship no longer moves across at rest, #126)
+        p.state = 'parked'; p.slot = slot; p.wantLayby = z; z.slots![slot].occ = p;
       }
       // already on the shoulder before the lay-by, told to stop beyond it
       const v = tr.add('rig', seg, 500, seg.lanes, 140);

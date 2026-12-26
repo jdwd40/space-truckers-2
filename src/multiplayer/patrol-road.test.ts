@@ -150,7 +150,8 @@ describe('two clients and the authority through a patrol drive', () => {
     beside.dead = true;
     settle(w, 0.3);
     expect(move(w, 'rejoin')).toBeNull();
-    drive(w, 3, () => A.lane === n - 1 && Math.abs(A.lat - seg.laneLat(n - 1)) < 1);
+    // (off the shoulder a car moves across only as it rolls, #126: from rest that takes a few seconds)
+    drive(w, 8, () => A.lane === n - 1 && Math.abs(A.lat - seg.laneLat(n - 1)) < 1);
     settle(w, 0.5);
     expect(agree(w, 'back in the running lanes round the blockage')).toMatchObject({ lane: n - 1, emergency: false });
     wreck.dead = true;

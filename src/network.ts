@@ -113,7 +113,7 @@ export interface FacilityInspection { kind: 'facility'; id: string; name: string
  * a line saying so. (x, y) is its middle, for a marker; `extent` the closed stretch of each section it covers.
  */
 export interface ClosureInspection {
-  kind: 'roadworks' | 'incident'; incident?: 'breakdown' | 'accident';
+  kind: 'roadworks' | 'incident'; incident?: 'breakdown' | 'accident' | 'roadblock';
   road: string; carriageway: string; towards: string | null;
   lanes: number; closed: number[]; open: number[]; status: string;
   x: number; y: number; extent: { seg: Seg; s0: number; s1: number }[];
@@ -171,6 +171,8 @@ export const PASS_THROUGH_TIME = PASS_THROUGH_DWELL + 6;
 export const REPAIR_BAY_TIME = 60;
 /** Seconds of delay the router expects from each stopped vehicle in a substantial queue. */
 export const JAM_DELAY = 3;
+/** the states of a ship that is in the traffic, moving or not, rather than parked, fuelling or pulling out */
+const ON_ROAD: ReadonlySet<string> = new Set(['drive', 'held', 'stopped', 'broken', 'crashed']);
 
 export const GREEN = 0x1d7a4c, BLUE = 0x1f5fb8, POLICE = 0x283a8f;
 
@@ -560,7 +562,8 @@ export class Network {
     // keep clear of exits, merges and other lay-bys on the same side
     if (seg.aux.some((a) => a.side === 1 && s0 < a.s1 + 70 && s0 + 540 > a.s0 - 70)) return;
     const aux: Aux = { side: 1, s0, s1: s0 + 540, type: 'layby', slots: [] };
-    for (let i = 0; i < 3; i++) aux.slots!.push({ s: s0 + 130 + i * 78, occ: null });
+    // three berths, a long rig apart, with room before the first to turn in and after the last to move out (#126)
+    for (let i = 0; i < 3; i++) aux.slots!.push({ s: s0 + 200 + i * 120, occ: null });
     seg.aux.push(aux);
     const p = seg.path.at(s0 + 270, seg.laneLat(seg.lanes));
     const name = `${seg.road} lay-by ${this.laybys.filter((l) => l.seg.road === seg.road).length + 1}`;
@@ -1135,9 +1138,9 @@ export class Network {
       const main = extent.reduce((a, b) => (b.s1 - b.s0 > a.s1 - a.s0 ? b : a)), mid = main.seg.path.at((main.s0 + main.s1) / 2);
       const roadworks = what.kind === 'roadworks';
       out.push({
-        kind: roadworks ? 'roadworks' : 'incident', ...(roadworks ? {} : { incident: what.kind === 'accident' ? 'accident' : 'breakdown' }),
+        kind: roadworks ? 'roadworks' : 'incident', ...(roadworks ? {} : { incident: what.kind === 'accident' ? 'accident' : what.kind === 'roadblock' ? 'roadblock' : 'breakdown' }),
         ...this.describeCarriageway(seg), lanes, closed, open,
-        status: roadworks && what.sign ? what.sign : closedLanesText(closed, lanes), x: mid.x, y: mid.y, extent,
+        status: (roadworks || what.kind === 'roadblock') && what.sign ? what.sign : closedLanesText(closed, lanes), x: mid.x, y: mid.y, extent,
       });
     }
     return out;
@@ -1203,10 +1206,12 @@ export class Network {
 
   /** Seconds to drive [s0, s1] of seg at its posted limit. */
   legalTime(seg: Seg, s0: number, s1: number): number {
+    const limits = seg.limits, last = limits.length - 1;
     let t = 0;
     for (let a = s0; a < s1;) {
-      const b = Math.min(s1, (Math.floor(a / 100) + 1) * 100);
-      t += (b - a) / (SPEEDS[seg.limitAt(a)] || SPEEDS[1]);
+      const cell = Math.floor(a / 100), b = Math.min(s1, (cell + 1) * 100);
+      // `seg.limitAt(a)`, spelled out: route searches come through here thousands of times a second
+      t += (b - a) / (SPEEDS[limits[Math.max(0, Math.min(last, cell))] || seg.limit] || SPEEDS[1]);
       a = b;
     }
     return t;
@@ -1216,23 +1221,25 @@ export class Network {
   private routingCost(seg: Seg, s0: number, s1: number, avoidTraffic: boolean): number {
     let cost = this.legalTime(seg, s0, s1);
     if (!avoidTraffic || s1 <= s0) return cost;
-    const blocks = seg.blocks.filter((b) => Number.isInteger(b.lane) && b.lane >= 0 && b.lane < seg.lanes && b.s0 < s1 && b.s1 > s0);
-    // Sweep clipped block endpoints, counting each closed lane once even for overlapping incidents.
-    const points = [...new Set([s0, s1, ...blocks.flatMap((b) => [Math.max(s0, b.s0), Math.min(s1, b.s1)])])].sort((a, b) => a - b);
-    for (let i = 1; i < points.length; i++) {
-      const a = points[i - 1], b = points[i];
-      const closed = new Set(blocks.filter((block) => block.s0 < b && block.s1 > a).map((block) => block.lane)).size;
-      // Finite penalties preserve a last-resort route if no usable alternative exists.
-      if (closed) cost += this.legalTime(seg, a, b) * (closed === seg.lanes ? 40 : 6 * closed / (seg.lanes - closed));
+    if (seg.blocks.length) {
+      const blocks = seg.blocks.filter((b) => Number.isInteger(b.lane) && b.lane >= 0 && b.lane < seg.lanes && b.s0 < s1 && b.s1 > s0);
+      // Sweep clipped block endpoints, counting each closed lane once even for overlapping incidents.
+      const points = blocks.length ? [...new Set([s0, s1, ...blocks.flatMap((b) => [Math.max(s0, b.s0), Math.min(s1, b.s1)])])].sort((a, b) => a - b) : [];
+      for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1], b = points[i];
+        const closed = new Set(blocks.filter((block) => block.s0 < b && block.s1 > a).map((block) => block.lane)).size;
+        // Finite penalties preserve a last-resort route if no usable alternative exists.
+        if (closed) cost += this.legalTime(seg, a, b) * (closed === seg.lanes ? 40 : 6 * closed / (seg.lanes - closed));
+      }
     }
     // Ignore the player's speed, parked/service/auxiliary traffic, and isolated slow trucks.
-    const traffic = seg.veh.filter((v) => !v.dead && !v.isPlayer && v.s >= s0 && v.s < s1 &&
-      v.lane >= 0 && v.lane < seg.lanes && v.vDes > 0 &&
-      ['drive', 'held', 'stopped', 'broken', 'crashed'].includes(v.state));
-    const slow = traffic.filter((v) => v.v < v.vDes * 0.45);
-    if (slow.length >= Math.max(4, seg.lanes) && slow.length >= traffic.length / 2) {
-      cost += slow.reduce((sum, v) => sum + JAM_DELAY * (1 - Math.max(0, v.v) / v.vDes), 0);
+    let traffic = 0, slow = 0, delay = 0;
+    for (const v of seg.veh) {
+      if (!(v.s >= s0 && v.s < s1 && v.lane >= 0 && v.lane < seg.lanes && v.vDes > 0) || v.dead || v.isPlayer || !ON_ROAD.has(v.state)) continue;
+      traffic++;
+      if (v.v < v.vDes * 0.45) { slow++; delay += JAM_DELAY * (1 - Math.max(0, v.v) / v.vDes); }
     }
+    if (slow >= Math.max(4, seg.lanes) && slow >= traffic / 2) cost += delay;
     return cost;
   }
 
@@ -1279,25 +1286,35 @@ export class Network {
     const banned = (t: Trans) => !!avoid?.has(t.to.road) || (!!t.to.hq && !t.from.hq && !toHQ);
     if (avoid?.has(seg.road)) return null;
     let best = Infinity, bestT: Trans | null = null, bestG: Goal | null = null, direct = false;
-    for (const g of goals) if (g.seg === seg && g.s >= s - 1 && cost(seg, s, g.s) < best) { best = cost(seg, s, g.s); bestG = g; direct = true; }
-    const dist = new Map<Trans, number>(), prev = new Map<Trans, Trans | null>(), done = new Set<Trans>();
+    for (const g of goals) {
+      if (g.seg !== seg || g.s < s - 1) continue;
+      const c = cost(seg, s, g.s);
+      if (c < best) { best = c; bestG = g; direct = true; }
+    }
+    /** the cheapest way found to each transition; `open` holds those not yet driven on from */
+    const dist = new Map<Trans, number>(), open = new Map<Trans, number>(), prev = new Map<Trans, Trans | null>();
     for (const t of seg.outs) {
       const ahead = t.fromS - s;
       if (ahead < -1 || banned(t)) continue;
       if (t.type === 'exit' && ahead < 90 && auxSide !== t.side) continue;
-      dist.set(t, cost(seg, s, t.fromS) + pen(t)); prev.set(t, null);
+      const d = cost(seg, s, t.fromS) + pen(t);
+      dist.set(t, d); open.set(t, d); prev.set(t, null);
     }
     for (;;) {
       let cur: Trans | null = null, cd = Infinity;
-      for (const [t, d] of dist) if (!done.has(t) && d < cd) { cd = d; cur = t; }
+      for (const [t, d] of open) if (d < cd) { cd = d; cur = t; }
       if (!cur || cd >= best) break;
-      done.add(cur);
+      open.delete(cur);
       const ns = cur.to, s0 = cur.toS;
-      for (const g of goals) if (g.seg === ns && g.s >= s0 && cd + cost(ns, s0, g.s) < best) { best = cd + cost(ns, s0, g.s); bestG = g; bestT = cur; direct = false; }
+      for (const g of goals) {
+        if (g.seg !== ns || g.s < s0) continue;
+        const c = cd + cost(ns, s0, g.s);
+        if (c < best) { best = c; bestG = g; bestT = cur; direct = false; }
+      }
       for (const u of ns.outs) {
         if (u.fromS < s0 + (u.type === 'exit' ? 60 : -1) || banned(u)) continue;
         const nd = cd + cost(ns, s0, u.fromS) + pen(u);
-        if (nd < (dist.get(u) ?? Infinity)) { dist.set(u, nd); prev.set(u, cur); }
+        if (nd < (dist.get(u) ?? Infinity)) { dist.set(u, nd); open.set(u, nd); prev.set(u, cur); }
       }
     }
     if (!bestG) return null;

@@ -19,7 +19,7 @@ function asked() {
   const buttons: (() => void)[] = [], frames: ((at: number) => void)[] = [], given: boolean[] = [], pointer = { downTime: 0 };
   const ui: any = Object.assign(Object.create(UIScene.prototype), {
     u: 1, scale: { width: 1280, height: 720 }, add: { container: () => thing, graphics: () => thing }, root: thing, input: { activePointer: pointer },
-    world: { mp: { underworld: null }, sectorOpen: false, giveUpJob: (loaded: boolean) => given.push(loaded) }, modal: null, quoteOpen: false, giveAsk: null,
+    world: { mp: { underworld: null }, sectorOpen: false, pursuits: [], stop: null, giveUpJob: (loaded: boolean) => given.push(loaded) }, modal: null, quoteOpen: false, giveAsk: null,
     txt: () => thing, btn: (_x: number, _y: number, _w: number, _h: number, _l: string, _s: number, run: () => void) => { buttons.push(run); return { c: thing, t: thing }; },
     whenDrawn: (f: (at: number) => void) => frames.push(f),
   });

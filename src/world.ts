@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { Network, Seg, Trans, Services, Station, LW, Layby, Road, Goal, type RoutePolicy } from './network';
 import { Traffic, Veh, HITCH } from './traffic';
 import { easeGantry, gantryAlpha, gantryGap } from './gantry';
-import { Cullable, GantryItem, DEPTH, BAKE, strokeRoute, markRouteEnd, drawWorld, drawStation, edgeS, makeTextures, planetTex, trailerTex, STRUCT_VARIANTS, STRUCT_SIZE } from './render';
+import { Cullable, GantryItem, DEPTH, BAKE, strokeRoute, markRouteEnd, drawWorld, drawStation, edgeS, makeTextures, planetTex, trailerTex, STRUCT_VARIANTS, STRUCT_SIZE, drawSearchArea } from './render';
 import { Baker } from './bake';
 import { GlowLayer, makeGlowTextures } from './glow';
 import { angDiff, clamp, pick, rand, Pt } from './geom';
@@ -21,6 +21,12 @@ import { SectorView } from './sectorview';
 import type { SectorMapScene } from './sectormap';
 import { Sim, Driver, STEP, type SimEvent, type DriveState, type NavInfo, type RepairQuote, type RouteComparison, type RoutePlans } from './sim/sim';
 import { cameraLine, type Registration } from './sim/sightings';
+import { serviceLine } from './callview';
+import type { CallView } from './sim/dispatch';
+import type { PursuitView, SupportDo } from './sim/pursuit';
+import { supportRefusal } from './supportview';
+import { blockWord, drawBlockMark, drawRoadblock } from './roadblock';
+import { navWords, partDone } from './callview';
 import { canCheck, openStop, shipChosen, shipsAhead } from './stopview';
 import type { StopDir, StopPlaceView } from './sim/stop';
 import type { CheckKind } from './sim/inspection';
@@ -120,7 +126,9 @@ export class WorldScene extends Phaser.Scene {
   get redAhead() { return this.driver.redAhead; }
   get limit() { return this.driver.limit; }
   get remain() { return this.driver.remain; }
-  get nav(): NavInfo | null { return this.driver.nav; }
+  get nav(): NavInfo | null { const n = this.driver.nav; return n && navWords(n, this.onPatrol, this.wayToCall); }
+  /** what kind of call the sat-nav leads to, or null: an officer may set another waypoint while on a call */
+  private get wayToCall() { const c = this.callWay, w = this.waypoint; return c && w && Math.hypot(w.x - c.x, w.y - c.y) < 400 ? c.type : null; }
   get routeDiverted() { return this.driver.routeDiverted; }
   get armed() { return this.driver.armed; }
   set armed(v) { this.driver.armed = v; }
@@ -600,6 +608,7 @@ export class WorldScene extends Phaser.Scene {
       case 'police': bus.emit('police', e.reason, e.fine); this.showEscort(); break;
       case 'lookup': this.checked = e.reg ? { ship: e.ship, reg: e.reg, at: performance.now() } : this.checked; bus.emit('lookup', e.reg); break;
       case 'stopPlaces': this.stopPlaces = { ship: e.ship, places: e.places }; break;
+      case 'service': toast(serviceLine(e.type, e.tookS), '#b8ffd8', 6000); sfx.chime(); break;
       case 'camera': toast(cameraLine(e), '#ffd27a', 5000); break;
       case 'repairQuote': bus.emit('repairQuote', e.quote); break;
       // like the board, the desk waits behind the title screen, so a key pressed there never answers it (openFirstBoard)
@@ -698,6 +707,33 @@ export class WorldScene extends Phaser.Scene {
   get checkable(): boolean { const v = this.checkTarget; return !!v && canCheck(v); }
   /** the traffic stop this driver is party to (#66), from either side; null with none */
   get stop() { return this.mp?.stop ?? null; }
+  /** the pursuits this driver is shown (#69): their own as the suspect, or for an officer those that are on */
+  get pursuits(): readonly PursuitView[] { return this.mp?.pursuit ?? []; }
+  /** the roadblocks of the pursuits this driver is shown (#70), on their way or up */
+  get roadblocksShown(): { x: number; y: number; up: boolean }[] { return this.pursuits.flatMap((v) => (v.state === 'wanted' && v.support?.roadblock ? [{ x: v.support.roadblock.x, y: v.support.roadblock.y, up: v.support.roadblock.inS <= 0 }] : [])); }
+  private blockWords: Phaser.GameObjects.Text[] = [];
+  /** the barriers standing on this client's road, for everyone on it */
+  private drawRoadblocks(cx: number, cy: number, r: number) {
+    let n = 0;
+    for (const b of this.mp?.roadblocks ?? []) {
+      const at = b.seg.path.at(b.s0);
+      if (Math.hypot(at.x - cx, at.y - cy) > r + 2000) continue;
+      const g = this.incG[b.seg.level], q = blockWord(b);
+      drawRoadblock(g, this.glow[b.seg.level], b, this.clk);
+      let t = this.blockWords[n];
+      if (!t) { t = this.blockWords[n] = this.add.text(0, 0, 'POLICE', { fontFamily: '"Trebuchet MS", Arial', fontSize: '40px', fontStyle: 'bold', color: '#ffffff' }).setOrigin(0.5); this.layer.add(t); }
+      t.setVisible(true).setPosition(q.x, q.y).setRotation(q.rot).setScale(q.w / t.width).setDepth(g.depth + 0.01); n++;
+    }
+    for (const t of this.blockWords.slice(n)) t.setVisible(false);
+  }
+  /** the officer asks for support on a pursuit, or is told why it cannot be had */
+  askSupport(what: SupportDo, v: PursuitView) {
+    const no = supportRefusal(what, v);
+    if (no) { toast(no, '#ffd27a', 4000); return; }
+    this.mp?.control({ k: 'support', do: what, id: v.id }); this.drainEvents();
+  }
+  /** the suspect gives themselves up */
+  surrender() { this.mp?.control({ k: 'surrender' }); this.drainEvents(); }
   /** the inspection at that stop (#67), as this party may see it; null with none */
   get inspect() { return this.mp?.inspect ?? null; }
   /** a stop beside this officer that they may take over (#67) */
@@ -733,6 +769,40 @@ export class WorldScene extends Phaser.Scene {
     if (!this.onPatrol || !this.mp) return;
     this.mp.control(a); this.drainEvents();
   }
+  /** the dispatch calls this officer is shown, and their own (#71); null off duty */
+  get dispatch() { return this.onPatrol ? this.mp?.dispatch ?? null : null; }
+  /** accept a call, hand it back, or arrange recovery at it */
+  callControl(a: { k: 'call'; do: 'accept'; id: number } | { k: 'call'; do: 'handback' | 'assist' }) {
+    if (!this.onPatrol || !this.mp) return;
+    // once their part is done a call handed back is credit lost, and it cannot be taken again: that takes a second press
+    if (a.do === 'handback' && partDone(this.dispatch) && this.clk - this.handBackAt > 4) { this.handBackAt = this.clk; toast('Your part is done: press again to hand it back without credit', '#ffd27a', 4000); return; }
+    this.handBackAt = -Infinity;
+    this.mp.control(a); this.drainEvents();
+  }
+  private handBackAt = -Infinity;
+  private callAway = new Map<number, { at: number; d: number | null }>();
+  /** how far a call is by road, on its own carriageway; worked out afresh every two seconds */
+  callDistance(c: CallView): number | null {
+    const now = performance.now(), had = this.callAway.get(c.id), p = this.player;
+    if (had && now - had.at < 2000) return had.d;
+    if (this.callAway.size > 60) this.callAway.clear();
+    const goals = this.net.waypointGoals(c.x, c.y), own = goals.filter((g) => this.net.describeCarriageway(g.seg).carriageway === c.road);
+    const d = this.net.route(p.seg, p.s, own.length ? own : goals)?.distance ?? null;
+    this.callAway.set(c.id, { at: now, d });
+    return d;
+  }
+  private callWay: { id: number; type: CallView['type']; x: number; y: number } | null = null;
+  /** the sat-nav goes to an accepted call, once; a waypoint the officer sets instead stands. It goes with the call */
+  private followCall() {
+    const rec = this.dispatch, m = rec?.mine, c = m && rec!.calls.find((x) => x.id === m.id), was = this.callWay, wp = this.waypoint, first = !this.callsSeen;
+    if (rec) this.callsSeen = true;
+    if (was && was.id !== m?.id) { this.callWay = null; if (wp && Math.hypot(wp.x - was.x, wp.y - was.y) < 400) this.clearWaypoint(); }
+    if (!c || this.callWay) return;
+    this.callWay = { id: c.id, type: c.type, x: c.x, y: c.y };
+    // (a page opened afresh during a call leaves a waypoint that is already there: it may be the officer's own)
+    if (m!.stage === 'travel' && !(first && wp)) this.setWaypoint(c.x, c.y);
+  }
+  private callsSeen = false;
   /** ask for a ship's registration, or keep or drop a sighting (#65) */
   intelControl(a: { k: 'lookup'; ship: number } | { k: 'pin'; id: number; on: boolean } | { k: 'dismiss'; id: number }) {
     if (!this.onPatrol || !this.mp) return;
@@ -743,15 +813,22 @@ export class WorldScene extends Phaser.Scene {
     if (!g) return;
     g.clear();
     if (!this.onPatrol) { this.checked = null; this.chosen = null; this.stopPlaces = null; }
+    this.followCall();
     // a driver told to stop sees the same corners round the patrol car
     const st = this.stop, v = this.onPatrol ? this.checkTarget : openStop(st) ? this.traffic.vs.find((o) => o.id === st!.ship && !o.dead) : null;
-    if (!v || v.alpha < 0.3) return;
-    // four corners round the cab, white on a dark edge so they read on any road
-    const L = 46, W = v.w / 2 + 7, k = 11, c = Math.cos(v.h), s = Math.sin(v.h);
+    // and an officer the same round a wanted ship in sight, twice over (#69)
+    const wanted = this.onPatrol ? this.pursuits.filter((q) => q.state === 'wanted' && q.ship !== null).map((q) => this.traffic.vs.find((o) => o.id === q.ship && !o.dead)) : [];
+    if (v) this.corners(g, v, 0);
+    for (const o of wanted) if (o) { this.corners(g, o, 0); this.corners(g, o, 9); }
+  }
+  /** four corners round the cab, white on a dark edge so they read on any road; `out` stands them further off */
+  private corners(g: Phaser.GameObjects.Graphics, v: Veh, out: number) {
+    if (v.alpha < 0.3) return;
+    const L = 46 + out, W = v.w / 2 + 7 + out, k = 11, c = Math.cos(v.h), s = Math.sin(v.h);
     const at = (a: number, b: number) => ({ x: v.x + a * c - b * s, y: v.y + a * s + b * c });
     for (const [w, col] of [[5, 0x0a1128], [2.5, 0xffffff]]) {
       g.lineStyle(w, col, 0.95);
-      for (const a of [8, -L]) for (const b of [W, -W]) g.strokePoints([at(a - Math.sign(a) * k, b), at(a, b), at(a, b - Math.sign(b) * k)]);
+      for (const a of [8 + out, -L]) for (const b of [W, -W]) g.strokePoints([at(a - Math.sign(a) * k, b), at(a, b), at(a, b - Math.sign(b) * k)]);
     }
   }
   chooseBay(sv: Services, bay: boolean) { this.driver.chooseBay(sv, bay); this.drainEvents(); }
@@ -861,6 +938,7 @@ export class WorldScene extends Phaser.Scene {
     const viewR = Math.hypot(cam.width, cam.height) / 2 / this.zoomCur;
     this.inc.draw(this.incG, this.glow, this.clk, cam.midPoint.x, cam.midPoint.y, viewR);
     this.works.draw(this.incG, this.glow, this.clk, cam.midPoint.x, cam.midPoint.y, viewR);
+    this.drawRoadblocks(cam.midPoint.x, cam.midPoint.y, viewR);
     this.decoG.clear(); this.landG.clear();
     this.outposts.update(this.decoG, this.fxTop, this.glowTop, this.net, this.clk, cam.midPoint.x, cam.midPoint.y, viewR);
     this.landmarks.update(this.landG, this.fxTop, this.glowTop, this.clk, cam.midPoint.x, cam.midPoint.y, viewR);
@@ -1164,6 +1242,8 @@ export class WorldScene extends Phaser.Scene {
       const q = site.seg.path.at(site.s0);
       this.mapMarker.fillStyle(0xffb020, 0.9); this.mapMarker.fillCircle(q.x, q.y, 170);
     }
+    for (const v of this.pursuits) if (v.area && v.state === 'wanted') drawSearchArea(this.mapMarker, v.area, 90, 200);
+    for (const b of this.roadblocksShown) drawBlockMark(this.mapMarker, b.x, b.y, 230, b.up);
     const t = p.route.find((x) => x.type === 'exit');
     if (t) {
       const q = t.from.path.at(t.fromS);
