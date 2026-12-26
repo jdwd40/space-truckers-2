@@ -91,7 +91,7 @@ const REFUSED: Partial<Record<Action['k'], 'why' | 'plain'>> = {
   handOver: 'why',
   takeOver: 'why',
   // arrests (#68)
-  arrest: 'why',
+  arrest: 'plain',
 };
 
 export class NetClient {
