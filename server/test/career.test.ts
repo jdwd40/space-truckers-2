@@ -37,9 +37,9 @@ describe("a career in the books", () => {
     keeper.commit(e, done); keeper.commit(e, done);
     const profile = () => { const o = p.careers.get(ada)!.officer; return { name: "ada", officer: { rank: o.rank, reputation: o.professionalReputation, funds: o.funds, work: p.careers.work(ada) } }; };
     /** the world with ada standing at the HQ desk, as it would be saved */
-    const atDesk = async () => {
+    const atDesk = async (work: object = {}) => {
       const cp = JSON.parse(JSON.stringify(e.checkpoint())) as EngineCheckpoint, s = cp.seats[0] as unknown as { pstate: string; station: null; officer: Officer };
-      Object.assign(s, { pstate: "hq", station: null, officer: profile().officer });
+      Object.assign(s, { pstate: "hq", station: null, officer: { ...profile().officer, work: { ...profile().officer.work, ...work } } });
       const r = await engine({ seed: SEED, restore: { checkpoint: cp, minTick: cp.tick } });
       keeper.checkpoint(r, { kind: "active", fromMs: 0, toMs: r.worldMs() });
       return r;
@@ -86,5 +86,18 @@ describe("a career in the books", () => {
     keeper.commit(r, [claim(1)]); keeper.commit(r, [claim(2, { ...needs, motorists: 0 })]); keeper.commit(r, [claim(1, { ...needs, motorists: undefined })]);
     expect(refused[0]).toMatch(/has not earned rank 1: motorists 0 of 1/); expect(refused[1]).toMatch(/has rank 0: no promotion to 2/); expect(refused).toHaveLength(3);
     expect(s.rank()).toBe(0); expect(s.p.world.incident(`rank:${s.key}:1`)).toBeNull();
+  }, 60_000);
+
+  it("a world that counted more than the books hold gives the refused rank back, at the desk too", async () => {
+    const s = await career(true), r = await s.atDesk({ motorists: 1 });
+    expect(s.join(r).rank).toBe("Patrol Officer");
+    const out = s.out(r); expect(out.map((o) => o.t)).toEqual(["rank"]);
+    r.receive(s.key, JSON.stringify({ t: "ping", c: 1 }));
+    s.keeper.commit(r, out);
+    expect(s.keeper.stats.refused).toBe(1);
+    expect((r.seatState(s.key) as unknown as { officer: Officer }).officer).toEqual(s.profile().officer);
+    const told = (r.outbox(s.key, true) as { ev?: Welcome["snap"]["ev"] }[]).flatMap((m) => m.ev ?? []).filter((e) => e.kind === "hqDesk").pop()!.desk!;
+    expect(told).toMatchObject({ rank: "Probationary Officer" }); expect(told.career).not.toHaveProperty("promoted");
+    expect(s.out(r)).toEqual([]);
   }, 60_000);
 });
