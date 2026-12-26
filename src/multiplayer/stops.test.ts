@@ -135,7 +135,9 @@ describe('giving the order', () => {
     expect(w.a.stops.order('a1', broken.id, 'nearest')).toMatch(/cannot be stopped now/);
     expect(w.a.stops.order('a1', w.A.id, 'nearest')).toMatch(/no such vehicle/);
     // a place that is not on offer
-    expect(w.a.stops.order('a1', t.id, 'place', 9)).toMatch(/cannot be used/);
+    expect(w.a.stops.order('a1', t.id, 'place', 9)).toMatch(/ask for the stopping places again/);
+    expect(w.a.stops.options('a1', t.id).length).toBeGreaterThan(0);
+    expect(w.a.stops.order('a1', t.id, 'place', 9)).toMatch(/ask for the stopping places again/);
     expect(w.a.stops.records()).toEqual([]);
     // and now it is given
     expect(send(w, w.ca, { k: 'stop', ship: t.id, dir: 'nearest' })).toBe(true);
@@ -632,6 +634,110 @@ describe('review corrections', () => {
     expect(second.state).toBe('stopped');
     expect(w.a.crime.identityOf(t)!.known).toBe(true);
     expect(w.a.sim.traffic.durableOf(t)).toBe('case');
+  }, 240_000);
+
+  it('an order for an offered place means the place that was shown, not whatever stands at that position by then', () => {
+    const w = world();
+    const t = target(w, { personality: 'experienced' });
+    const shown = w.a.stops.options('a1', t.id);
+    expect(shown.length).toBeGreaterThanOrEqual(2);
+    // the ship drives on past the first place: the list an officer would be offered now begins further on
+    w.net.run(12, 1 / 30, tail(w, t));
+    const now = w.a.stops.places(t);
+    expect(now[0].s0).toBeGreaterThan(shown[0].s0);
+    // tapping the second place shown is an order for that place
+    expect(w.a.stops.order('a1', t.id, 'place', 1)).toBeNull();
+    expect(rec(w).place).toMatchObject({ seg: shown[1].seg, s0: shown[1].s0 });
+    expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
+    // the first place shown is behind the ship by now: it cannot be ordered, and nothing else is ordered in its stead
+    w.net.run(4, 1 / 30, tail(w, t));
+    const again = w.a.stops.options('a1', t.id);
+    put(w.ada.driver, w.seg, again[0].s0 + 100, 1, 200, 4); w.ada.driver.veh.beacons = true;
+    // (the ship is moved past the place it was offered)
+    t.s = again[0].s0 + 400;
+    w.net.run(0.3);
+    expect(w.a.stops.order('a1', t.id, 'place', 0)).toMatch(/cannot be used any more/);
+    expect(w.a.stops.openFor('a1')).toBeNull();
+    // a place offered for one ship is not an order for another
+    const u = target(w, {}, w.A.s + 200, 2);
+    expect(w.a.stops.options('a1', t.id).length).toBeGreaterThan(0);
+    expect(w.a.stops.order('a1', u.id, 'place', 0)).toMatch(/ask for the stopping places again/);
+  }, 120_000);
+
+  it('the first place offered can still be ordered three seconds after the list was sent, at any speed', () => {
+    for (const speed of [120, 200, 300]) {
+      const w = world();
+      const t = target(w, { personality: 'experienced' });
+      t.v = speed; t.vDes = speed;
+      put(w.ada.driver, w.seg, t.s - 250, 1, speed, speed > 250 ? 5 : speed > 150 ? 3 : 2); w.ada.driver.veh.beacons = true;
+      w.net.run(1, 1 / 30, tail(w, t));
+      w.ca.driver.events.length = 0;
+      w.ca.control({ k: 'stopPlaces', ship: t.id });
+      w.net.run(0.4, 1 / 30, tail(w, t));
+      const ev = w.ca.driver.events.find((e) => (e as { kind: string }).kind === 'stopPlaces') as unknown as { places: { kind: string; dist: number }[] };
+      expect(ev.places.length, `speed ${speed}`).toBeGreaterThan(0);
+      w.net.run(3, 1 / 30, tail(w, t));
+      expect(send(w, w.ca, { k: 'stop', ship: t.id, dir: 'place', place: 0 }), `speed ${speed}: ${refusal(w.ca)}`).toBe(true);
+      expect(rec(w)).toMatchObject({ dir: 'place', state: 'ordered' });
+      // the nearest safe place may still be as close as the braking room allows
+      expect(w.a.stops.places(t)[0].s0).toBeLessThanOrEqual(rec(w).place!.s0);
+    }
+  }, 180_000);
+
+  it('Follow Me: a driver who stops close behind the parked patrol car is stopped, at any gap', () => {
+    for (const gap of [40, 120, 320]) {
+      const w = world();
+      cruising(w);
+      expect(send(w, w.ca, { k: 'stop', ship: w.B.id, dir: 'follow' })).toBe(true);
+      // the officer gets in front, leads for a moment and stops on the shoulder
+      put(w.ada.driver, w.seg, w.B.s + 300, 2, 200, 3);
+      w.net.run(2);
+      put(w.ada.driver, w.seg, w.A.s + 600, w.seg.lanes, 0, 0); w.ada.driver.st.braking = true; w.A.emergency = true;
+      // the driver comes to rest on the shoulder with their nose `gap` behind the patrol car's tail
+      put(w.bob.driver, w.seg, w.A.s - w.A.totLen - gap, w.seg.lanes, 0, 0); w.bob.driver.st.braking = true;
+      w.net.run(1.5);
+      expect(rec(w).state, `gap ${gap}`).toBe('stopped');
+      expect(w.cb.stop, `gap ${gap}`).toMatchObject({ state: 'stopped' });
+      expect(stopLine(w.ca.stop!)).toBe('Vehicle stopped');
+      // and they stay stopped there until released
+      w.net.run(20);
+      expect(rec(w).state, `gap ${gap}`).toBe('stopped');
+      expect(send(w, w.ca, { k: 'stopEnd' })).toBe(true);
+      expect(rec(w).state).toBe('released');
+    }
+  }, 180_000);
+
+  it('the patrol car parked close does not stop a driver counting as stopped, nor spoil the place, in the other directions', () => {
+    for (const dir of ['nearest', 'place'] as const) {
+      for (const where of ['in the place, officer just ahead', 'in the place, officer just behind', 'short of the place, officer just ahead'] as const) {
+        const w = world();
+        cruising(w);
+        const shown = w.a.stops.options('a1', w.B.id);
+        expect(send(w, w.ca, dir === 'place' ? { k: 'stop', ship: w.B.id, dir, place: 0 } : { k: 'stop', ship: w.B.id, dir })).toBe(true);
+        const place = rec(w).place!;
+        expect(place.kind).toBe('shoulder');
+        if (dir === 'place') expect(place.s0).toBe(shown[0].s0);
+        // the officer parks on the shoulder, in the stopping place or right by where the driver will stand
+        const at = where.startsWith('short') ? place.s0 - 180 : place.s0 + 250;
+        const officerS = where.endsWith('ahead') ? at + 90 : at - w.B.totLen - 60;
+        put(w.ada.driver, w.seg, officerS, w.seg.lanes, 0, 0); w.ada.driver.st.braking = true; w.A.emergency = true;
+        w.net.run(1);
+        // the place is still the place: a patrol car standing in it has not made it unusable
+        expect(rec(w).place, `${dir}, ${where}`).toMatchObject({ s0: place.s0 });
+        put(w.bob.driver, w.seg, at, w.seg.lanes, 0, 0); w.bob.driver.st.braking = true;
+        w.net.run(1.5);
+        expect(rec(w).state, `${dir}, ${where}`).toBe('stopped');
+      }
+    }
+    // a broken-down police car on the shoulder is in the way like any other ship
+    const w = world();
+    cruising(w);
+    expect(send(w, w.ca, { k: 'stop', ship: w.B.id, dir: 'nearest' })).toBe(true);
+    const first = rec(w).place!;
+    const wreck = npc(w.a.sim, w.seg, first.s0 + 200, w.seg.lanes, 'police', 0);
+    wreck.state = 'broken'; wreck.v = 0; wreck.vDes = 0;
+    w.net.run(0.5);
+    expect(rec(w).place!.s0).toBeGreaterThanOrEqual(first.s1);
   }, 240_000);
 
   it('cancelled orders cannot push a refusal out of the records', () => {
