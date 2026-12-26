@@ -20,9 +20,10 @@ import { LW, type Aux } from './network';
  * - `spare`: added to every length needed, for stopping short;
  * - `gap`: kept between two parked ships, and from the start of the bay;
  * - `exit`: kept clear at the far end of a lay-by, so that a ship leaving has room to roll while it moves out;
- * - `clear`: a body counts as inside a strip within this of its centre line.
+ * - `clear`: a body counts as inside a strip within this of its centre line;
+ * - `creep`: a driver braking on the way on to a strip rolls on at this until the rig is straight, then stops.
  */
-export const PARKING = { slope: 0.45, enterV: 70, slowing: 70, cross: 120, spare: 20, gap: 10, exit: 80, clear: 6 };
+export const PARKING = { slope: 0.45, enterV: 100, slowing: 70, cross: 120, spare: 20, gap: 10, exit: 80, clear: 6, creep: 45 };
 
 /** how far a ship `len` long rolls, once its nose is across, until all of it stands straight behind it */
 export const straightIn = (len: number): number => len + PARKING.spare;
@@ -30,6 +31,8 @@ export const straightIn = (len: number): number => len + PARKING.spare;
 export const runIn = (len: number, across = LW): number => across / PARKING.slope + straightIn(len);
 
 interface Occupant { totLen?: number }
+/** a ship standing in the strip: its nose and its length */
+export interface Standing { s: number; totLen: number }
 export interface Berth { slot: number; /** where the ship starts to move over */ from: number }
 
 /**
@@ -40,23 +43,28 @@ export interface Berth { slot: number; /** where the ship starts to move over */
  *   turns in at the start of the bay, or past the last ship parked before its berth.
  * - `prefer`: `front` takes the furthest berth it fits, which leaves the room behind it for the next ship (AI);
  *   `near` takes the first one (a driver, who is being waited for).
+ * - `standing`: the ships in the bay now, whether they have a berth or not: one held there by the police has none, and
+ *   one pulling out has not left yet.
  */
-export function berth(z: Aux, len: number, s: number, o: { inBay?: boolean; prefer?: 'front' | 'near'; self?: unknown } = {}): Berth | null {
+export function berth(z: Aux, len: number, s: number, o: { inBay?: boolean; prefer?: 'front' | 'near'; self?: unknown; standing?: Standing[] } = {}): Berth | null {
   const slots = z.slots ?? [], order = slots.map((_, i) => i);
   if ((o.prefer ?? 'front') === 'front') order.reverse();
+  // what is in the way: every berth taken, where its ship stands or will stand, and every other ship in the bay
+  const taken: { nose: number; tail: number }[] = [];
+  for (const sl of slots) if (sl.occ && sl.occ !== o.self) taken.push({ nose: sl.s, tail: sl.s - ((sl.occ as Occupant).totLen ?? 0) });
+  for (const v of o.standing ?? []) if (v !== o.self && !slots.some((sl) => sl.occ === v)) taken.push({ nose: v.s, tail: v.s - v.totLen });
   for (const i of order) {
     const sl = slots[i];
     if (sl.occ && sl.occ !== o.self) continue;
     const tail = sl.s - len;
     if (tail < z.s0 + PARKING.gap || sl.s > z.s1 - PARKING.exit) continue;
     let from = Math.max(s, z.s0), ok = true;
-    for (const [j, other] of slots.entries()) {
-      if (j === i || !other.occ || other.occ === o.self) continue;
-      if (j < i) {
-        // a ship parked before the berth: clear of its nose, turning in beyond it; from inside the bay there is no way past it
-        if (other.s + PARKING.gap > tail || (o.inBay && s < other.s)) ok = false;
-        from = Math.max(from, other.s + PARKING.gap);
-      } else if (sl.s + PARKING.gap > other.s - ((other.occ as Occupant).totLen ?? 0)) ok = false;
+    for (const t of taken) {
+      if (t.nose + PARKING.gap <= tail) {
+        // a ship before the berth: the turn in is beyond its nose; from inside the bay behind it there is no way past
+        if (o.inBay && s < t.nose) ok = false;
+        from = Math.max(from, t.nose + PARKING.gap);
+      } else if (sl.s + PARKING.gap > t.tail) ok = false;
     }
     if (!ok || from + (o.inBay ? straightIn(len) : PARKING.cross + straightIn(len)) > sl.s) continue;
     return { slot: i, from };

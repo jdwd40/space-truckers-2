@@ -884,7 +884,8 @@ export class Traffic {
       const d = st.s - v.s;
       if (d > -0.5 && d < L && d < gap && this.stopApplies(v, st)) { gap = Math.max(0.5, d); lv = 0; }
     }
-    if (v.stopAt !== null) { const d = v.stopAt - v.s; if (d > -4 && d < gap) { gap = Math.max(0.5, d); lv = 0; } }
+    // (a stopping point on the shoulder waits for the tail: a ship held at it with its body still across the lane rolls on, #126)
+    if (v.stopAt !== null && !(v.swing.length && (v.lane >= seg.lanes || v.lane < 0))) { const d = v.stopAt - v.s; if (d > -4 && d < gap) { gap = Math.max(0.5, d); lv = 0; } }
     // a car coming the other way on this carriageway's reserved strip (#61): met nose to nose, closing at both speeds
     for (const c of this.acrossList) {
       const q = c.across!;
@@ -1012,13 +1013,20 @@ export class Traffic {
    */
   private stands(v: Veh): boolean {
     if (v.swing.length) return true;
-    const seg = v.seg, n = seg.lanes;
-    if (seg.freeLat || seg.kind !== 'motorway' || v.across || v.state === 'crashed') return false;
+    return this.onStandStrip(v, v.lane);
+  }
+  /** whether `lane` of the section `v` is on is such a strip, for `v` */
+  private onStandStrip(v: Veh, lane: number): boolean {
+    const seg = v.seg, n = seg.lanes, side = lane >= n ? 1 : lane < 0 ? -1 : 0;
+    if (!side || seg.freeLat || seg.kind !== 'motorway' || v.across || v.state === 'crashed') return false;
     if (!v.isPlayer && (v.emergency || v.ignoreBlock || v.resp || v.incidentResponder)) return false;
-    const side = v.lane >= n || v.lat > seg.laneLat(n - 1) + 1 ? 1 : v.lane < 0 || v.lat < seg.laneLat(0) - 1 ? -1 : 0;
-    if (!side || seg.stripAt(side > 0 ? n : -1) === 'emergency') return false;
+    if (seg.stripAt(lane) === 'emergency') return false;
     const z = seg.auxAt(v.s, side);
     return !z || z.type === 'layby';
+  }
+  /** the ships in lay-by `z` of `seg` now: in its lane or on their way into it, whatever they are doing there */
+  standingIn(seg: Seg, z: Aux): Veh[] {
+    return seg.veh.filter((o) => !o.dead && (z.side > 0 ? o.lane >= seg.lanes : o.lane < 0) && o.s > z.s0 - 20 && o.s - o.totLen < z.s1);
   }
   /** whether all of `v`, nose to tail, stands in the strip beside the running lanes */
   bodyOff(v: Veh): boolean {
@@ -1285,6 +1293,8 @@ export class Traffic {
       if (!v.isPlayer && v.pendWait > (this.waved(v) ? 0.5 : 3) && this.trapped(v)) v.squeeze = true;
       if (v.pendT <= 0) {
         if (this.safe(v, v.pend)) {
+          // back off a lay-by or the shoulder: the body follows the nose out as it followed it in (#126)
+          if (!v.swing.length && this.onStandStrip(v, v.lane) && v.pend >= 0 && v.pend < seg.lanes) v.swing.push(v.odo, v.lat);
           v.lane = v.pend; v.pend = null; v.lcCool = (v.reckless ? 1.0 : 2.5) + this.rng.next() * 2; v.lastLC = this.clock; v.squeeze = false;
           // a stop gives up only after a while without progress: crossing ten lanes to the shoulder takes longer than that (#51)
           if (v.goShoulder) v.giveUp = 0;
@@ -1433,7 +1443,7 @@ export class Traffic {
       }
       // a berth it fits, taken early enough to slow down for (#126): with none, it drives on to the next lay-by
       if (v.slot < 0) {
-        const b = v.s > z.s0 - 500 ? berth(z, v.totLen, v.s) : null;
+        const b = v.s > z.s0 - 500 ? berth(z, v.totLen, v.s, { standing: this.standingIn(seg, z) }) : null;
         if (b) { z.slots![b.slot].occ = v; v.slot = b.slot; v.parkFrom = b.from; }
         else if (v.s > z.s0 - 500) v.wantLayby = null;
         return;
@@ -1442,7 +1452,8 @@ export class Traffic {
       // (it signals a little before the bay opens: the lane is its to take from there)
       if (v.s >= v.parkFrom - 20) {
         if (Math.max(v.s, v.parkFrom) + need > z.slots![v.slot].s) { this.freeSlot(v); v.wantLayby = null; return; }
-        v.state = 'park'; this.ask(v, n, true);
+        // (it has slowed for the bay and turns in as it opens: no second thought at the kerb)
+        v.state = 'park'; this.ask(v, n, true); v.pendT = Math.min(v.pendT, 0.2);
       }
       return;
     }

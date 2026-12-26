@@ -297,7 +297,7 @@ export class Stops implements WorldSystem {
       }
       if (!layby) for (const lb of this.world.net.laybys) {
         // (a lay-by is a place for this ship when it has a berth the whole of it fits, #126)
-        if (lb.seg !== seg || off + lb.aux.s0 < first || off + lb.aux.s0 > STOP.look || !berth(lb.aux, v.totLen, lb.aux.s0, { prefer: 'near' })) continue;
+        if (lb.seg !== seg || off + lb.aux.s0 < first || off + lb.aux.s0 > STOP.look || !berth(lb.aux, v.totLen, lb.aux.s0, { prefer: 'near', standing: this.world.traffic.standingIn(seg, lb.aux) })) continue;
         if (seg.blocks.some((k) => k.s1 > lb.aux.s0 - 300 && k.s0 < lb.aux.s1 + 300)) continue;
         layby = { kind: 'layby', seg: idx, s0: lb.aux.s0, s1: lb.aux.s1, name: lb.name };
         break;
@@ -321,7 +321,7 @@ export class Stops implements WorldSystem {
       const lb = this.world.net.laybys.find((l) => l.seg === seg && l.aux.s0 === p.s0);
       if (!lb || seg.blocks.some((k) => k.s1 > p.s0 - 300 && k.s0 < p.s1 + 300)) return false;
       // its berth there already, or one it still fits from where it is
-      return lb.aux.slots!.some((sl) => sl.occ === v) || !!berth(lb.aux, v.totLen, v.seg === seg ? v.s : lb.aux.s0, { prefer: 'near', inBay: v.seg === seg && offRunning(v) });
+      return lb.aux.slots!.some((sl) => sl.occ === v) || !!berth(lb.aux, v.totLen, v.seg === seg ? v.s : lb.aux.s0, { prefer: 'near', self: v, inBay: v.seg === seg && offRunning(v), standing: this.world.traffic.standingIn(seg, lb.aux) });
     }
     return this.shoulderClear(seg, p.s0, p.s1, v);
   }

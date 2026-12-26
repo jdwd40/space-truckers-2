@@ -9,7 +9,7 @@ import type { CallType } from './dispatch';
 import type { StopPlaceView } from './stop';
 import { Network, Seg, Trans, Services, Station, Stop, LW, Route, Layby, Goal, PASS_THROUGH_DWELL, ROUTE_POLICIES, type RouteOption, type RoutePolicy, type PoliceHQ } from '../network';
 import { Traffic, Veh, isAcross, type PlayerCtl, type View } from '../traffic';
-import { berth } from '../parking';
+import { PARKING, berth } from '../parking';
 import { Incidents, type Incident } from '../incidents';
 import { Roadworks } from '../roadworks';
 import { calculateHandling, calculateServiceBrake } from '../handling';
@@ -203,7 +203,8 @@ export class Driver implements PlayerCtl {
     if (st.speedSet === 0) this.emit({ kind: 'hintHide' });
     st.speedSet = k;
     if (st.braking) { st.braking = false; this.autoHold = false; }
-    if (this.pstate === 'parked') { this.pstate = 'drive'; this.leavingLayby = true; if (this.laybySlot) this.laybySlot.occ = null; this.laybySlot = null; this.toast('Pulling out of the lay-by'); }
+    // (the berth stays taken until the rig is out of the bay: it is still standing in it, #126)
+    if (this.pstate === 'parked') { this.pstate = 'drive'; this.leavingLayby = true; this.toast('Pulling out of the lay-by'); }
     this.sfx('click');
   }
   toggleBrake() {
@@ -242,12 +243,17 @@ export class Driver implements PlayerCtl {
     }
   }
 
+  /** on the way on to a lay-by or the shoulder with the body still across the lane (#126): a braking driver's rig rolls on until it is all across */
+  private rollsOn(v: Veh): boolean { return v.swing.length > 0 && (v.lane >= v.seg.lanes || v.lane < 0) && v.state !== 'crashed'; }
+
   // ----------------------------------------------------------- PlayerCtl: how the rig drives
   desired(v: Veh): number {
     const st = this.st;
     if (v.state === 'crashed') return 0;
     if (this.pstate === 'docked' || this.pstate === 'fuel' || this.pstate === 'pulled' || this.pstate === 'parked' || this.pstate === 'repair' || this.pstate === 'hq') return 0;
-    if (st.braking) return 0;
+    // braking on the way on to a lay-by or the shoulder: the rig rolls on until all of it is across, then stops (#126).
+    // Stopping at once left it astride the lane
+    if (st.braking) return this.rollsOn(v) ? PARKING.creep : 0;
     const cab = this.duty ? driveOf(this.duty.vehicle).speed : cabSpeedOf(st.up.cab);
     let vd = SPEEDS[st.speedSet] * cab;
     // against the traffic (#61): slowly, and only with the lights on
@@ -272,6 +278,8 @@ export class Driver implements PlayerCtl {
   brakeMin(v: Veh): number | null {
     if (v.state === 'crashed') return v.v > 0 ? -430 : null;
     if (!this.st.braking) return null;
+    // (rolling on to finish pulling over, #126: the brake holds the rig at a crawl, not at rest astride the lane)
+    if (this.rollsOn(v)) return v.v > PARKING.creep ? calculateServiceBrake(v.v, v) : null;
     for (const st of v.seg.stops) { const d = st.s - v.s; if (d > -1 && d < 1000 && st.sig.state(st.group) !== 'G') return calculateServiceBrake(v.v, v, d); }
     return calculateServiceBrake(v.v, v);
   }
@@ -983,7 +991,7 @@ export class Driver implements PlayerCtl {
       if (keepsStrip(p) || (p.goShoulder && p.lane === seg.lanes)) { /* stays where it is */ }
       else if (z && z.type === 'layby' && this.pstate === 'drive' && !this.leavingLayby && !p.emergency) {
         // the first berth the whole rig fits, with room to get straight on the way to it (#126); with none it pulls out again
-        const b = berth(z, p.totLen, p.s, { inBay: true, prefer: 'near', self: p });
+        const b = berth(z, p.totLen, p.s, { inBay: true, prefer: 'near', self: p, standing: traffic.standingIn(seg, z) });
         if (b) {
           this.pstate = 'park';
           this.laybySlot = z.slots![b.slot]; this.laybySlot.occ = p;
@@ -996,6 +1004,7 @@ export class Driver implements PlayerCtl {
       }
     } else if (p.lane < seg.lanes && p.lane >= 0) {
       this.leavingLayby = false;
+      if (this.laybySlot && this.pstate === 'drive') { this.laybySlot.occ = null; this.laybySlot = null; }
       // back in the running lanes with no strip asked for: the manoeuvre is over (#61)
       if (p.emergency && (p.pend === null || (p.pend >= 0 && p.pend < seg.lanes))) p.emergency = false;
     }
