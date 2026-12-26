@@ -50,7 +50,7 @@ Anything else gets the same empty answer: too far, the other carriageway, a taxi
 
 - `intel.lookup(key, officerShip, shipId)` and `intel.lookupsOf(key)`: an officer's last 20 lookups with time, ship id and plate, as evidence for a stop. They are not saved.
 - A stop names a ship in range, never a sighting. Only a stop calls `crime.know`.
-- The plate of an ordinary ship is not saved. When a stop puts a ship back after a restart (`crime.adopt`), it needs its plate kept as well.
+- The plate of an ordinary ship is not saved. When a stop puts a ship back after a restart (`crime.adopt`, by the key `crime.know` gave), it needs its plate kept as well: keep it in the stop record beside that key.
 
 ## Saving
 

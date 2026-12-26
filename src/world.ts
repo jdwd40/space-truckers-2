@@ -626,6 +626,8 @@ export class WorldScene extends Phaser.Scene {
   setSpeed(k: number) { if (this.mp) this.mp.control({ k: 'speed', n: k }); else this.driver.setSpeed(k); this.drainEvents(); }
   toggleBrake() { if (this.mp) this.mp.control({ k: 'brake' }); else this.driver.toggleBrake(); this.drainEvents(); }
   laneChange(d: number) { if (this.mp) this.mp.control({ k: 'lane', d: d > 0 ? 1 : -1 }); else this.driver.laneChange(d); this.drainEvents(); }
+  /** give the current job up (#104): multiplayer only, `loaded` being what the confirmation was about */
+  giveUpJob(loaded: boolean) { this.mp?.control({ k: 'cancel', loaded }); }
   acceptJob(job: Job) { if (this.mp) this.mp.control({ k: 'accept', job: job.id, ...(job.illegal && { illegal: true as const }) }); else this.driver.acceptJob(job); this.drainEvents(); }
   depart(st: Station, targetId: string, auto = false) { this.driver.depart(st, targetId, auto); this.drainEvents(); }
   makeJobs(st: Station): Job[] { return this.driver.makeJobs(st); }

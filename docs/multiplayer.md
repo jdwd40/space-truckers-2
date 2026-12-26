@@ -41,7 +41,7 @@ Client to server, at most 1 KB a frame and 30 a second (burst 45):
 { "t": "ping", "c": 1234.5 }
 ```
 
-Actions: `speed` (n 1–5), `brake`, `lane` (d ±1), `accept` (a job id on offer to this driver here: a freight contract id, #57; with `illegal: true` for [illegal work](underworld.md), #63), `cancel` (give the contract up, #57), `quote` (ok), `waypoint` (x, y), `unwaypoint`, `toHQ` (from a job board with no contract), at the Police HQ desk `duty` (`on: true` with `fleet`, a department vehicle id, or `on: false`) and `leaveHQ` (see below), and, for an officer on duty only, `lights` (on), `siren` (on) and `move` (m, a patrol manoeuvre; see Patrol controls). The vehicle field is `fleet` because `vehicle` is one of the names a message may never carry.
+Actions: `speed` (n 1–5), `brake`, `lane` (d ±1), `accept` (a job id on offer to this driver here: a freight contract id, #57; with `illegal: true` for [illegal work](underworld.md), #63), `cancel` (give the contract up, #57; `loaded` may say whether the driver was told the load is aboard, and if that is no longer so it is refused, #104), `quote` (ok), `waypoint` (x, y), `unwaypoint`, `toHQ` (from a job board with no contract), at the Police HQ desk `duty` (`on: true` with `fleet`, a department vehicle id, or `on: false`) and `leaveHQ` (see below), and, for an officer on duty only, `lights` (on), `siren` (on), `move` (m, a patrol manoeuvre; see Patrol controls), `backup` (on, #62; see [patrols](patrols.md)), and `lookup` (ship), `pin` (id, on) and `dismiss` (id) for registrations and sightings (#65; see [intel](intel.md)). The vehicle field is `fleet` because `vehicle` is one of the names a message may never carry.
 
 Server to client:
 
