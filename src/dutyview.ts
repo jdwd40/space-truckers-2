@@ -117,8 +117,8 @@ export function dutyLayout(W: number, H: number, rows: number, shifts: number, f
   return { panel: { x, y, w: pw, h: ph }, font, title, head, list, rowH, perPage, foot, buttons, pages };
 }
 
-/** "Past shifts" under the HQ desk's panel, whose bottom edge is `bottom` */
-export function pastButton(W: number, H: number, bottom: number): Rect {
-  const w = Math.min(220, W - 24), h = TOUCH;
-  return { x: (W - w) / 2, y: Math.min(bottom + 8, H - h - 4), w, h };
+/** the buttons under the HQ desk's panel, whose bottom edge is `bottom`: `n` of them side by side */
+export function deskButtons(W: number, H: number, bottom: number, n: number): Rect[] {
+  const h = TOUCH, w = Math.min(200, (W - 24 - (n - 1) * 8) / n), y = Math.min(bottom + 8, H - h - 4), x = (W - n * w - (n - 1) * 8) / 2;
+  return Array.from({ length: n }, (_, i) => ({ x: x + i * (w + 8), y, w, h }));
 }

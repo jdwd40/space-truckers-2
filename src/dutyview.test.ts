@@ -5,7 +5,7 @@ vi.mock('phaser', async () => (await import('./test-phaser')).phaserStub);
 vi.mock('./radio', () => ({ radio: {} }));
 vi.mock('./audio', () => ({ sfx: {} }));
 
-import { dutyCard, dutyCardBox, dutyLayout, dutySheet, overCard, pastButton, type Rect } from './dutyview';
+import { dutyCard, dutyCardBox, dutyLayout, dutySheet, overCard, deskButtons, type Rect } from './dutyview';
 import { patrolCompact, patrolPhoneLayout } from './patrolhud';
 import type { DutyRec } from './sim/duty';
 import { bus } from './state';
@@ -78,11 +78,11 @@ describe('layout', () => {
     }
   });
 
-  it.each(SIZES)('keeps the past shifts button on %i×%i', (W, H) => {
-    for (const bottom of [H / 2, H - 12]) {
-      const q = pastButton(W, H, bottom);
-      expect(inside(q, { x: 0, y: 0, w: W, h: H })).toBe(true);
-      expect(q.h).toBeGreaterThanOrEqual(44);
+  it.each(SIZES)('keeps the buttons under the desk on %i×%i', (W, H) => {
+    for (const bottom of [H / 2, H - 12]) for (const n of [1, 2]) {
+      const all = deskButtons(W, H, bottom, n);
+      for (const q of all) { expect(inside(q, { x: 0, y: 0, w: W, h: H })).toBe(true); expect(Math.min(q.w, q.h)).toBeGreaterThanOrEqual(44); }
+      if (n === 2) expect(meet(all[0], all[1])).toBe(false);
     }
   });
 
