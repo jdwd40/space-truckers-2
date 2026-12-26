@@ -41,6 +41,8 @@ export interface SeatState {
   duty?: { vehicle: string; truckFuel: number } | null;
   /** the HQ desk has been seen on this visit and the rig is leaving it (it does not stop there again) */
   hqDone?: boolean;
+  /** the last speed camera this driver was fined at and how far they had driven then (#65), so that one crossing is fined once */
+  camera?: { id: string; odo: number } | null;
 }
 
 /** the world apart from its seats: the clock, what quiet steps have left over, signal phases, passengers waiting */

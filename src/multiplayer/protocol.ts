@@ -77,7 +77,15 @@ export type Action =
    * officer-only (#62, src/sim/backup.ts): ask for an AI patrol unit to come (`on: true`), or cancel the call and let
    * the unit go (`on: false`). Refused when it would change nothing
    */
-  | { k: 'backup'; on: boolean };
+  | { k: 'backup'; on: boolean }
+  /**
+   * officer-only (#65, src/sim/sightings.ts): the registration of a ship nearby on the officer's carriageway, by its id on
+   * the road. The answer is the officer's own `lookup` event, whose `reg` is null for any ship that cannot be looked up
+   */
+  | { k: 'lookup'; ship: number }
+  /** officer-only (#65): keep a sighting at the top of the list, or let it go; take one off the officer's own list */
+  | { k: 'pin'; id: number; on: boolean }
+  | { k: 'dismiss'; id: number };
 
 /**
  * `in`: one control. `seq` numbers a connection's inputs from 1 upwards; `tick` is the authority tick the client's
@@ -98,6 +106,8 @@ const isNum = (v: unknown, lo: number, hi: number): v is number => typeof v === 
 import type { HQDesk } from '../sim/fleet';
 import type { BackupRec } from '../sim/backup';
 export type { BackupRec, BackupState } from '../sim/backup';
+import type { CameraFine, IntelRec, Registration } from '../sim/sightings';
+export type { CameraFine, IntelRec, Registration, Sighting } from '../sim/sightings';
 import type { MarketWire } from '../market';
 export type { HQDesk } from '../sim/fleet';
 
@@ -144,6 +154,9 @@ function parseAction(a: unknown): Action | string {
     case 'siren': return extra(['on']) ?? (typeof a.on === 'boolean' ? { k: 'siren', on: a.on } : 'siren on must be true or false');
     case 'move': return extra(['m']) ?? (typeof a.m === 'string' && (PATROL_MOVES as readonly string[]).includes(a.m) ? { k: 'move', m: a.m as PatrolMove } : `move m must be one of ${PATROL_MOVES.join(', ')}`);
     case 'backup': return extra(['on']) ?? (typeof a.on === 'boolean' ? { k: 'backup', on: a.on } : 'backup on must be true or false');
+    case 'lookup': return extra(['ship']) ?? (isInt(a.ship, 1, LIMITS.maxSeq) ? { k: 'lookup', ship: a.ship } : 'lookup needs a ship id');
+    case 'pin': return extra(['id', 'on']) ?? (isInt(a.id, 1, LIMITS.maxSeq) && typeof a.on === 'boolean' ? { k: 'pin', id: a.id, on: a.on } : 'pin needs a sighting id and on');
+    case 'dismiss': return extra(['id']) ?? (isInt(a.id, 1, LIMITS.maxSeq) ? { k: 'dismiss', id: a.id } : 'dismiss needs a sighting id');
     default: return `unknown control ${String(a.k).slice(0, 20)}`;
   }
 }
@@ -232,6 +245,8 @@ export interface SelfRec {
   underworld?: UnderworldRec;
   /** the backup this officer has asked for (#62): absent or null with no call open */
   backup?: BackupRec | null;
+  /** the sightings this on-duty officer is shown (#65): on joining or starting a shift, then only in the snapshot after they changed */
+  intel?: IntelRec;
 }
 
 /** a driver's standing with the underworld, and the contacts who deal with them: told to nobody else */
@@ -255,6 +270,10 @@ export type EvWire =
   /** `illegal`: the illegal work this driver may take here (#63), marked as such and apart from `jobs`; absent if none */
   | { kind: 'board'; station: string; jobs: unknown[]; illegal?: unknown[]; result: unknown }
   | { kind: 'police'; reason: string; fine: number }
+  /** this driver's own speed camera fine (#65) */
+  | ({ kind: 'camera' } & CameraFine)
+  /** the answer to this officer's lookup of `ship` (#65); null when it cannot be looked up, whatever the reason */
+  | { kind: 'lookup'; ship: number; reg: Registration | null }
   | { kind: 'repairQuote'; quote: unknown }
   | { kind: 'hqDesk'; desk: HQDesk }
   | { kind: 'docked'; station: string }
