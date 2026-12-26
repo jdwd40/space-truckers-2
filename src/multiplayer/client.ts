@@ -27,6 +27,7 @@ import { lingerSeconds } from './interest';
 import type { BoardGate } from '../boardgate';
 import type { MarketWire } from '../market';
 import type { DispatchRec, IntelRec, StopView, UnderworldRec } from './protocol';
+import type { DutyRec } from '../sim/duty';
 import { plainRefusal, refusedJob } from '../boardgate';
 import {
   NO_PEND, FLAG, VTYPES, VSTATES, netFingerprint,
@@ -155,6 +156,8 @@ export class NetClient {
   takeOver: TakeOver | null = null;
   /** the dispatch calls this officer is shown, and their own (#71), as the authority last reported them; null off duty */
   dispatch: DispatchRec | null = null;
+  /** this officer's duty statement (#72): of the shift under way or, with `endedMs`, the one just finished; null before any */
+  statement: DutyRec | null = null;
   private stopShoulder = false;
   /** what decides whether a job board that waited its turn still opens */
   boardGate(): BoardGate { return { mode: this.driver.st.mode, authorityMode: this.authorityMode, choosing: this.choosing() }; }
@@ -377,6 +380,7 @@ export class NetClient {
     if (snap.me.intel) this.intel = snap.me.intel;
     if (!snap.me.duty) this.intel = null;
     if (snap.me.inspect !== undefined) this.inspect = snap.me.inspect;
+    if (snap.me.statement) this.statement = snap.me.statement;
     for (const e of snap.ev) { const s = this.event(e); if (s) this.driver.events.push(s); }
     // what a ship looks like is sent once, when it first comes into view: keep it even from a snapshot skipped over
     for (const m of snap.meta) this.meta.set(m[0], m);
