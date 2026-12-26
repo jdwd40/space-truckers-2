@@ -8,8 +8,6 @@ export const ARREST = {
   legit: 10,
   /** professional reputation lost by an officer for a wrongful arrest */
   wrongful: 5,
-  /** arrests kept in an officer's seat until the duty statement counts them (#72) */
-  casesKept: 200,
   /** ended stops kept in a seat: more than can end between two saves of the world */
   endedKept: 10,
 } as const;

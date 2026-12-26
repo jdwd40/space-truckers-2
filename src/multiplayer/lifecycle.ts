@@ -10,6 +10,8 @@
  */
 import type { DriveState, DriverState } from '../sim/sim';
 import type { StopState } from '../sim/stop';
+import type { Counted, DutyBook, DutyEntry } from '../duty';
+import type { OfficerStanding } from '../sim/fleet';
 
 export const CHECKPOINT_VERSION = 1;
 
@@ -46,8 +48,12 @@ export interface SeatState {
   camera?: { id: string; odo: number } | null;
   /** the last few traffic stops this account was party to that have ended (#68), and how: a restart from an older save does not take them up again */
   ended?: EndedStop[];
-  /** the arrests this officer has made that the duty statement has not counted yet (#68, for #72) */
-  cases?: ArrestCase[];
+  /** the officer career's rank, reputation and pay as last settled (#72); like money, the host puts the books' own figures here on restore */
+  officer?: OfficerStanding;
+  /** the duty statements and what they are made from (#72); absent in a seat kept before it */
+  book?: DutyBook;
+  /** when this driver last counted for police (#72) */
+  counted?: Counted;
 }
 
 export interface EndedStop { id: string; state: StopState; why: string }
@@ -59,7 +65,7 @@ export interface ArrestCase {
   atMs: number;
   /** the officer who made the arrest */
   by: string;
-  /** everyone who finished a check at that stop, in order: who shares in a capture is #72's to decide */
+  /** everyone who finished a check at that stop, in order: they share in a capture (#72) */
   attended: string[];
   /** the contract that failed with a capture; null for an AI driver and a wrongful arrest */
   contractId: string | null;
@@ -113,9 +119,17 @@ export type Outcome = (
   | {
       /**
        * an officer's arrest (#68), once per stop: `key` is the officer. A capture follows the `contract` outcome of the
-       * same tick that failed its contract; a wrongful arrest costs the officer `reputation` (negative)
+       * same tick that failed its contract; a wrongful arrest costs the officer `reputation` and `pay` (both negative)
        */
-      t: 'arrest'; key: string; eventId: string; tick: number; arrest: ArrestCase; subject: string | null; reputation?: number;
+      t: 'arrest'; key: string; eventId: string; tick: number; arrest: ArrestCase; subject: string | null; reputation?: number; pay?: number;
+    }
+  | {
+      /**
+       * what a shift did to an officer's own pay and reputation (#72): salary, a deduction, a share of a capture's bonus,
+       * or a mark for conduct. `capture`: the arrest it is for, already recorded, which the `first` share marks as paid.
+       * `inspection`: a complete inspection to keep a record of, with nothing paid
+       */
+      t: 'duty'; key: string; eventId: string; tick: number; entries: DutyEntry[]; capture?: { id: string; first: boolean }; inspection?: true;
     }
   | {
       /** a career change at the Police HQ desk (#60): a shift started in department vehicle `vehicle`, or ended */

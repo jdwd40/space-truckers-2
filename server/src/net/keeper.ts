@@ -62,6 +62,14 @@ function arrestEntries(accountId: number, o: { readonly fine?: number; readonly 
   return [...entry("funds", -(o.fine ?? 0)), ...entry("legit_reputation", o.legit ?? 0)];
 }
 
+/** What an outcome does to an officer's own pay and reputation (#68, #72), as ledger entries; `incident` is what they are for. */
+function officerEntries(accountId: number, list: readonly { balance: "funds" | "reputation"; amount: number; reason: string }[], incident?: string): LedgerEntryInput[] {
+  return list.filter((e) => e.amount).map((e) => ({
+    accountId, career: "officer", balance: e.balance === "funds" ? "funds" : "professional_reputation", amount: e.amount, reason: e.reason,
+    ...(incident ? { ref: { kind: "incident" as const, id: incident } } : {}),
+  }));
+}
+
 /** The account a seat key ("a<id>") belongs to. */
 export function accountOf(key: string): number {
   const m = /^a(\d+)$/.exec(key);
@@ -113,8 +121,9 @@ export class WorldKeeper implements WorldKeeping {
       } else if (careers.role === "officer" && careers.officer.issuedVehicle && duty?.vehicle !== careers.officer.issuedVehicle) {
         duty = { vehicle: careers.officer.issuedVehicle, truckFuel: duty?.truckFuel ?? (typeof st["fuel"] === "number" ? st["fuel"] : 1) };
       }
-      // standing, like money, is as the ledger has it (#63)
-      seats.push({ ...ss, contractId, st, duty, underworld: careers.trucker.underworldReputation });
+      // standing, like money, is as the ledger has it (#63), and so are the officer's pay and reputation (#72)
+      const officer = { rank: careers.officer.rank, reputation: careers.officer.professionalReputation, funds: careers.officer.funds };
+      seats.push({ ...ss, contractId, st, duty, underworld: careers.trucker.underworldReputation, officer });
     }
     const base: EngineWorldState = world ?? { v: 1, tick: 0, clk: 0, quietCarryMs: 0, signals: [], pax: [], systems: {} };
     // seats saved before any checkpoint (a crash in the first interval) come back in a world of the configured seed
@@ -232,10 +241,25 @@ export class WorldKeeper implements WorldKeeping {
         eventId: o.eventId,
         worldTimeMs,
         transitions: [{ entity: "incident", id: o.eventId, from: "open", to: "recorded" }],
-        entries: o.reputation
-          ? [{ accountId, career: "officer", balance: "professional_reputation", amount: o.reputation, reason: "wrongful arrest", ref: { kind: "incident", id: o.eventId } }]
-          : [],
+        entries: officerEntries(accountId, [
+          { balance: "reputation", amount: o.reputation ?? 0, reason: "wrongful arrest" }, { balance: "funds", amount: o.pay ?? 0, reason: "wrongful arrest" },
+        ], o.eventId),
       }).status;
+    }
+    if (o.t === "duty") {
+      const transitions: Transition[] = [];
+      if (o.capture) {
+        // a bonus stands on its capture: if the books refused that, there is none
+        const c = this.#p.world.incident(o.capture.id);
+        if (c?.kind !== "capture" || (c.status !== "recorded" && c.status !== "paid")) throw new SettlementError("stale-transition", `no capture ${o.capture.id} for ${o.eventId}`);
+        if (o.capture.first) transitions.push({ entity: "incident", id: o.capture.id, from: "recorded", to: "paid" });
+      }
+      if (o.inspection) {
+        // the officer's own record, for their career (#73)
+        this.#p.world.openIncident({ id: o.eventId, kind: "inspection", status: "open", subjectAccountId: accountId, contractId: null, openedWorldMs: worldTimeMs });
+        transitions.push({ entity: "incident", id: o.eventId, from: "open", to: "recorded" });
+      }
+      return this.#p.settlement.settleInTransaction({ eventId: o.eventId, worldTimeMs, transitions, entries: officerEntries(accountId, o.entries, o.capture?.id) }).status;
     }
     if (o.t === "role") {
       const status = this.#p.careers.changeRoleInTransaction(accountId, { role: o.role, vehicle: o.vehicle });

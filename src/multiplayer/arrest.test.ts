@@ -80,14 +80,14 @@ describe('an arrest on evidence', () => {
     expect(send(w, w.ca, { k: 'arrest' })).toBe(true);
     const out = w.a.drainOutcomes();
     const caseId = `stop:${r.id}:${r.orderedMs}`;
-    expect(out).toHaveLength(2);
+    expect(out.map((o) => o.t)).toEqual(['contract', 'arrest', 'duty']); // (the bonus: #72)
     expect(out[0]).toMatchObject({ t: 'contract', key: 'b1', eventId: `contract:${id}:failed`, contractId: id, to: 'failed', reason: 'confiscated', fine, legit: -ARREST.legit });
     expect(out[1]).toMatchObject({ t: 'arrest', key: 'a1', eventId: caseId, subject: 'b1', arrest: { id: caseId, kind: 'capture', by: 'a1', attended: ['a1'], contractId: id } });
     expect(out[1]).not.toHaveProperty('reputation');
     // both seats go with it, in the same tick
     expect(out[0].tick).toBe(out[1].tick);
     expect(out[0].seat).toMatchObject({ key: 'b1', contractId: null, station: 'harbor', pstate: 'docked', st: { job: null, money: before.money - fine } });
-    expect(out[1].seat).toMatchObject({ key: 'a1', cases: [{ id: caseId, kind: 'capture' }] });
+    expect(out[1].seat).toMatchObject({ key: 'a1', ended: [{ id: caseId, state: 'arrested' }], book: { shift: { lines: [{ text: 'Capture' }] } } });
     expect(d).toMatchObject({ pstate: 'docked', station: { id: 'harbor' } });
     expect(d.st).toMatchObject({ job: null, mode: 'board', deliveries: before.deliveries, fines: fine });
     expect(d.veh.trailers).toEqual([]);
@@ -139,7 +139,7 @@ describe('an arrest on evidence', () => {
     expect(check(w, 'cargo')).toMatchObject({ code: 'matches' });
     expect(send(w, w.ca, { k: 'arrest' })).toBe(true);
     expect(arrests(w.a.drainOutcomes())).toEqual([expect.objectContaining({ arrest: expect.objectContaining({ kind: 'wrongful' }) })]);
-    expect(w.ada.cases.map((c) => c.kind)).toEqual(['capture', 'wrongful']);
+    expect(w.ada.book.shift!.lines.map((l) => l.text)).toEqual(['Capture', 'Wrongful arrest']);
   }, 180_000);
 
   it('is the holding officer’s, and names everyone who finished a check', () => {
@@ -153,7 +153,6 @@ describe('an arrest on evidence', () => {
     // both at once: only the officer who holds the stop makes it
     w.ca.control({ k: 'arrest' }); w.cc!.control({ k: 'arrest' }); w.net.run(0.5);
     expect(arrests(w.a.drainOutcomes())).toEqual([expect.objectContaining({ key: 'c1', arrest: expect.objectContaining({ by: 'c1', attended: ['a1', 'c1'] }) })]);
-    expect(w.ada.cases).toEqual([]);
   }, 120_000);
 });
 
@@ -297,7 +296,7 @@ describe('leaving', () => {
     w.net.disconnect('b1'); w.net.run(1);
     expect(w.bob.driver.held).toBe(true);
     expect(send(w, w.ca, { k: 'arrest' }), refusal(w.ca)).toBe(true);
-    expect(w.a.drainOutcomes().map((o) => o.t)).toEqual(['contract', 'arrest']);
+    expect(w.a.drainOutcomes().map((o) => o.t)).toEqual(['contract', 'arrest', 'duty']);
     const cb = w.net.connect('b1', 'bob', { station: 'kestrel', rttMs: 60 }); w.net.run(1);
     expect(cb.driver.st).toMatchObject({ mode: 'board', job: null });
     expect(w.bob.driver).toMatchObject({ held: false, pstate: 'docked', station: { id: 'harbor' } });
@@ -318,7 +317,7 @@ describe('leaving', () => {
   it('for good is no way out once the load is found, and no guilt before it is', () => {
     const { w } = caught();
     w.a.disconnect('b1', true); w.net.run(0.5);
-    expect(w.a.drainOutcomes()).toMatchObject([{ t: 'contract', key: 'b1' }, { t: 'arrest', key: 'a1', arrest: { kind: 'capture' } }]);
+    expect(w.a.drainOutcomes().filter((o) => o.t !== 'duty')).toMatchObject([{ t: 'contract', key: 'b1' }, { t: 'arrest', key: 'a1', arrest: { kind: 'capture' } }]);
     expect(rec(w).state).toBe('arrested');
 
     const s = smuggler();
@@ -345,8 +344,8 @@ describe('a restart from a save made during the stop', () => {
     const from = b.seat('a1')!;
     expect(b.receive('a1', JSON.stringify({ t: 'in', seq: 1, tick: b.tick, a: { k: 'arrest' } })).ok).toBe(true);
     b.step();
-    expect(b.drainOutcomes().map((o) => o.t)).toEqual(['contract', 'arrest']);
-    expect(from.cases).toHaveLength(1);
+    expect(b.drainOutcomes().map((o) => o.t)).toEqual(['contract', 'arrest', 'duty']);
+    expect(from.book.shift!.lines).toHaveLength(1);
   }, 120_000);
   it('does not take up again a stop whose arrest was committed since', () => {
     const { w } = caught(), cp = copy(w.a.checkpoint()), id = w.bob.contractId!;
@@ -356,7 +355,7 @@ describe('a restart from a save made during the stop', () => {
     expect(b.stops.openFor('a1')).toBeNull();
     expect(b.freight.contractOf('b1')).toBeNull();
     expect(b.seat('b1')!.driver).toMatchObject({ pstate: 'docked', station: { id: 'harbor' }, st: { job: null } });
-    expect(b.seat('a1')!.cases).toHaveLength(1);
+    expect(b.seat('a1')!.book.shift!.lines).toHaveLength(1);
     b.connect('a1', { name: 'ada' }); b.connect('b1', { name: 'bob' }); for (let i = 0; i < 50; i++) b.step();
     expect(b.drainOutcomes()).toEqual([]);
   }, 120_000);
@@ -382,6 +381,6 @@ describe('a restart from a save made during the stop', () => {
     const out = copy(w.a.drainOutcomes()), bob = cp.seats.find((s) => s.key === 'b1')!;
     const b = restored(cp, [out[0].seat!, bob], out[0].tick, []);
     expect(b.stops.records()[0]).toMatchObject({ state: 'arrested' });
-    expect(b.seat('a1')!.cases).toHaveLength(1);
+    expect(b.seat('a1')!.book.shift!.lines).toHaveLength(1);
   }, 120_000);
 });

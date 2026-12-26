@@ -386,13 +386,14 @@ export class Driver implements PlayerCtl {
   onCrashed(inc: Incident, atFault: boolean, other: Veh | null, fee: number) {
     const st = this.st, p = this.veh;
     // an officer's bumps come out of duty pay (#72), never the trucker's money
-    if (this.duty) fee = 0;
+    const own = !this.duty;
+    if (!own) fee = 0;
     st.money = Math.max(0, st.money - fee); st.fines += fee; this.emit({ kind: 'save' });
     st.braking = true; st.speedSet = 0; this.autoHold = false; this.armed = null;
     if (st.job) st.job.delayed = true;
     this.sfx('crash'); this.emit({ kind: 'shake', dur: 420, amount: 0.008 });
     const who = inc.waitFor ? 'The crew will finish at the scene ahead, then come to you' : 'Police and a repair truck are coming';
-    this.toast(atFault ? `💥 Accident! ${money(fee)} paid. ${who} — your delivery clock is paused.` : `💥 Accident — not your fault! ${who} — your delivery clock is paused.`, '#ffb4b4', 6000);
+    this.toast(!own ? `💥 Accident! ${who}.` : atFault ? `💥 Accident! ${money(fee)} paid. ${who} — your delivery clock is paused.` : `💥 Accident — not your fault! ${who} — your delivery clock is paused.`, '#ffb4b4', 6000);
     this.hint('crash', 'After a crash, both ships wait for police and a repair truck. Your delivery clock stops while you wait, and you get a little extra time when you set off.');
     if (inc.waitFor || other && (other.state === 'crashed' || other.state === 'broken')) this.hint('wreck', 'You hit a vehicle that was already stopped. Watch the sat-nav for coned-off lanes and move over early — the police deal with one scene at a time.');
     this.track('death', { levelId: st.job ? st.job.id : 'free-roam', x: p.x, y: p.y, name: 'accident' });
@@ -412,10 +413,12 @@ export class Driver implements PlayerCtl {
     this.sfx('chime');
   }
   onBump(fee: number, atFault: boolean, saved = false) {
-    const st = this.st;
+    const st = this.st, own = !this.duty;
+    if (!own) fee = 0;
     st.money = Math.max(0, st.money - fee); st.fines += fee; this.emit({ kind: 'save' });
     this.sfx('bump'); this.emit({ kind: 'shake', dur: 160, amount: 0.004 });
-    if (saved) this.toast(atFault ? `Your sturdy bumpers took a big hit — no accident! ${money(fee)} repair fee` : 'Your sturdy bumpers took a big hit — no accident, and no charge', '#9fe9ff', 3600);
+    if (!own) this.toast(saved ? 'Your sturdy bumpers took a big hit — no accident' : 'Bump! Small scrape', '#ffd27a', 2400);
+    else if (saved) this.toast(atFault ? `Your sturdy bumpers took a big hit — no accident! ${money(fee)} repair fee` : 'Your sturdy bumpers took a big hit — no accident, and no charge', '#9fe9ff', 3600);
     else this.toast(atFault ? `Bump! Small scrape — ${money(fee)} repair fee` : 'Bump! The other ship cut in — no charge', '#ffd27a', 3200);
     this.track('bump', { fee, atFault });
   }
@@ -1160,15 +1163,22 @@ export class Sim {
       for (const seg of st.dep) this.traffic.addGate(seg, edgeS(seg, st, STATION_R, false) + 170);
     }
     this.inc = new Incidents(this.net, this.traffic, {
-      playerCrashed: (rig, inc, atFault, other, fee) => this.driverOf(rig)?.onCrashed(inc, atFault, other, fee),
+      playerCrashed: (rig, inc, atFault, other, fee) => { this.driverOf(rig)?.onCrashed(inc, atFault, other, fee); this.touched(rig, 'crash', atFault, other); },
       playerReleased: (rig, inc) => this.driverOf(rig)?.onReleased(inc),
-      bump: (rig, fee, atFault, _o, saved) => this.driverOf(rig)?.onBump(fee, atFault, saved),
+      bump: (rig, fee, atFault, other, saved) => { this.driverOf(rig)?.onBump(fee, atFault, saved); this.touched(rig, 'bump', atFault, other); },
     });
     this.computeCosts();
     // the road mechanics of patrol manoeuvres (#61); who may ask is the authority's to decide
     this.patrolMoves = new PatrolRules(this);
     // a car against the traffic that meets a ship head on: both are stopped, and the officer hears of it
-    this.traffic.onHeadOn = (rig) => this.driverOf(rig)?.onBump(0, true, false);
+    this.traffic.onHeadOn = (rig, other) => { this.driverOf(rig)?.onBump(0, true, false); this.touched(rig, 'bump', true, other); };
+  }
+
+  /** shared worlds only (#72): a patrol car on duty has bumped or crashed into something */
+  onContact: ((d: Driver, what: 'bump' | 'crash', atFault: boolean, ship: number) => void) | null = null;
+  private touched(rig: Veh, what: 'bump' | 'crash', atFault: boolean, other: Veh | null) {
+    const d = this.driverOf(rig);
+    if (d?.duty) this.onContact?.(d, what, atFault, other?.id ?? 0);
   }
 
   /** the driver whose rig this is */
