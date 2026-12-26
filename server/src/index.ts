@@ -111,7 +111,7 @@ export async function restoreAndOpen(backupPath: string, config: ServerConfig, o
   return { ...p, replacedDatabaseCopy };
 }
 
-function checkIntegrity(store: Store): void {
+export function checkIntegrity(store: Store): void {
   const integrity = store.integrityCheck();
   if (integrity !== "ok") throw new IntegrityError(`database integrity check failed: ${integrity}`);
   const fk = store.all("PRAGMA foreign_key_check");

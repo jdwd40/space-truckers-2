@@ -110,7 +110,7 @@ async function boot(dir: string, o: Opts = {}, wall = new TestClock()): Promise<
     host: "127.0.0.1", port: 0, origins: [ORIGIN], enginePath: ENGINE, staticDir: null, worldSeed: SEED,
     admissionCapacity: o.capacity ?? 8, tickHz: 50, snapshotHz: 20, connectionTimeoutSeconds: 600, trialDelayMs: 0,
     gracePeriodSeconds: o.graceSeconds ?? 120, quietIntervalSeconds: 60, checkpointIntervalSeconds: 10, wakeTargetSeconds: 5,
-    downtimeCatchUpSeconds: o.catchUpSeconds ?? 0,
+    downtimeCatchUpSeconds: o.catchUpSeconds ?? 0, statusIntervalSeconds: 0,
   };
   const server = createGameServer({ persistence, host, net, config });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

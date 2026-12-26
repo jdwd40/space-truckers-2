@@ -26,6 +26,7 @@ The world the authority runs is the game's own simulation, bundled by `npm run s
 | `src/world.ts` | World time, checkpoint, kept seats, contracts and incidents with stable IDs. |
 | `src/commands.ts` | Account-bound commands with stored receipts. |
 | `src/index.ts` | `openPersistence(config)` and `restoreAndOpen(backup, config)`. |
+| `src/ops.ts` | The operator's commands: `backup`, `check`, `restore` (#74, [docs/operations.md](../docs/operations.md)). |
 | `src/net/gateway.ts` | Sign-in endpoints, the `/ws` upgrade (Origin + login cookie), static files for local trials. |
 | `src/net/host.ts` | The real-time loop, one connection per account, capacity with grace periods, heartbeat timeout, slow-reader shedding; active and quiet modes (#49). |
 | `src/net/keeper.ts` | The persistent world in the database: outcomes committed once, seats, checkpoints, restore, the downtime catch-up (#49). |
@@ -68,13 +69,15 @@ Account-bound commands (`CommandGateway.handle(loginToken, envelope)`) always ac
 - Before upgrading an existing database it takes an online backup next to it (`<db>.v<from>-<time>.bak`; turn off with `ST_BACKUP_BEFORE_MIGRATE=0`).
 - On every open it runs `PRAGMA integrity_check`, `PRAGMA foreign_key_check` and the ledger audit.
 
-Current versions: 1 accounts and login sessions; 2 world, careers, obligations and the ledger (with a backfill of careers for older accounts); 3 command receipts.
+Current versions: 1 accounts and login sessions; 2 world, careers, obligations and the ledger (with a backfill of careers for older accounts); 3 command receipts; 4 persistent world seats and steps.
 
 ## Durability, backup and restore
 
+Deploying, watching and recovering a server, step by step: [docs/operations.md](../docs/operations.md) (#74).
+
 - WAL journal with `synchronous=FULL`, so a committed ledger entry survives power loss as well as a killed process.
 - `persistence.backupTo(path)` takes a consistent online copy while the server runs.
-- To restore: stop the server, then call `restoreAndOpen(backup, config)`. It copies the backup to a staging file and validates the copy as fully as an open would: integrity, migration history (an older backup is migrated forward; a newer or edited history is refused), references and the ledger audit. Only a staged copy that passes is installed. Before installing, the live database's committed WAL is checkpointed and a full copy is kept (`<db>.before-restore-<time>.bak`). The copy is then renamed over the live file in one step. A rejected backup leaves the live database and its WAL as they were.
+- To restore: stop the server, then run `node server/src/ops.ts restore <file>` (`restoreAndOpen(backup, config)`); it is refused while a server has the database open. It copies the backup to a staging file and validates the copy as fully as an open would: integrity, migration history (an older backup is migrated forward; a newer or edited history is refused), references and the ledger audit. Only a staged copy that passes is installed. Before installing, the live database's committed WAL is checkpointed and a full copy is kept (`<db>.before-restore-<time>.bak`). The copy is then renamed over the live file in one step. A rejected backup leaves the live database and its WAL as they were.
 - Everything settled after the backup was taken is gone, and so are logins made after it. The authority replays the events it still holds, and each applies once.
 
 ## Configuration
@@ -92,8 +95,7 @@ Current versions: 1 accounts and login sessions; 2 world, careers, obligations a
 ## Left for later issues
 
 - Network transport, the login HTTP endpoints, admission capacity and presence and grace periods (#48, #49). `auth/http.ts` has the cookie and Origin helpers they need; per-IP rate limiting belongs there too.
-- Freight rules beyond `contract.accept` (#57), colony stock (#56). Officer rank and reputation are read for the HQ desk but nothing earns them yet.
-- Scheduled backups and the state directory (#42).
+- Freight rules beyond `contract.accept` (#57), colony stock (#56).
 
 ### Multiplayer authority (#48)
 
@@ -113,3 +115,4 @@ Current versions: 1 accounts and login sessions; 2 world, careers, obligations a
 | `ST_CHECKPOINT_INTERVAL_SECONDS` | 10 | World seconds between checkpoints while active: the most a crash rewinds positions |
 | `ST_WAKE_TARGET_SECONDS` | 5 | Target for the first join after a quiet period (recorded; see `server/bench/lifecycle.ts`) |
 | `ST_DOWNTIME_CATCH_UP_SECONDS` | 0 | World time applied once after a restart for the downtime; 0 stops world time while down |
+| `ST_STATUS_INTERVAL_SECONDS` | 300 | Real seconds between `status` lines in the log while somebody is playing; 0 writes none (#74) |

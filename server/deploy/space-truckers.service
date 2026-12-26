@@ -1,0 +1,36 @@
+# Example unit for the game server (#74, docs/operations.md). Copy it to
+# /etc/systemd/system/, change the paths, and keep the settings, with the
+# invite code, in /etc/space-truckers/server.env (root, mode 0600).
+[Unit]
+Description=Space Truckers 2 world
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+User=space-truckers
+WorkingDirectory=/opt/space-truckers/current
+EnvironmentFile=/etc/space-truckers/server.env
+Environment=ST_DB_PATH=/var/lib/space-truckers/world.db
+ExecStart=/usr/local/bin/node server/src/net/main.ts
+Restart=on-failure
+RestartSec=2
+# it saves the world and says goodbye to its drivers on SIGTERM
+TimeoutStopSec=20
+StateDirectory=space-truckers
+StateDirectoryMode=0700
+UMask=0077
+MemoryMax=768M
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

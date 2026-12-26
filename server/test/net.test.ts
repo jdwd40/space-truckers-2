@@ -51,7 +51,7 @@ async function start(over: { capacity?: number; timeoutMs?: number; manual?: boo
   const net: NetConfig = {
     host: "127.0.0.1", port: 0, origins: [ORIGIN], enginePath: ENGINE, staticDir: over.staticDir ?? null, worldSeed: 5,
     admissionCapacity: over.capacity ?? 8, tickHz: 50, snapshotHz: 20, connectionTimeoutSeconds: 5, trialDelayMs: 0,
-    gracePeriodSeconds: 120, quietIntervalSeconds: 60, checkpointIntervalSeconds: 10, wakeTargetSeconds: 5, downtimeCatchUpSeconds: 0,
+    gracePeriodSeconds: 120, quietIntervalSeconds: 60, checkpointIntervalSeconds: 10, wakeTargetSeconds: 5, downtimeCatchUpSeconds: 0, statusIntervalSeconds: 0,
   };
   const server = createGameServer({ persistence, host, net, config });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -214,6 +214,19 @@ describe("the game connection", () => {
     expect(ofType(first, "bye")).toEqual([{ t: "bye", why: "replaced" }]);
     expect(w2.you.id).toBe(w1.you.id);
     expect(r.host.connections).toBe(1);
+  });
+
+  it("tells the machine's monitor how it is doing, and nothing about anybody", async () => {
+    const r = await start();
+    await connect(r, await register(r, "ada"));
+    await until(() => r.host.stats.ticks > 5);
+    const res = await fetch(`${r.base}/healthz`), h = (await res.json()) as Record<string, unknown>;
+    expect(res.status).toBe(200);
+    expect(h).toMatchObject({ ok: true, mode: "active", connections: 1, slots: 1, capacity: 8, failingMs: 0 });
+    expect(h.rssBytes).toBeGreaterThan(1e6); expect(h.cpuMs).toBeGreaterThan(0);
+    expect(JSON.stringify(h)).not.toMatch(/ada/);
+    r.host.stop();
+    expect((await fetch(`${r.base}/healthz`)).status).toBe(503);
   });
 
   it("turns away a new account when the world is full", async () => {

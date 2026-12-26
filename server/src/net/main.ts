@@ -50,7 +50,16 @@ export async function startServer(env: NodeJS.ProcessEnv = process.env) {
   host.start();
   const addr = server.address();
   const port = typeof addr === "object" && addr ? addr.port : net.port;
+  // a line in the log now and then (#74): none while the world stays quiet
+  let said = "";
+  const status = net.statusIntervalSeconds > 0 ? setInterval(() => {
+    const h = host.health();
+    if (h.mode === "quiet" && said === "quiet") return;
+    said = h.mode;
+    console.log(`status ${JSON.stringify({ ...h, rssMb: Math.round(process.memoryUsage().rss / 1048576) })}`);
+  }, net.statusIntervalSeconds * 1000) : null;
   const close = async () => {
+    if (status) clearInterval(status);
     host.stop("shutdown");
     await new Promise<void>((resolve) => server.close(() => resolve()));
     server.closeAllConnections();

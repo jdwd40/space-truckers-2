@@ -79,6 +79,34 @@ export interface HostStats {
   maxWakeMs: number;
 }
 
+/** What an operator or a monitor needs to know (#74, docs/operations.md). Counters are since the start. */
+export interface HostHealth {
+  /** false while the world cannot be saved */
+  readonly ok: boolean;
+  readonly mode: "active" | "quiet";
+  readonly worldMs: number;
+  readonly connections: number;
+  /** drivers holding a place: connected, or in their grace period */
+  readonly slots: number;
+  readonly capacity: number;
+  /** the last minute of ticks, in milliseconds; `overruns` took longer than a tick may */
+  readonly tick: { readonly n: number; readonly p50: number; readonly p95: number; readonly p99: number; readonly max: number; readonly overruns: number };
+  readonly ticks: number;
+  readonly lateTicks: number;
+  readonly sentBytes: number;
+  readonly droppedSnapshots: number;
+  readonly checkpoints: number;
+  readonly keepFailures: number;
+  /** outcomes waiting for the database, and how long it has been failing (0: it is not) */
+  readonly pending: number;
+  readonly failingMs: number;
+  readonly wakes: number;
+  readonly lastWakeMs: number;
+}
+
+/** ticks kept for the figures above: a minute at 50 Hz */
+const TICK_WINDOW = 3000;
+
 export type ByeReason = "replaced" | "timeout" | "full" | "protocol" | "signed-out" | "shutdown";
 
 /** WebSocket close codes the browser can tell apart. */
@@ -106,6 +134,10 @@ export class AuthorityHost {
   #pending: EngineOutcome[] = [];
   /** seats whose save waits for their driver's outcomes to be committed */
   #unsaved = new Set<string>();
+  /** how long each of the last ticks took, as a ring */
+  readonly #took = new Float64Array(TICK_WINDOW);
+  /** when saving last began to fail; null while it works */
+  #failingAt: number | null = null;
   readonly stats: HostStats = {
     ticks: 0, lateTicks: 0, maxTickMs: 0, sentBytes: 0, droppedSnapshots: 0, heldSnapshots: 0, heldJoins: 0,
     mode: "active", quietSteps: 0, wakes: 0, checkpoints: 0, outcomes: 0, keepFailures: 0, lastWakeMs: 0, maxWakeMs: 0,
@@ -133,6 +165,21 @@ export class AuthorityHost {
 
   get connections(): number {
     return this.#conns.size;
+  }
+
+  health(): HostHealth {
+    const s = this.stats, n = Math.min(s.ticks, TICK_WINDOW), took = this.#took.slice(0, n).sort();
+    const at = (q: number) => (n ? Math.round(took[Math.min(n - 1, Math.ceil(q * n) - 1)]! * 100) / 100 : 0);
+    const limit = 1000 / this.#opts.tickHz;
+    return {
+      ok: this.#failingAt === null && !this.#stopping,
+      mode: s.mode, worldMs: this.#engine.worldMs(), connections: this.#conns.size, slots: this.#engine.slotCount(), capacity: this.#opts.capacity,
+      tick: { n, p50: at(0.5), p95: at(0.95), p99: at(0.99), max: at(1), overruns: took.reduce((k, ms) => k + (ms > limit ? 1 : 0), 0) },
+      ticks: s.ticks, lateTicks: s.lateTicks, sentBytes: s.sentBytes, droppedSnapshots: s.droppedSnapshots,
+      checkpoints: s.checkpoints, keepFailures: s.keepFailures, pending: this.#pending.length,
+      failingMs: this.#failingAt === null ? 0 : Math.round(this.#opts.now() - this.#failingAt),
+      wakes: s.wakes, lastWakeMs: Math.round(s.lastWakeMs * 10) / 10,
+    };
   }
 
   start(): void {
@@ -275,9 +322,11 @@ export class AuthorityHost {
   #keep(what: "checkpoint" | "commit" | "seat", fn: () => void): boolean {
     try {
       fn();
+      this.#failingAt = null;
       return true;
     } catch (err) {
       this.stats.keepFailures++;
+      this.#failingAt ??= this.#opts.now();
       this.#opts.onKeepError(what, err);
       return false;
     }
@@ -303,8 +352,10 @@ export class AuthorityHost {
       for (const msg of this.#engine.outbox(conn.key, snap)) this.#send(conn, msg);
     }
     if (this.#engine.worldMs() - this.#checkpointMs >= this.#opts.checkpointIntervalMs) this.#checkpoint("active");
+    const took = performance.now() - t0;
+    this.#took[this.stats.ticks % TICK_WINDOW] = took;
     this.stats.ticks++;
-    this.stats.maxTickMs = Math.max(this.stats.maxTickMs, performance.now() - t0);
+    this.stats.maxTickMs = Math.max(this.stats.maxTickMs, took);
   }
 
   /**

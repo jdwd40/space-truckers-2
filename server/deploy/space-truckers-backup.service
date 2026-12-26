@@ -1,0 +1,19 @@
+# Example backup job (#74): a checked copy of the running server's database.
+# Copy /var/lib/space-truckers/backups to another machine as well.
+[Unit]
+Description=Space Truckers 2 backup
+
+[Service]
+Type=oneshot
+User=space-truckers
+WorkingDirectory=/opt/space-truckers/current
+EnvironmentFile=/etc/space-truckers/server.env
+Environment=ST_DB_PATH=/var/lib/space-truckers/world.db
+ExecStart=/usr/local/bin/node server/src/ops.ts backup /var/lib/space-truckers/backups --recent 24 --daily 14
+Nice=10
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/space-truckers

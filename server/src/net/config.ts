@@ -31,6 +31,8 @@ export interface NetConfig {
   readonly checkpointIntervalSeconds: number;
   readonly wakeTargetSeconds: number;
   readonly downtimeCatchUpSeconds: number;
+  /** Real seconds between status lines in the log; 0 writes none. */
+  readonly statusIntervalSeconds: number;
 }
 
 export const NET_DEFAULTS = {
@@ -46,6 +48,7 @@ export const NET_DEFAULTS = {
   checkpointIntervalSeconds: 10,
   wakeTargetSeconds: 5,
   downtimeCatchUpSeconds: 0,
+  statusIntervalSeconds: 300,
 } as const;
 
 export function loadNetConfig(env: NodeJS.ProcessEnv = process.env): NetConfig {
@@ -81,6 +84,7 @@ export function loadNetConfig(env: NodeJS.ProcessEnv = process.env): NetConfig {
     checkpointIntervalSeconds: int(env, "ST_CHECKPOINT_INTERVAL_SECONDS", NET_DEFAULTS.checkpointIntervalSeconds, 1, 3600),
     wakeTargetSeconds: int(env, "ST_WAKE_TARGET_SECONDS", NET_DEFAULTS.wakeTargetSeconds, 1, 600),
     downtimeCatchUpSeconds: int(env, "ST_DOWNTIME_CATCH_UP_SECONDS", NET_DEFAULTS.downtimeCatchUpSeconds, 0, 86_400),
+    statusIntervalSeconds: int(env, "ST_STATUS_INTERVAL_SECONDS", NET_DEFAULTS.statusIntervalSeconds, 0, 86_400),
   };
 }
 
