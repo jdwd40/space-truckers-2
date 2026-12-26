@@ -61,6 +61,8 @@ An officer on duty, driving, sends `{ k: 'backup', on: true }`. The authority an
 
 `{ k: 'backup', on: false }` cancels the call or releases the unit. Both are refused, with a reason, to anyone not on duty in a department vehicle and when they would change nothing.
 
+**On the screen.** One Backup button, on the desktop patrol panel (key **K**) and in the phone patrol controls, says what it does now: request, cancel, or release the unit. The status line is under the button on desktop, under the job card on an upright phone and at the top between the cards on a phone on its side. It states the case in words and by the colour of its edge.
+
 Rules:
 
 - **One call per scene.** An officer within 600 units of an incident joins that incident's call and sees its unit or crew; nobody else is sent. An officer within 600 units of another officer's open call joins it. Otherwise the call is their own. An officer has one call at a time. This holds whenever the scene comes about: if an incident happens beside an officer who is already waiting for backup, or they drive up to one, their call becomes part of the incident's call within a beat. The unit that was coming becomes the scene's police if it has none, and is freed otherwise.

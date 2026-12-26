@@ -1,4 +1,5 @@
 import { boardLayout } from './boardlayout';
+import { backupButton, backupLine } from './sim/backup';
 import { driveBarLayout, uprightPhone, type DriveBar } from './drivebar';
 import Phaser from 'phaser';
 import { boardStillWanted } from './boardgate';
@@ -16,7 +17,7 @@ import { fleetVehicle, type HQDesk } from './sim/fleet';
 import { satNavGuidance, InsteadCache, type SatNavGuidance, type GuidanceTone } from './guidance';
 import type { Trans } from './network';
 import { PATROL_MOVES, type PatrolMove } from './sim/patrol';
-import { MOVE_KEY, MOVE_LABEL, LIGHTS_KEY, SIREN_KEY, PATROL_HELP, moveDimmed, patrolCompact, patrolKey, patrolPhoneLayout, patrolStatus, toggle, type Rect, type PatrolAction, type ToggleWait } from './patrolhud';
+import { MOVE_KEY, MOVE_LABEL, LIGHTS_KEY, SIREN_KEY, PATROL_HELP, moveDimmed, patrolCompact, BACKUP_KEY, BACKUP_TONE, askBackup, backupFace, patrolKey, patrolPhoneLayout, patrolStatus, toggle, type Rect, type PatrolAction, type ToggleWait } from './patrolhud';
 
 const PANEL = 0x111a33, EDGE = 0x3c5a9a, CYAN = 0x5ad8ff;
 /** sat-nav title colour and side bar by urgency (#54) */
@@ -37,9 +38,11 @@ export class UIScene extends Phaser.Scene {
   laneBtns: Btn[] = [];
   /** patrol controls (#61): shown only on a shift in a department car */
   patrolC!: Phaser.GameObjects.Container; patrolT!: Phaser.GameObjects.Text; patrolU = 1;
-  patrolBtns: { lights?: Btn; siren?: Btn; /** on a phone: opens and closes the manoeuvres */ more?: Btn; moves: Partial<Record<PatrolMove, Btn>> } = { moves: {} };
+  patrolBtns: { lights?: Btn; siren?: Btn; /** on a phone: opens and closes the manoeuvres */ more?: Btn; backup?: Btn; moves: Partial<Record<PatrolMove, Btn>> } = { moves: {} };
   /** on a phone, whether the manoeuvres are open */
   patrolOpen = false;
+  /** the backup status line (#62): its text and, on a phone, the chip behind it */
+  backupT!: Phaser.GameObjects.Text; backupG: Phaser.GameObjects.Graphics | null = null; backupR: Rect = { x: 0, y: 0, w: 0, h: 0 };
   patrolWait: ToggleWait | null = null;
   /** when the last two patrol controls were asked, and the toast last shown: a refusal toast goes once the state moves on */
   patrolAsked: [number, number] = [-1, -1]; toastAt = -1; patrolSeen = '';
@@ -385,7 +388,7 @@ export class UIScene extends Phaser.Scene {
     const W = this.scale.width, H = this.scale.height, u = this.u;
     const pu = this.patrolU = W < H * 0.8 ? Math.max(u, 0.85) : u;
     const pad = 8 * pu, pw = 236 * pu, x0 = 20 * u, rowH = 46 * pu, gap = 6 * pu, headH = 26 * pu;
-    const ph = pad * 2 + headH + rowH + 8 * pu + 3 * rowH + 2 * gap, y0 = bottom - ph;
+    const lineH = 34 * pu, ph = pad * 2 + headH + rowH + 8 * pu + 3 * rowH + 2 * gap + gap + rowH + lineH, y0 = bottom - ph;
     const c = this.patrolC = this.add.container(0, 0);
     const phone = patrolCompact(W, H);
     if (!phone) c.add(this.panel(x0, y0, pw, ph, 0.92));
@@ -405,7 +408,11 @@ export class UIScene extends Phaser.Scene {
         c.add(b.c); return b;
       };
       this.patrolT = this.txt(0, 0, '', 12).setVisible(false); c.add(this.patrolT);
+      this.backupR = L.status;
+      this.backupG = this.add.graphics(); c.add(this.backupG);
+      this.backupT = this.txt(L.status.x + 6, L.status.y + L.status.h / 2, '', 11, '#ffffff', true, [0, 0.5]).setFontSize(11).setWordWrapWidth(L.status.w - 12); c.add(this.backupT);
       this.patrolBtns = {
+        backup: at(L.backup, backupFace(this.world.backup), 12, () => this.patrolBackup()),
         lights: at(L.lights, 'LIGHTS\nOFF', 12, () => this.patrolToggle('lights')),
         siren: at(L.siren, 'SIREN\nOFF', 12, () => this.patrolToggle('siren')),
         more: at(L.more, 'MOVES\n•••', 12, () => { sfx.click(); this.patrolOpen = !this.patrolOpen; }),
@@ -431,29 +438,34 @@ export class UIScene extends Phaser.Scene {
       const b = fit(this.btn(bx, by, bw, rowH, `${MOVE_LABEL[m]}  ${MOVE_KEY[m]}`, 12, () => this.patrol({ k: 'move', m })), 12);
       this.patrolBtns.moves[m] = b; c.add(b.c);
     });
+    const by = y + 3 * (rowH + gap);
+    this.patrolBtns.backup = fit(this.btn(x0 + pw / 2, by + rowH / 2, pw - pad * 2, rowH, '', 13, () => this.patrolBackup()), 13); c.add(this.patrolBtns.backup.c);
+    this.backupG = null;
+    this.backupT = this.txt(x0 + pw / 2, by + rowH + lineH / 2, '', 12, '#ffffff', true, [0.5, 0.5]).setFontSize(Math.round(12 * pu)).setAlign('center').setWordWrapWidth(pw - pad * 2); c.add(this.backupT);
     c.setVisible(false); this.root.add(c);
   }
   private patrolToggle(k: 'lights' | 'siren') { const a = toggle(k, this.world, this.patrolWait, this.time.now); if (a) this.patrol(a); }
+  private patrolBackup() { const a = askBackup(this.world.backup, this.patrolWait, this.time.now); if (a) this.patrol(a); }
   /** ask the authority; a toggle then waits for its answer (the confirmed state changing, or a refusal toast) */
   private patrol(a: PatrolAction) {
     sfx.click();
     this.patrolAsked = [this.patrolAsked[1], this.time.now];
-    if (a.k !== 'move') this.patrolWait = { k: a.k, was: a.k === 'lights' ? this.world.beacons : this.world.siren, at: this.time.now };
+    if (a.k !== 'move') this.patrolWait = { k: a.k, was: a.k === 'lights' ? this.world.beacons : a.k === 'siren' ? this.world.siren : !!this.world.backup, at: this.time.now };
     this.world.patrolControl(a);
   }
   /** the patrol panel follows the duty and the authority's lights and siren */
   private updatePatrol() {
-    const w = this.world, on = w.onPatrol, lit = on && w.beacons, siren = on && w.siren;
-    const wait = this.patrolWait && (this.patrolWait.was === (this.patrolWait.k === 'lights' ? lit : siren)) && this.time.now - this.patrolWait.at < 1500 ? this.patrolWait.k : '';
+    const w = this.world, on = w.onPatrol, lit = on && w.beacons, siren = on && w.siren, rec = on ? w.backup : null;
+    const wait = this.patrolWait && (this.patrolWait.was === (this.patrolWait.k === 'lights' ? lit : this.patrolWait.k === 'siren' ? siren : !!rec)) && this.time.now - this.patrolWait.at < 1500 ? this.patrolWait.k : '';
     // the confirmed lights or siren moved on: a refusal of an earlier ask no longer describes the car, so it fades now
-    const seen = `${lit}:${siren}`;
+    const seen = `${lit}:${siren}:${rec?.state ?? ''}`;
     if (seen !== this.patrolSeen) {
       if (this.patrolSeen && this.toastTimer > 0.4 && this.toastAt >= this.patrolAsked[0] && this.toastAt < this.patrolAsked[1]) this.toastTimer = 0.4;
       this.patrolSeen = seen;
     }
     // the manoeuvres close with the shift, and in an accident, where the camera brings the car up the screen
     if (!on || w.player.state === 'crashed') this.patrolOpen = false;
-    const key = `${on}:${lit}:${siren}:${wait}:${this.patrolOpen}`;
+    const key = `${on}:${lit}:${siren}:${wait}:${this.patrolOpen}:${rec?.state}:${backupLine(rec)}`;
     if (this.last.patrol === key) return;
     this.last.patrol = key;
     this.patrolC.setVisible(on);
@@ -473,8 +485,24 @@ export class UIScene extends Phaser.Scene {
       b.draw(dim ? 0x161c30 : 0x1c2a52, dim ? 0x2a3456 : EDGE);
       b.t.setColor(dim ? '#8fa6d8' : '#ffffff');
     }
+    this.drawBackup(rec, wait === 'backup', !!more);
     more?.t.setText(this.patrolOpen ? 'MOVES\n✕' : 'MOVES\n•••');
     more?.draw(this.patrolOpen ? 0x1d3a5c : 0x1c2a52, this.patrolOpen ? CYAN : EDGE);
+  }
+
+  /** the backup button says what it will do now, and the line under it (on a phone, under the job card) where the call is */
+  private drawBackup(rec: WorldScene['backup'], waiting: boolean, phone: boolean) {
+    const b = this.patrolBtns.backup!, line = backupLine(rec), tone = rec ? BACKUP_TONE[rec.state] : EDGE;
+    b.t.setText(phone ? (waiting ? 'BACKUP\n…' : backupFace(rec)) : `${waiting ? 'Backup …' : backupButton(rec).label}  ${BACKUP_KEY.toUpperCase()}`);
+    if (phone) for (let px = 12; px >= 9; px--) { b.t.setFontSize(px); if (b.t.width <= b.w - 6) break; }
+    b.draw(rec ? 0x1d3a5c : 0x1c2a52, tone);
+    this.backupT.setText(line);
+    const g = this.backupG, r = this.backupR;
+    if (!g) return;
+    g.clear(); this.backupT.setVisible(!!line && !this.patrolOpen);
+    if (!line || this.patrolOpen) return;
+    g.fillStyle(PANEL, 0.94); g.fillRoundedRect(r.x, r.y, r.w, r.h, 8);
+    g.lineStyle(2, tone, 1); g.strokeRoundedRect(r.x, r.y, r.w, r.h, 8);
   }
 
   /** the radio panel grows downwards while a caption is showing */
