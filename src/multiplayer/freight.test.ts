@@ -336,6 +336,34 @@ describe('a contract', () => {
     expect(client.stats.refused).toBe(0);
   }, 120_000);
 
+  it('is not given up on a cost the driver was not told, stays given up after a reconnect, and leaves them free for another (#104)', () => {
+    const a = new Authority({ seed: 11, populate: false });
+    a.connect('a1', { name: 'ada', station: 'terra' });
+    const job = a.seat('a1')!.offered!.find((j) => !j.locked && !j.remote)!;
+    expect(a.receive('a1', frame(a, 1, { k: 'accept', job: job.id })).ok).toBe(true);
+    a.step();
+    // asked while it was thought to be waiting at a depot, answered after it had gone aboard: nothing happens
+    expect(a.receive('a1', frame(a, 2, { k: 'cancel', loaded: false })).ok).toBe(true);
+    a.step();
+    expect(a.freight.contract(job.id)).toMatchObject({ status: 'loaded' });
+    expect(a.outbox('a1', false).some((m) => m.t === 'refused' && /check the cost again/.test(m.why))).toBe(true);
+    expect(a.receive('a1', frame(a, 3, { k: 'cancel', loaded: true })).ok).toBe(true);
+    a.step();
+    expect(a.freight.contract(job.id)).toMatchObject({ status: 'failed', reason: 'lost' });
+    a.disconnect('a1');
+    a.connect('a1', { name: 'ada', station: 'terra' });
+    expect(a.seat('a1')!.driver.st.job).toBeNull();
+    expect(a.seat('a1')!.contractId).toBeNull();
+    // docked again, they are offered work and may take it
+    const d = a.seat('a1')!.driver, dock = a.sim.net.byId.terra;
+    Object.assign(d.veh, { seg: dock.arr[0], s: a.sim.dockS.get(dock.arr[0])! - 5, v: 1, pend: null }); d.pstate = 'docking';
+    for (let i = 0; i < 600 && d.st.mode !== 'board'; i++) a.step();
+    const next = a.seat('a1')!.offered!.find((j) => !j.locked)!;
+    expect(a.receive('a1', frame(a, 4, { k: 'accept', job: next.id })).ok).toBe(true);
+    a.step();
+    expect(a.seat('a1')!.driver.st.job?.id).toBe(next.id);
+  });
+
   it('fails when its clock runs far past the deadline while the driver is away, releasing the goods, and the driver comes back to a board', () => {
     const a = new Authority({ seed: 11, populate: false, graceSeconds: 10 });
     const w = a.connect('a1', { name: 'ada', station: 'terra' });
