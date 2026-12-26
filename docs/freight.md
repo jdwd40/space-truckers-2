@@ -83,3 +83,7 @@ An illegal load is the same contract with a private part, `Contract.illicit`, op
 - `src/multiplayer/freight.test.ts`: boards across drivers and reconnects, the race through the authority, remote pickup and loading, cancellation before and after loading, timeout while away, a delivery settling once, and restore from an older checkpoint than the seats.
 - `server/test/freight.test.ts`: contract rows with commodity and quantity, cancel/fail transitions once, and the post-checkpoint reconciliation against the real database.
 - `npm run mp:freight`: scripted drivers through the authority, with every contract's accounting and the world's unit balance printed.
+
+## Giving a job up (#104)
+
+In multiplayer a driver with a job presses the job card, or G, and is told what it costs: before loading the goods stay at the depot; after loading the load is written off. No money or rank is lost either way, and an illegal job costs underworld standing ([underworld.md](underworld.md)). **Give up** (or Y) does it; **Keep job** (or Esc) does not, and a press in the first 0.7 s is ignored. If the load goes aboard while the question is open, it is asked again. Solo play has no such control.

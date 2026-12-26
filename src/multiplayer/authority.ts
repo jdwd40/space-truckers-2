@@ -671,6 +671,7 @@ export class Authority {
       case 'cancel': {
         const id = seat.contractId;
         if (st.mode !== 'drive' || !st.job || !id) { why = 'no contract to cancel'; break; }
+        if (a.loaded !== undefined && a.loaded !== (this.freight.contract(id)?.status === 'loaded')) { why = 'your load has changed since you were asked: check the cost again'; break; }
         const r = this.freight.cancel(id, this.worldMs());
         this.endContract(seat, id, r === 'lost' ? 'failed' : 'cancelled', r === 'lost' ? 'lost' : 'cancelled');
         d.dropJob(r === 'lost' ? 'Contract cancelled — the load aboard is written off. Dock anywhere for the job board.' : 'Contract cancelled — the goods stay at the depot. Dock anywhere for the job board.');
